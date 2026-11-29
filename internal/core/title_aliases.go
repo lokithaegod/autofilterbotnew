@@ -1,6 +1,10 @@
 package core
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Jisin0/autofilterbot/internal/functions"
+)
 
 // Search the original title first. Number-word variants are only consulted
 // when the original yields no results after applying all requested filters.
@@ -27,7 +31,8 @@ var numberWords = map[string]string{
 }
 
 func alternateTitles(title string) []string {
-	words := strings.Fields(strings.ToLower(title))
+	title, seasonSuffix, _ := functions.SplitSeasonQuery(strings.ToLower(title))
+	words := strings.Fields(title)
 	if len(words) < 2 {
 		return nil
 	}
@@ -35,6 +40,9 @@ func alternateTitles(title string) []string {
 	var candidates []string
 	add := func(candidate string) {
 		if candidate != original {
+			if seasonSuffix != "" {
+				candidate += " " + seasonSuffix
+			}
 			for _, existing := range candidates {
 				if candidate == existing {
 					return

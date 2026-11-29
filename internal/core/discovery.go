@@ -120,9 +120,9 @@ func searchCatalogContext(parent context.Context, filter mongo.CatalogFilter, li
  })
 }
 
-func sendCatalog(bot *gotgbot.Bot,chatID int64,category string,files autofilter.Files) error {
+func sendCatalog(bot *gotgbot.Bot,chatID int64,category,query string,files autofilter.Files) error {
  if len(files)==0 {_,err:=bot.SendMessage(chatID,"No matching indexed files found.",nil);return err}
- if category=="SERIES" || category=="Filtered files" {autofilter.SortEpisodes([]autofilter.Files{files})}
+ if category=="SERIES" || category=="Filtered files" {autofilter.SortEpisodesForQuery([]autofilter.Files{files},query)}
  if len(files)>15 {files=files[:15]}
  keyboard:=files.Process(chatID,bot.Username,_app.Config)
  _,err:=bot.SendMessage(chatID,fmt.Sprintf("📁 %s • %d results (tap to receive)",html.EscapeString(category),len(files)),&gotgbot.SendMessageOpts{ParseMode:gotgbot.ParseModeHTML,ReplyMarkup:gotgbot.InlineKeyboardMarkup{InlineKeyboard:keyboard}})
@@ -139,7 +139,7 @@ func AdvancedFind(bot *gotgbot.Bot,ctx *ext.Context)error{
  files,err:=searchCatalog(filter,40)
  if err!=nil{return err}
  if filter.Query!="" {_= _app.DB.LogSearch(filter.Query)}
- return sendCatalog(bot,ctx.Message.Chat.Id,"Filtered files",files)
+ return sendCatalog(bot,ctx.Message.Chat.Id,"Filtered files",filter.Query,files)
 }
 
 func BrowseFiles(bot *gotgbot.Bot,ctx *ext.Context)error{
@@ -173,7 +173,7 @@ func BrowseCallback(bot *gotgbot.Bot,ctx *ext.Context)error{
  files,err:=searchCatalog(f,40)
  if err!=nil{_,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Database unavailable",ShowAlert:true});return nil}
  _,_=c.Answer(bot,nil)
- return sendCatalog(bot,c.From.Id,strings.ToUpper(cat),files)
+ return sendCatalog(bot,c.From.Id,strings.ToUpper(cat),"",files)
 }
 
 func adminDashboardReply(bot *gotgbot.Bot, chatID int64) error {

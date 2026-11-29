@@ -196,7 +196,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	}
 
 	// Present recognized series episodes in season/episode order across pages.
-	autofilter.SortEpisodes(files)
+	autofilter.SortEpisodesForQuery(files, search.title)
 
 	var warn string
 	if _app.Config.GetAutodeleteTime() != 0 {

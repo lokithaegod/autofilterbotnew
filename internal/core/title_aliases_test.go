@@ -14,6 +14,9 @@ func TestAlternateTitles(t *testing.T) {
 		want  []string
 	}{
 		{"THE HUNDRED", []string{"the 100"}},
+		{"The Hundred S03", []string{"the 100 s03"}},
+		{"The Hundred Season 3", []string{"the 100 season 3"}},
+		{"12 Monkeys Season 3", []string{"twelve monkeys season 3"}},
 		{"The Hundred S01E02", []string{"the 100 s01e02"}},
 		{"The 100 S01E02", []string{"the hundred s01e02"}},
 		{"The One Hundred S02E04", []string{"the 100 s02e04"}},
@@ -68,5 +71,18 @@ func TestAliasPreservesRequestedFilters(t *testing.T) {
 	alert := availabilityQuery(42, "The Hundred S01E02 2014 Tamil")
 	if alert.Year != "2014" || alert.Audio != "tam" || !slices.Equal(alternateTitles(alert.Title), []string{"the 100 s01e02"}) {
 		t.Fatalf("alert query %+v", alert)
+	}
+}
+
+func TestSeasonResultOrderingAcrossIndexedFilenameVariants(t *testing.T) {
+	pages := []autofilter.Files{
+		{mockFile("The.100.2014.S03E03.720p.mkv"), mockFile("The.100.S03E02.720p.mkv")},
+		{mockFile("The.100.3x01.mkv")},
+	}
+	autofilter.SortEpisodesForQuery(pages, "The Hundred Season 3")
+	got := []string{pages[0][0].FileName, pages[0][1].FileName, pages[1][0].FileName}
+	want := []string{"The.100.3x01.mkv", "The.100.S03E02.720p.mkv", "The.100.2014.S03E03.720p.mkv"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("episodes = %v, want %v", got, want)
 	}
 }

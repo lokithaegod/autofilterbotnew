@@ -7,6 +7,7 @@ import (
  "strings"
 
  "github.com/Jisin0/autofilterbot/internal/model"
+ "github.com/Jisin0/autofilterbot/internal/functions"
 )
 
 // Recognizes common episode filenames such as Show.S01E02 and Show.1x02.
@@ -54,6 +55,17 @@ func EpisodeLess(a,b string) bool {
 // SortEpisodes orders a result set only when it contains a recognized episode.
 // Other search result sets preserve their original order.
 func SortEpisodes(pages []Files) {
+ sortEpisodes(pages,false)
+}
+
+// SortEpisodesForQuery keeps a requested season in episode order even when
+// release filenames include different title prefixes or a release year.
+func SortEpisodesForQuery(pages []Files,query string) {
+ _,_,season:=functions.SplitSeasonQuery(query)
+ sortEpisodes(pages,season!="")
+}
+
+func sortEpisodes(pages []Files, singleSeason bool) {
  var flat []File
  var sizes []int
  episodes:=0
@@ -69,7 +81,10 @@ func SortEpisodes(pages []Files) {
  sort.SliceStable(flat,func(i,j int)bool{
   a,b:=parseEpisode(flat[i].FileName),parseEpisode(flat[j].FileName)
   if a.valid!=b.valid{return a.valid}
-  if a.valid&&b.valid{return EpisodeLess(flat[i].FileName,flat[j].FileName)}
+  if a.valid&&b.valid {
+   if singleSeason {return a.episode<b.episode}
+   return EpisodeLess(flat[i].FileName,flat[j].FileName)
+  }
   return false
  })
  offset:=0
