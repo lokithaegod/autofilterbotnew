@@ -197,6 +197,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 
 	// Present recognized series episodes in season/episode order across pages.
 	autofilter.SortEpisodesForQuery(files, search.title)
+	if err := prioritizeMalayalamSubtitles(files, _app.DB.FindMalayalamCaptionTags); err != nil {
+		_app.Log.Warn("autofilter: Malayalam subtitle tags unavailable", zap.Error(err))
+	}
 
 	var warn string
 	if _app.Config.GetAutodeleteTime() != 0 {
@@ -223,7 +226,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             buttons=append(buttons,footerRow(uniqueId,0,len(files)))
         } else {
             kind := groups.firstKind()
-            if search.audio == "tam" && len(groups.TamilVideos) > 0 {
+            if search.audio == "tam" && kind != "ml" && len(groups.TamilVideos) > 0 {
                 kind = "ta"
             }
             buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config)
