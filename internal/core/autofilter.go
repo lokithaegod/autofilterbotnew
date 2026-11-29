@@ -122,7 +122,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			return nil, nil
 		}
 
-		if autofilter.IsBadQueryWithLimit(text, m.Entities, func() int { if m.Chat.Type == "private" { return 120 }; return 30 }()) {
+		if autofilter.IsBadQuery(text, m.Entities) {
 			_app.Log.Debug("autofilter: bad query", zap.String("text", text), zap.Any("entities", m.Entities))
 			return nil, nil
 		}
