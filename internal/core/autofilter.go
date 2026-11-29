@@ -147,23 +147,18 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	search := parseMovieSearch(query)
 	searchContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cursor, err := _app.DB.SearchMovieCandidates(searchContext, search.title, search.year, search.audio != "")
+	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
+	files, err := searchTitleVariants(search.title, func(title string) ([]autofilter.Files, error) {
+		cursor, err := _app.DB.SearchMovieCandidates(searchContext, title, search.year, search.audio != "")
+		if err != nil {
+			return nil, err
+		}
+		defer cursor.Close(context.Background())
+		return audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
+	})
 	if err != nil {
 		_app.Log.Warn("autofilter: search files failed", zap.Error(err))
 		return bot.SendMessage(inputMessage.GetChat().Id, "<i>I'm Having Some Database Issues Right Now 😓\nPlease Try Again Later!</i>", &gotgbot.SendMessageOpts{
-			ReplyParameters: &gotgbot.ReplyParameters{
-				MessageId: inputMessage.GetMessageId(),
-			},
-			ParseMode: gotgbot.ParseModeHTML,
-		})
-	}
-
-	defer cursor.Close(context.Background())
-	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
-	files, err := audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
-	if err != nil {
-		_app.Log.Warn("autofilter: files from cursor failed", zap.Error(err))
-		return bot.SendMessage(inputMessage.GetChat().Id, "<i>Processing Results Failed 🤖</i>", &gotgbot.SendMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{
 				MessageId: inputMessage.GetMessageId(),
 			},

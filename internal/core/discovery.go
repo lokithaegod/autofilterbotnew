@@ -108,12 +108,16 @@ func searchCatalog(filter mongo.CatalogFilter, limit int) (autofilter.Files,erro
 func searchCatalogContext(parent context.Context, filter mongo.CatalogFilter, limit int) (autofilter.Files,error) {
  ctx,cancel:=context.WithTimeout(parent,15*time.Second)
  defer cancel()
- cursor,err:=_app.DB.CatalogCursor(ctx,filter,int64(limit))
- if err!=nil{return nil,err}
- defer cursor.Close(context.Background())
- rows,err:=collectSearchFiles(ctx,cursor,limit,limit,filter.Language,_app.DB.FindTamilDubCaptionTags,filter.MediaOnly)
- if len(rows)==0{return nil,err}
- return rows[0],err
+ return searchTitleVariants(filter.Query, func(title string) (autofilter.Files,error) {
+  candidate:=filter
+  candidate.Query=title
+  cursor,err:=_app.DB.CatalogCursor(ctx,candidate,int64(limit))
+  if err!=nil{return nil,err}
+  defer cursor.Close(context.Background())
+  rows,err:=collectSearchFiles(ctx,cursor,limit,limit,candidate.Language,_app.DB.FindTamilDubCaptionTags,candidate.MediaOnly)
+  if len(rows)==0{return nil,err}
+  return rows[0],err
+ })
 }
 
 func sendCatalog(bot *gotgbot.Bot,chatID int64,category string,files autofilter.Files) error {

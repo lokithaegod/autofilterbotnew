@@ -24,3 +24,20 @@ func TestFilenameSearchEscapesRegex(t *testing.T) {
  if !pattern.MatchString("Show.(2024).mkv"){t.Fatal("expected literal parentheses match")}
  if regexp.MustCompile(filenameSearchPattern("")).MatchString("anything"){t.Fatal("empty query matched")}
 }
+
+func TestThe100FilenameWithEpisode(t *testing.T) {
+	name := "the.100.s01e02.720p.bluray.x265.mkv"
+	for _, tc := range []struct {
+		query string
+		want bool
+	}{
+		{"the 100", true},
+		{"the 100 s01e02", true},
+		{"the 100 s01e03", false},
+		{"the 1000", false},
+	} {
+		if got := regexp.MustCompile(filenameSearchPattern(tc.query)).MatchString(name); got != tc.want {
+			t.Errorf("%q matched %q = %v, want %v", tc.query, name, got, tc.want)
+		}
+	}
+}
