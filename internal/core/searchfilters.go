@@ -103,8 +103,8 @@ const malayalamSubFilesLabel = "📜 Malayalam Sub Files 👇"
 
 func filterButtons(id string) [][]gotgbot.InlineKeyboardButton {
  return [][]gotgbot.InlineKeyboardButton{
-  {{Text:malayalamSubFilesLabel,CallbackData:filterCallback(id,"all","all","all","msub",0)}},
   {{Text:"🎬 Filters",CallbackData:filterCallback(id,"all","all","all","all",0)}},
+  {{Text:malayalamSubFilesLabel,CallbackData:filterCallback(id,"all","all","all","msub",0)}},
  }
 }
 func filterCallback(id,quality,language,season,kind string,page int)string{
@@ -189,6 +189,9 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  start:=page*perPage
  end:=start+perPage
  if end>len(matches) {end=len(matches)}
+ if kind=="msub" {
+  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:malayalamSubFilesLabel,CallbackData:"ignore"}})
+ }
  if len(matches)==0 {
   keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"No files match these filters",CallbackData:"ignore"}})
  } else {

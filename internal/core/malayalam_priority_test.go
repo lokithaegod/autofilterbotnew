@@ -91,7 +91,8 @@ func TestSignalEpisodeOnlyOrderingAndMalayalamShortcut(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Fatalf("ordered files = %v, want %v", names, want)
 	}
-	button := filterButtons("signal")[0][0]
+	rows := filterButtons("signal")
+	button := rows[len(rows)-1][0]
 	if button.Text != "📜 Malayalam Sub Files 👇" || button.CallbackData != "flt|signal_all_all_all_msub_0" {
 		t.Fatalf("unexpected shortcut: %+v", button)
 	}
