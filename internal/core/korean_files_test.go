@@ -16,11 +16,11 @@ func TestKoreanShortcutFollowsMalayalamFiles(t *testing.T) {
 	subtitles := testDirectFile("srt", "Signal.S01.Korean.Subtitles.srt")
 	subtitles.Audio = detectedAudio(subtitles.File, false)
 	pages := []autofilter.Files{{regular, korean, malayalam, subtitles}}
-	if err := prioritizeMalayalamSubtitles(pages, func([]string) (map[string]bool, error) { return nil, nil }); err != nil {
+	if err := prioritizeMalayalamSubtitles(pages, func([]string) (map[string]bool, error) { return nil, nil }, "kor"); err != nil {
 		t.Fatal(err)
 	}
-	rows := searchFileRows("signal", pages[0], true, 123, "AutofilterMGbot", &config.Config{})
-	if len(rows) != 5 || rows[0][0].Url == "" || rows[1][0].Text != "🇰🇷 Korean Language Files 👇" ||
+	rows := searchFileRows("signal", "kor", pages[0], true, 123, "AutofilterMGbot", &config.Config{})
+	if len(rows) != 6 || rows[0][0].Url == "" || rows[1][0].Text != "🇰🇷 Korean Language Files 👇" ||
 		rows[1][0].Style != "primary" || rows[1][0].CallbackData != "flt|signal_all_kor_all_all_0" {
 		t.Fatalf("unexpected keyboard: %+v", rows)
 	}
@@ -35,7 +35,7 @@ func TestKoreanShortcutFollowsMalayalamFiles(t *testing.T) {
 	if len(matches) != 1 || matches[0].UniqueId != "kor" {
 		t.Fatalf("unexpected Korean audio results: %+v", matches)
 	}
-	if got := searchFileRows("signal", pages[0][:1], false, 123, "AutofilterMGbot", &config.Config{}); len(got) != 1 {
+	if got := searchFileRows("signal", "kor", pages[0][:1], false, 123, "AutofilterMGbot", &config.Config{}); len(got) != 1 {
 		t.Fatalf("Korean shortcut should follow the remaining Malayalam pages: %+v", got)
 	}
 }

@@ -197,7 +197,8 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 
 	// Present recognized series episodes in season/episode order across pages.
 	autofilter.SortEpisodesForQuery(files, search.title)
-	if err := prioritizeMalayalamSubtitles(files, _app.DB.FindMalayalamCaptionTags); err != nil {
+	originalLanguage := originalLanguageForSearch(_app.Ctx, search, files)
+	if err := prioritizeMalayalamSubtitles(files, _app.DB.FindMalayalamCaptionTags, originalLanguage); err != nil {
 		_app.Log.Warn("autofilter: Malayalam subtitle tags unavailable", zap.Error(err))
 	}
 
@@ -223,20 +224,20 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             buttons=append(buttons,headerRow(uniqueId,0))
             buttons=append(buttons,downloadHelpButton())
 			buttons=append(buttons,filterButtons(uniqueId)...)
-            buttons=append(buttons,searchFileRows(uniqueId,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
+            buttons=append(buttons,searchFileRows(uniqueId,originalLanguage,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
             buttons=append(buttons,footerRow(uniqueId,0,len(files)))
         } else {
             kind := groups.firstKind()
             if search.audio == "tam" && kind != "ml" && len(groups.TamilVideos) > 0 {
                 kind = "ta"
             }
-            buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config)
+            buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config,originalLanguage)
         }
     } else {
         buttons = append(buttons, headerRow(uniqueId, 0))
         buttons = append(buttons, downloadHelpButton())
         buttons = append(buttons, filterButtons(uniqueId)...)
-        buttons = append(buttons, searchFileRows(uniqueId,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
+        buttons = append(buttons, searchFileRows(uniqueId,originalLanguage,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
         buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
     }
 
@@ -262,6 +263,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		Query:    query,
 		FromUser: fromUser.Id,
 		ChatID:   ctx.EffectiveChat.Id,
+		OriginalLanguage: originalLanguage,
 		Files:    files,
 	})
 	if err != nil {

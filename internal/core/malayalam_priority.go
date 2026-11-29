@@ -35,7 +35,7 @@ func malayalamSubtitlePriority(file autofilter.File, tagged bool) int {
 
 // Prioritize after episode ordering and before handing pages to the cache,
 // so a hit from a later page can move to the first page.
-func prioritizeMalayalamSubtitles(pages []autofilter.Files, findTags func([]string) (map[string]bool, error)) error {
+func prioritizeMalayalamSubtitles(pages []autofilter.Files, findTags func([]string) (map[string]bool, error), originalLanguage ...string) error {
 	files := slices.Concat(pages...)
 	var unknown []string
 	for _, file := range files {
@@ -48,7 +48,7 @@ func prioritizeMalayalamSubtitles(pages []autofilter.Files, findTags func([]stri
 	for _, file := range files {
 		file.MalayalamSubTagged = file.MalayalamSubTagged || tags[file.UniqueId]
 		priority := malayalamSubtitlePriority(file, false)
-		if priority == otherSubtitlePriority && !file.Audio["kor"] {
+		if priority == otherSubtitlePriority && (len(originalLanguage) == 0 || !file.Audio[originalLanguage[0]]) {
 			priority = remainingFilePriority
 		}
 		ranked[priority] = append(ranked[priority], file)
