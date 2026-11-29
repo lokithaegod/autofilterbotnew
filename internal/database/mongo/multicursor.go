@@ -7,7 +7,6 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/database"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
-	"go.uber.org/zap"
 )
 
 // Ensure *MultiCursor implements database.Cursor.
@@ -16,7 +15,7 @@ var _ database.Cursor = (*MultiCursor)(nil)
 // MultiCursor orchestrates mongodb queries to multiple collections as a single virtual colllection implementing database.Cursor.
 type MultiCursor struct {
 	mu  sync.Mutex
-	log *zap.Logger
+	err error
 
 	// current cursor that is being queried and data being fetched.
 	currentCursor *mongo.Cursor
@@ -30,55 +29,31 @@ type MultiCursor struct {
 
 // Next loads the next document into the current cursor or quries the next collection if available. It returns false if all collections were exhausted.
 func (c *MultiCursor) Next(ctx context.Context) bool {
-	if c.currentCursor == nil { // should never happen in a perfect world
-		c.log.Warn("multicursor: next: current cursor is nil", zap.Any("query", c.filter))
-		return false
-	}
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.currentCursor.Next(ctx) {
-		return true
-	}
-
-	if len(c.remainingCollections) == 0 {
-		return false
-	}
-
-	var (
-		res *mongo.Cursor
-		err error
-	)
-
-	for i, col := range c.remainingCollections {
-		res, err = col.Find(ctx, c.filter, c.opts...) // should this ctx be used? maybe pass ctx to MultiCursor from Find and use the same
-		if err != nil {
-			c.log.Debug("multicursor: next: find operation failed", zap.Error(err))
-			continue
-		}
-
-		if res.Next(ctx) { // If cursor provides a document update currentCursor and cut remainingCollections
-			if err := c.currentCursor.Close(ctx); err != nil { // close current cursor
-				c.log.Error("multicursor: next: failed to close current cursor", zap.Error(err))
-			}
-
-			c.currentCursor = res
-
-			if len(c.remainingCollections) > i+1 {
-				c.remainingCollections = c.remainingCollections[i+1:]
-			} else if len(c.remainingCollections) == i+1 {
-				c.remainingCollections = nil
-			}
-
+	for c.currentCursor != nil && c.err == nil {
+		if c.currentCursor.Next(ctx) {
 			return true
 		}
+		if c.err = c.currentCursor.Err(); c.err != nil || len(c.remainingCollections) == 0 {
+			return false
+		}
+		if c.err = c.currentCursor.Close(ctx); c.err != nil {
+			return false
+		}
+		col := c.remainingCollections[0]
+		c.remainingCollections = c.remainingCollections[1:]
+		c.currentCursor, c.err = col.Find(ctx, c.filter, c.opts...)
 	}
-
-	// all collections are exhausted so empty remainingCollections just in case and return false
-	c.remainingCollections = nil
-
 	return false
+}
+
+// Err reports the first failed read across the configured collections.
+func (c *MultiCursor) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
 }
 
 // Decode unmarshals the current document into the value pointed to by v.
@@ -96,5 +71,8 @@ func (c *MultiCursor) Close(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.currentCursor == nil {
+		return nil
+	}
 	return c.currentCursor.Close(ctx)
 }

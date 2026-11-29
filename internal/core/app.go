@@ -2,11 +2,14 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"sync/atomic"
+	"syscall"
 	"time"
- "sync/atomic"
 
 	"github.com/Jisin0/autofilterbot/internal/app"
 	"github.com/Jisin0/autofilterbot/internal/cache"
@@ -30,7 +33,8 @@ type Core struct {
 	Ctx context.Context
 
 	additionalURLsCount int
- pollingStarted atomic.Bool
+	pollingStarted      atomic.Bool
+	polling             *pollingClient
 }
 
 // extendedHandler returns a handlers.Response that calls
@@ -46,7 +50,7 @@ type RunAppOptions struct {
 // Run starts the application and initializes core components.
 func Run(opts RunAppOptions) {
 	err := godotenv.Load(".env") // config.env is supported bcuz other repos use it for some reason
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Println("ERROR: load variables from .env file failed", err)
 	}
 
@@ -67,7 +71,8 @@ func Run(opts RunAppOptions) {
 		logger.Fatal("bot token not provided")
 	}
 
-	bot, err := gotgbot.NewBot(botToken, &gotgbot.BotOpts{})
+	polling := &pollingClient{BotClient: &gotgbot.BaseBotClient{}}
+	bot, err := gotgbot.NewBot(botToken, &gotgbot.BotOpts{BotClient: polling})
 	if err != nil {
 		logger.Fatal("create bot failed", zap.Error(err))
 	}
@@ -137,7 +142,8 @@ func Run(opts RunAppOptions) {
 			Admins:       env.Int64s("ADMINS"),
 			IndexManager: index.NewManager(),
 		},
-		Ctx: ctx,
+		Ctx:     ctx,
+		polling: polling,
 	}
 
 	_app.additionalURLsCount = len(additionalUri)
@@ -149,15 +155,11 @@ func Run(opts RunAppOptions) {
 	updater := ext.NewUpdater(dispatcher, &ext.UpdaterOpts{
 		UnhandledErrFunc: func(err error) {
 			logger.Debug("updater: unhandled error", zap.Error(err))
+			time.Sleep(time.Second)
 		},
 	})
 
-	err = updater.StartPolling(bot, &ext.PollingOpts{
-		DropPendingUpdates: true,
-		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
-			AllowedUpdates: []string{"message", "channel_post", "edited_channel_post", "inline_query", "chosen_inline_result", "callback_query", "chat_join_request"},
-		},
-	})
+	err = updater.StartPolling(bot, botPollingOptions())
 	if err != nil {
 		logger.Fatal(
 			"failed to start polling updates",
@@ -166,23 +168,24 @@ func Run(opts RunAppOptions) {
 	}
 
 	_app.pollingStarted.Store(true)
- logger.Info(fmt.Sprintf("@%s started successfully !", bot.Username))
+	logger.Info(fmt.Sprintf("@%s started successfully !", bot.Username))
 
 	go _app.RestartActiveIndexOperations(ctx)
-	go runAvailabilityAlerts(ctx,bot)
+	go runAvailabilityAlerts(ctx, bot)
 
 	if appConfig.FileCollectionUpdater {
 		_app.DB.RunCollectionUpdater(ctx, logger)
 	}
 
 	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(c)
 
 	s := <-c // wait until an interrupt signal is received
 	logger.Info("stopping app: interrupt signal received", zap.Any("signal", s))
 
 	_app.pollingStarted.Store(false)
- updater.Stop()
+	updater.Stop()
 
 	cancel() // autodelete & mongo updater should stop with this
 	_app.DB.Shutdown()
@@ -274,4 +277,38 @@ func containsI64(s []int64, val int64) bool {
 		}
 	}
 	return false
+}
+
+// pollingClient records valid getUpdates replies, including empty polls.
+type pollingClient struct {
+	gotgbot.BotClient
+	lastSuccess atomic.Pointer[time.Time]
+}
+
+func (c *pollingClient) RequestWithContext(ctx context.Context, token, method string, params map[string]any, opts *gotgbot.RequestOpts) (json.RawMessage, error) {
+	result, err := c.BotClient.RequestWithContext(ctx, token, method, params, opts)
+	if method == "getUpdates" && err == nil {
+		var updates []json.RawMessage
+		if json.Unmarshal(result, &updates) == nil && updates != nil {
+			now := time.Now()
+			c.lastSuccess.Store(&now)
+		}
+	}
+	return result, err
+}
+
+func (c *pollingClient) healthy(now time.Time) bool {
+	last := c.lastSuccess.Load()
+	return last != nil && now.Sub(*last) <= time.Minute
+}
+
+func botPollingOptions() *ext.PollingOpts {
+	return &ext.PollingOpts{
+		EnableWebhookDeletion: true,
+		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
+			Timeout:        25,
+			RequestOpts:    &gotgbot.RequestOpts{Timeout: 35 * time.Second},
+			AllowedUpdates: []string{"message", "channel_post", "edited_channel_post", "inline_query", "chosen_inline_result", "callback_query", "chat_join_request"},
+		},
+	}
 }
