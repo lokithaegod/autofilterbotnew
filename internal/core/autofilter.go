@@ -223,7 +223,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             buttons=append(buttons,headerRow(uniqueId,0))
             buttons=append(buttons,downloadHelpButton())
 			buttons=append(buttons,filterButtons(uniqueId)...)
-            buttons=append(buttons,files[0].Process(inputMessage.GetChat().Id,bot.Username,_app.Config)...)
+            buttons=append(buttons,searchFileRows(uniqueId,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
             buttons=append(buttons,footerRow(uniqueId,0,len(files)))
         } else {
             kind := groups.firstKind()
@@ -236,7 +236,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
         buttons = append(buttons, headerRow(uniqueId, 0))
         buttons = append(buttons, downloadHelpButton())
         buttons = append(buttons, filterButtons(uniqueId)...)
-        buttons = append(buttons, files[0].Process(inputMessage.GetChat().Id, bot.Username, _app.Config)...)
+        buttons = append(buttons, searchFileRows(uniqueId,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
         buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
     }
 

@@ -180,6 +180,7 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
   result=append(result,[]gotgbot.InlineKeyboardButton{movieSectionButton("ta",len(g.TamilVideos),directFileCallback(id,"ta",0))})
  }
  result=append(result,filterButtons(id)...)
+ result=append(result,koreanFilesRow(id))
  result=append(result,downloadHelpButton())
  result=append(result,[]gotgbot.InlineKeyboardButton{{Text:"📁 Original file filters",CallbackData:fmt.Sprintf("navg|%s_0",id)}})
  return result

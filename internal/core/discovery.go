@@ -154,7 +154,7 @@ func BrowseFiles(bot *gotgbot.Bot,ctx *ext.Context)error{
  }}
  for i:=0;i<len(captiontags.AudioCodes);i+=2 {
   var row []gotgbot.InlineKeyboardButton
-  for _,code:=range captiontags.AudioCodes[i:i+2] {
+  for _,code:=range captiontags.AudioCodes[i:min(i+2,len(captiontags.AudioCodes))] {
    row=append(row,gotgbot.InlineKeyboardButton{Text:captiontags.LanguageLabel(code)+" audio",CallbackData:"browse|"+code})
   }
   keyboard.InlineKeyboard=append(keyboard.InlineKeyboard,row)

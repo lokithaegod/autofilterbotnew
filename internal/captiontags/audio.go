@@ -12,6 +12,7 @@ var languageAliases = map[string]string{
 	"telugu": "tel", "tel": "tel", "తెలుగు": "tel",
 	"kannada": "kan", "kan": "kan", "ಕನ್ನಡ": "kan",
 	"english": "eng", "eng": "eng",
+	"korean": "kor", "kor": "kor", "한국어": "kor",
 }
 
 func LanguageCode(word string) string { return languageAliases[strings.ToLower(word)] }
@@ -137,8 +138,8 @@ func readAudioLabels(text string, filename bool, found, nameLabels, subtitles, e
 }
 
 // AudioCodes defines the language order in search controls and file labels.
-var AudioCodes = []string{"mal", "tam", "hin", "tel", "kan", "eng"}
+var AudioCodes = []string{"mal", "tam", "hin", "tel", "kan", "eng", "kor"}
 
 func LanguageLabel(code string) string {
-	return map[string]string{"mal": "Malayalam", "tam": "Tamil", "hin": "Hindi", "tel": "Telugu", "kan": "Kannada", "eng": "English"}[code]
+	return map[string]string{"mal": "Malayalam", "tam": "Tamil", "hin": "Hindi", "tel": "Telugu", "kan": "Kannada", "eng": "English", "kor": "Korean"}[code]
 }
