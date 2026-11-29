@@ -122,7 +122,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			return nil, nil
 		}
 
-		if autofilter.IsBadQueryWithLimit(text, m.Entities, func() int { if m.Chat.Type == "private" { return 120 }; return 30 }()) {
+		if autofilter.IsBadQuery(text, m.Entities) {
 			_app.Log.Debug("autofilter: bad query", zap.String("text", text), zap.Any("entities", m.Entities))
 			return nil, nil
 		}
@@ -147,31 +147,18 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	search := parseMovieSearch(query)
 	searchContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cursor, err := _app.DB.SearchMovieCandidates(searchContext, search.title, search.year, search.audio != "")
+	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
+	files, err := searchTitleVariants(search.title, func(title string) ([]autofilter.Files, error) {
+		cursor, err := _app.DB.SearchMovieCandidates(searchContext, title, search.year, search.audio != "")
+		if err != nil {
+			return nil, err
+		}
+		defer cursor.Close(context.Background())
+		return audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
+	})
 	if err != nil {
 		_app.Log.Warn("autofilter: search files failed", zap.Error(err))
 		return bot.SendMessage(inputMessage.GetChat().Id, "<i>I'm Having Some Database Issues Right Now 😓\nPlease Try Again Later!</i>", &gotgbot.SendMessageOpts{
-			ReplyParameters: &gotgbot.ReplyParameters{
-				MessageId: inputMessage.GetMessageId(),
-			},
-			ParseMode: gotgbot.ParseModeHTML,
-		})
-	}
-
-	defer cursor.Close(context.Background())
-	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
-	var files []autofilter.Files
-	if search.audio == "" {
-		files, err = autofilter.FilesFromCursor(searchContext, cursor, options)
-		if err == nil {
-			err = searchContext.Err()
-		}
-	} else {
-		files, err = audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
-	}
-	if err != nil {
-		_app.Log.Warn("autofilter: files from cursor failed", zap.Error(err))
-		return bot.SendMessage(inputMessage.GetChat().Id, "<i>Processing Results Failed 🤖</i>", &gotgbot.SendMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{
 				MessageId: inputMessage.GetMessageId(),
 			},
@@ -191,21 +178,29 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 				})
 			}
 		}
+		rows := [][]gotgbot.InlineKeyboardButton{
+			{{Text: "Sᴇᴀʀᴄʜ Oɴ Gᴏᴏɢʟᴇ 🔎", Url: fmt.Sprintf("https://google.com/?q=%s", query)}},
+			{{Text: "Cᴏᴘʏ", CopyText: &gotgbot.CopyTextButton{Text: query}}, button.Close(fromUser.Id)},
+		}
+		if inputMessage.GetChat().Type=="private" && len("notify|"+query)<=64 {
+			rows=append([][]gotgbot.InlineKeyboardButton{{{Text:"Notify me when available",CallbackData:"notify|"+query}}},rows...)
+		}
 		vals := _app.BasicMessageValues(ctx, map[string]any{"query": query})
 		return bot.SendMessage(inputMessage.GetChat().Id, format.KeyValueFormat(_app.Config.GetNoResultText(), vals), &gotgbot.SendMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{
 				MessageId: inputMessage.GetMessageId(),
 			},
-			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-				{{Text: "Sᴇᴀʀᴄʜ Oɴ Gᴏᴏɢʟᴇ 🔎", Url: fmt.Sprintf("https://google.com/?q=%s", query)}},
-				{{Text: "Cᴏᴘʏ", CopyText: &gotgbot.CopyTextButton{Text: query}}, button.Close(fromUser.Id)},
-			}},
+			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard:rows},
 			ParseMode: gotgbot.ParseModeHTML,
 		})
 	}
 
 	// Present recognized series episodes in season/episode order across pages.
-	autofilter.SortEpisodes(files)
+	autofilter.SortEpisodesForQuery(files, search.title)
+	originalLanguage := originalLanguageForSearch(_app.Ctx, search, files)
+	if err := prioritizeMalayalamSubtitles(files, _app.DB.FindMalayalamCaptionTags, originalLanguage); err != nil {
+		_app.Log.Warn("autofilter: Malayalam subtitle tags unavailable", zap.Error(err))
+	}
 
 	var warn string
 	if _app.Config.GetAutodeleteTime() != 0 {
@@ -227,21 +222,22 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             _app.Log.Warn("autofilter: movie language tags unavailable",zap.Error(groupErr))
             buttons=append(buttons,[]gotgbot.InlineKeyboardButton{{Text:"⚠️ Language tags unavailable — original files below",CallbackData:"ignore"}})
             buttons=append(buttons,headerRow(uniqueId,0))
-            buttons=append(buttons,files[0].Process(inputMessage.GetChat().Id,bot.Username,_app.Config)...)
             buttons=append(buttons,downloadHelpButton())
+			buttons=append(buttons,filterButtons(uniqueId)...)
+            buttons=append(buttons,searchFileRows(uniqueId,originalLanguage,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
             buttons=append(buttons,footerRow(uniqueId,0,len(files)))
         } else {
             kind := groups.firstKind()
-            if search.audio == "tam" && len(groups.TamilVideos) > 0 {
+            if search.audio == "tam" && kind != "ml" && len(groups.TamilVideos) > 0 {
                 kind = "ta"
             }
-            buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config)
+            buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config,originalLanguage)
         }
     } else {
         buttons = append(buttons, headerRow(uniqueId, 0))
         buttons = append(buttons, downloadHelpButton())
-        buttons = append(buttons, filterButton(uniqueId))
-        buttons = append(buttons, files[0].Process(inputMessage.GetChat().Id, bot.Username, _app.Config)...)
+        buttons = append(buttons, filterButtons(uniqueId)...)
+        buttons = append(buttons, searchFileRows(uniqueId,originalLanguage,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
         buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
     }
 
@@ -267,6 +263,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		Query:    query,
 		FromUser: fromUser.Id,
 		ChatID:   ctx.EffectiveChat.Id,
+		OriginalLanguage: originalLanguage,
 		Files:    files,
 	})
 	if err != nil {

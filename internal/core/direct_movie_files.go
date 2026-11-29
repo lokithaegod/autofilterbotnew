@@ -87,17 +87,18 @@ func groupDirectMovieFilesWithTamil(pages []autofilter.Files,tagged,tamilTagged 
  for _,page:=range pages{for _,f:=range page{
   name:=sourceFileName(f.File)
   subtitle:=isMovieSubtitleDocument(name)
-  malayalam:=tagged[f.UniqueId]
   tamil:=tamilTagged[f.UniqueId]
   if f.Caption!=nil {
-   malayalam=malayalam||captiontags.IsTagged(*f.Caption)
    tamil=captiontags.IsTamilDubbedCaption(*f.Caption)
   }
   video := captiontags.IsVideoUpload(name, f.FileType == "video")
   legacyTamilVideo := f.OriginalFileName == "" && !subtitle && tamil
+  priority:=malayalamSubtitlePriority(f,tagged[f.UniqueId])
   switch{
-  case isManuallySuitableMalayalamFile(name,malayalam):
-   if subtitle{g.MalayalamSubs=append(g.MalayalamSubs,f)}else{g.MalayalamVideos=append(g.MalayalamVideos,f)}
+  case priority==malayalamSubbedVideo:
+   g.MalayalamVideos=append(g.MalayalamVideos,f)
+  case priority==malayalamSubtitleFile:
+   g.MalayalamSubs=append(g.MalayalamSubs,f)
   case (video && (tamil || isTamilDubbedVideo(name))) || legacyTamilVideo:
    g.TamilVideos=append(g.TamilVideos,f)
   default:
@@ -142,7 +143,7 @@ func directFileCallback(id,kind string,page int)string{
  return fmt.Sprintf("direct|%s_%s_%d",id,kind,page)
 }
 
-func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatID int64,username string,opts autofilter.ProcessFilesOptions)[][]gotgbot.InlineKeyboardButton{
+func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatID int64,username string,opts autofilter.ProcessFilesOptions,originalLanguage ...string)[][]gotgbot.InlineKeyboardButton{
  if kind!="ml"&&kind!="en"&&kind!="ta"&&kind!="other"{kind=g.firstKind()}
  if kind=="other"{kind="en"} // Older callback compatibility
  selected:=g.selected(kind)
@@ -152,11 +153,7 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
  if page<0{page=0}
  if page>=maxPages{page=maxPages-1}
  result:=make([][]gotgbot.InlineKeyboardButton,0,14)
- label:="✅ Malayalam Sub & Files 👇"
- if kind=="en"{label="🇬🇧 English Sub Files"}
- if kind=="ta"{label="🎙️ Tamil Dubbed Files"}
- if kind=="other"{kind="en";label="🇬🇧 English Sub Files"}
- result=append(result,[]gotgbot.InlineKeyboardButton{{Text:fmt.Sprintf("%s (%d)",label,len(selected)),CallbackData:"ignore"}})
+ result=append(result,[]gotgbot.InlineKeyboardButton{movieSectionButton(kind,len(selected),"ignore")})
  start:=page*directPageSize
  end:=start+directPageSize
  if end>len(selected){end=len(selected)}
@@ -177,14 +174,29 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
   result=append(result,[]gotgbot.InlineKeyboardButton{{Text:fmt.Sprintf("✅ Malayalam Sub & Files 👇 (%d)",n),CallbackData:directFileCallback(id,"ml",0)}})
  }
  if n:=len(g.EnglishVideos)+len(g.EnglishSubs);n>0&&kind!="en"{
-  result=append(result,[]gotgbot.InlineKeyboardButton{{Text:fmt.Sprintf("🇬🇧 English Sub Files (%d)",n),CallbackData:directFileCallback(id,"en",0)}})
+  result=append(result,[]gotgbot.InlineKeyboardButton{movieSectionButton("en",n,directFileCallback(id,"en",0))})
  }
  if len(g.TamilVideos)>0&&kind!="ta"{
-  result=append(result,[]gotgbot.InlineKeyboardButton{{Text:fmt.Sprintf("🎙️ Tamil Dubbed Files (%d)",len(g.TamilVideos)),CallbackData:directFileCallback(id,"ta",0)}})
+  result=append(result,[]gotgbot.InlineKeyboardButton{movieSectionButton("ta",len(g.TamilVideos),directFileCallback(id,"ta",0))})
+ }
+ result=append(result,filterButtons(id)...)
+ if len(originalLanguage)>0 {
+  if row:=originalLanguageRow(id,originalLanguage[0]);len(row)>0 {result=append(result,row)}
  }
  result=append(result,downloadHelpButton())
  result=append(result,[]gotgbot.InlineKeyboardButton{{Text:"📁 Original file filters",CallbackData:fmt.Sprintf("navg|%s_0",id)}})
  return result
+}
+
+func movieSectionButton(kind string,count int,callback string) gotgbot.InlineKeyboardButton {
+ label,style:="✅ Malayalam Sub & Files 👇",""
+ switch kind {
+ case "en":
+  label,style="🇬🇧 English Sub Files 👇","primary"
+ case "ta":
+  label,style="🎙️ Tamil Dubbed Files 👇","success"
+ }
+ return gotgbot.InlineKeyboardButton{Text:fmt.Sprintf("%s (%d)",label,count),Style:style,CallbackData:callback}
 }
 
 func directMovieGroupsFromDB(pages []autofilter.Files)(directMovieGroups,error){
@@ -223,7 +235,7 @@ func DirectFileCallback(bot *gotgbot.Bot,ctx *ext.Context)error{
   _,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Subtitle labels unavailable. Please retry.",ShowAlert:true})
   return nil
  }
- keyboard:=directFileKeyboard(id,groups,kind,page,c.Message.GetChat().Id,bot.Username,_app.Config)
+ keyboard:=directFileKeyboard(id,groups,kind,page,c.Message.GetChat().Id,bot.Username,_app.Config,session.OriginalLanguage)
  _,_,err=c.Message.EditReplyMarkup(bot,&gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup:gotgbot.InlineKeyboardMarkup{InlineKeyboard:keyboard}})
  if err!=nil{_app.Log.Warn("direct files: edit markup failed",zap.Error(err))}
  _,_=c.Answer(bot,nil)

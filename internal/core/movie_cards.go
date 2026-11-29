@@ -49,7 +49,7 @@ type movieCard struct {
 }
 
 func titleFromFilename(name string)(title,year,key string,ok bool){
- if _,isEpisode:=autofilter.SeasonNumber(name);isEpisode {return "","","",false}
+ if autofilter.IsEpisode(name) {return "","","",false}
  match:=movieYear.FindStringSubmatch(name)
  if len(match)!=3 {return "","","",false}
  // Drop initial file group labels such as [Group] for prettier titles.
@@ -96,7 +96,7 @@ func buildMovieCards(pages []autofilter.Files) []movieCard {
 
 func hasEpisodes(pages []autofilter.Files)bool {
  for _,page:=range pages {for _,f:=range page {
-  if _,ok:=autofilter.SeasonNumber(f.FileName);ok{return true}
+  if autofilter.IsEpisode(sourceFileName(f.File)){return true}
  }}
  return false
 }

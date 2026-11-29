@@ -7,12 +7,16 @@ import (
  "strings"
 
  "github.com/Jisin0/autofilterbot/internal/model"
+ "github.com/Jisin0/autofilterbot/internal/functions"
 )
 
 // Recognizes common episode filenames such as Show.S01E02 and Show.1x02.
 // A leading show title is used so unrelated series do not get mixed.
 var seasonEpisode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s([0-9]{1,2})[ ._-]*e([0-9]{1,3})(?:[^a-z0-9]|$)`)
 var xEpisode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([0-9]{1,2})x([0-9]{1,3})(?:[^a-z0-9]|$)`)
+var episodeOnly = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])e([0-9]{1,3})(?:[^a-z0-9]|$)`)
+const unknownSeason = -1
+
 var titleDivider = regexp.MustCompile(`[^a-z0-9]+`)
 
 type episodeKey struct{
@@ -26,12 +30,17 @@ func parseEpisode(name string) episodeKey {
  lower:=strings.ToLower(name)
  loc:=seasonEpisode.FindStringSubmatchIndex(lower)
  if loc==nil {loc=xEpisode.FindStringSubmatchIndex(lower)}
- if loc==nil {return episodeKey{}}
- match:=lower[loc[0]:loc[1]]
- nums:=regexp.MustCompile(`[0-9]+`).FindAllString(match,-1)
- if len(nums)<2 {return episodeKey{}}
- season,err1:=strconv.Atoi(nums[0]);episode,err2:=strconv.Atoi(nums[1])
- if err1!=nil||err2!=nil||episode==0 {return episodeKey{}}
+ season:=unknownSeason
+ episodeGroup:=1
+ if loc==nil {
+  loc=episodeOnly.FindStringSubmatchIndex(lower)
+  if loc==nil {return episodeKey{}}
+ } else {
+  season,_=strconv.Atoi(lower[loc[2]:loc[3]])
+  episodeGroup=2
+ }
+ episode,err:=strconv.Atoi(lower[loc[2*episodeGroup]:loc[2*episodeGroup+1]])
+ if err!=nil||episode==0 {return episodeKey{}}
  title:=strings.TrimSpace(titleDivider.ReplaceAllString(lower[:loc[0]]," "))
  if title=="" {return episodeKey{}}
  // Only the exact three-letter series code is a verified alias for Fringe.
@@ -54,6 +63,17 @@ func EpisodeLess(a,b string) bool {
 // SortEpisodes orders a result set only when it contains a recognized episode.
 // Other search result sets preserve their original order.
 func SortEpisodes(pages []Files) {
+ sortEpisodes(pages,false)
+}
+
+// SortEpisodesForQuery keeps a requested season in episode order even when
+// release filenames include different title prefixes or a release year.
+func SortEpisodesForQuery(pages []Files,query string) {
+ _,_,season:=functions.SplitSeasonQuery(query)
+ sortEpisodes(pages,season!="")
+}
+
+func sortEpisodes(pages []Files, singleSeason bool) {
  var flat []File
  var sizes []int
  episodes:=0
@@ -69,7 +89,10 @@ func SortEpisodes(pages []Files) {
  sort.SliceStable(flat,func(i,j int)bool{
   a,b:=parseEpisode(flat[i].FileName),parseEpisode(flat[j].FileName)
   if a.valid!=b.valid{return a.valid}
-  if a.valid&&b.valid{return EpisodeLess(flat[i].FileName,flat[j].FileName)}
+  if a.valid&&b.valid {
+   if singleSeason {return a.episode<b.episode}
+   return EpisodeLess(flat[i].FileName,flat[j].FileName)
+  }
   return false
  })
  offset:=0
@@ -89,9 +112,14 @@ func SortModelEpisodes(files []model.File) {
  })
 }
 
-// SeasonNumber returns the parsed season for a standard episode filename.
-// The bool is false for movies, files without episode markers, and malformed names.
+// IsEpisode also recognizes files that omit a season, such as Signal.E03.
+func IsEpisode(name string) bool {
+ return parseEpisode(name).valid
+}
+
+// SeasonNumber reports the season when the filename contains an explicit season.
 func SeasonNumber(name string) (int, bool) {
  key:=parseEpisode(name)
- return key.season,key.valid
+ if !key.valid || key.season==unknownSeason {return 0,false}
+ return key.season,true
 }

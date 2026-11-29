@@ -39,17 +39,20 @@ func replyToForwardedMalayalam(bot *gotgbot.Bot, m *gotgbot.Message, text string
  return err
 }
 
-// ForwardedMalayalamKind recognizes only video files and SRT subtitle documents.
+// ForwardedMalayalamKind recognizes videos and subtitle documents or archives.
 // Forwarding is an explicit manual assertion by the admin, not audio verification.
 func ForwardedMalayalamKind(name string,video bool) string{
  if captiontags.IsVideoUpload(name,video){return "video"}
- if strings.EqualFold(filepath.Ext(name),".srt"){return "srt"}
+ switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+ case ".srt": return "srt"
+ case ".zip": return "zip"
+ }
  return ""
 }
 
 // MarkForwardedMalayalam accepts forwarded media only from configured movie
 // storage channels and only in an admin's private chat. It never saves a
-// second file or changes an existing movie record.
+// second file or changes an existing download ID.
 func MarkForwardedMalayalam(bot *gotgbot.Bot,ctx *ext.Context)error{
  m:=ctx.Message
  if m==nil||m.From==nil||m.Chat.Type!="private"||m.ForwardOrigin==nil{return nil}
@@ -57,7 +60,7 @@ func MarkForwardedMalayalam(bot *gotgbot.Bot,ctx *ext.Context)error{
  if !_app.AuthAdmin(ctx){return nil}
  origin,ok:=m.ForwardOrigin.(gotgbot.MessageOriginChannel)
  if !ok||!isAuthorizedCaptionChannel(origin.Chat.Id,env.Int64s("FILE_CHANNELS")){
-  err:=replyToForwardedMalayalam(bot,m,"⚠️ Forward the original video or .srt directly from your authorized movie storage channel. Unverified forwarding origins cannot mark database files.")
+  err:=replyToForwardedMalayalam(bot,m,"⚠️ Forward the original video, .srt, or subtitle ZIP directly from your authorized movie storage channel. Unverified forwarding origins cannot mark database files.")
   return err
  }
  var filename,uniqueID string
@@ -75,7 +78,7 @@ func MarkForwardedMalayalam(bot *gotgbot.Bot,ctx *ext.Context)error{
  }
  kind:=ForwardedMalayalamKind(filename,video)
  if kind==""||uniqueID==""||filename==""||size<=0{
-  err:=replyToForwardedMalayalam(bot,m,"Only original movie videos and .srt subtitle documents can be marked. ZIPs and unrelated files are ignored.")
+  err:=replyToForwardedMalayalam(bot,m,"Forward an original video, .srt subtitle, or Malayalam subtitle ZIP to mark it.")
   return err
  }
  matched,newlyTagged,err:=_app.DB.TagIndexedMalayalamMedia(uniqueID,filename,size)
@@ -85,11 +88,12 @@ func MarkForwardedMalayalam(bot *gotgbot.Bot,ctx *ext.Context)error{
   return sendErr
  }
  if matched==0{
-  err=replyToForwardedMalayalam(bot,m,fmt.Sprintf("⚠️ Not indexed yet.\nFile: %s\n\nI couldn't find the original file in the database. Please index it from your authorized movie channel first. Nothing was added or tagged.",filename))
+  err=replyToForwardedMalayalam(bot,m,fmt.Sprintf("⚠️ Not indexed yet.\nFile: %s\n\nI couldn't find the original file in the database. Forward it again after indexing completes to mark it as Malayalam Sub.",filename))
   return err
  }
  label:="movie video"
  if kind=="srt"{label="Malayalam subtitle"}
+ if kind=="zip"{label="Malayalam subtitle ZIP"}
  if newlyTagged==0{
   err=replyToForwardedMalayalam(bot,m,fmt.Sprintf("✅ Already added to Malayalam Sub Files.\nFile: %s\nExisting indexed records: %d\n\nNo duplicate was added.",filename,matched))
   return err

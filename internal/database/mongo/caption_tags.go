@@ -101,14 +101,23 @@ func (c *Client) TagIndexedMalayalamMedia(uniqueID, filename string, size int64)
  for _,coll:=range c.fileCollection.allCollections{
   cursor,findErr:=coll.Find(ctx,filter,options.Find().SetProjection(bson.M{"_id":1}).SetLimit(100))
   if findErr!=nil{return 0,0,findErr}
+  var matchedIDs []string
   for cursor.Next(ctx){
    var row struct{ID string `bson:"_id"`}
    if decodeErr:=cursor.Decode(&row);decodeErr!=nil {cursor.Close(ctx);return 0,0,decodeErr}
-   if row.ID!="" {indexed[row.ID]=true}
+   if row.ID!="" {indexed[row.ID]=true;matchedIDs=append(matchedIDs,row.ID)}
   }
   cursorErr:=cursor.Err()
   cursor.Close(ctx)
   if cursorErr!=nil{return 0,0,cursorErr}
+  if len(matchedIDs)>0 {
+   // Historical rows can lack the extension. Preserve the forwarded source
+   // name so a tagged subtitle archive remains an archive in search results.
+   _,updateErr:=coll.UpdateMany(ctx,bson.M{
+    "_id":bson.M{"$in":matchedIDs},"original_file_name":bson.M{"$in":bson.A{nil,""}},
+   },bson.M{"$set":bson.M{"original_file_name":filename}})
+   if updateErr!=nil{return 0,0,updateErr}
+  }
  }
  matched=len(indexed)
  if matched==0{return 0,0,nil}

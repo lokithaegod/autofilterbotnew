@@ -114,9 +114,18 @@ func (c *Client) DeleteFile(fileId string) error {
 // It tolerates joined words (TimeIn), dots, spaces, hyphens, and underscores.
 // Tokens are escaped to keep search input as text rather than regex syntax.
 func filenameSearchPattern(query string) string {
+	title, _, season := functions.SplitSeasonQuery(query)
+	pattern := filenameTitlePattern(title)
+	if season == "" {
+		return pattern + "($|[^a-z0-9])"
+	}
+	return pattern + seasonFilenameSuffix(season)
+}
+
+func filenameTitlePattern(query string) string {
 	words := strings.Fields(strings.ToLower(query))
 	if len(words) == 0 {
-		return "^$"
+		return "(?i)^$"
 	}
 	if len(words) > 20 {
 		words = words[:20]
@@ -124,15 +133,49 @@ func filenameSearchPattern(query string) string {
 	for i, w := range words {
 		words[i] = regexp.QuoteMeta(w)
 	}
-	return "(?i)(^|[^a-z0-9])" + strings.Join(words, "[^a-z0-9]*") + "($|[^a-z0-9])"
+	return "(?i)(^|[^a-z0-9])" + strings.Join(words, "[^a-z0-9]*")
+}
+
+func seasonFilenameSuffix(season string) string {
+	// A release year can sit between the title and the episode or season.
+	// Ending on a token boundary keeps season 3 separate from season 30.
+	number := regexp.QuoteMeta(season)
+	if len(season) == 1 {
+		number = "0?" + number
+	}
+	return `[^a-z0-9]+(?:(?:19|20)[0-9]{2}[^a-z0-9]+)?(?:s` + number +
+		`(?:[ ._-]*e[0-9]{1,3})?|season[ ._-]+` + number +
+		`|` + number + `x[0-9]{1,3})(?:[^a-z0-9]|$)`
 }
 
 // Fringe episodes have both "fri.s01e01..." and "Fringe.S04E13..."
 // names. The alias is intentionally limited to the short episode prefix.
 var fringeAlias = regexp.MustCompile(`(?i)^fringe(?:[ ._-]+s([0-9]{1,2})[ ._-]*e([0-9]{1,3}))?$`)
 
+// Goat is both a movie title and an uploader name. Require it in the
+// title position, including for older rows whose sanitization removed the @ marker.
+func goatFileSearchFilter(year string) bson.D {
+	const title = `(?i)^[^a-z0-9@\[]*(?:(?:\[[^\]]+\]|@[a-z0-9_]+)[ ._-]+)*(?:goat[ ._-]+)?(?:the[ ._-]+)?goat`
+	const release = `(?:$|\.(?:mkv|mp4|avi|mov|webm|m4v|ts|wmv|srt|ass|ssa|vtt|sub|zip)$|[ ._()\[\]-]+(?:(?:19|20)[0-9]{2}|(?:360|480|720|1080|2160)p|4k|s[0-9]{1,2}e[0-9]{1,3}|web[ ._-]*dl|webrip|bluray|brrip|hdrip)(?:[^a-z0-9]|$))`
+	pattern := title + release
+	if year != "" {
+		pattern = title + `[ ._()\[\]-]+` + regexp.QuoteMeta(year) + `(?:[^a-z0-9]|$)`
+	}
+	match := bson.D{{Key: "$regex", Value: pattern}}
+	return bson.D{{Key: "$or", Value: bson.A{
+		bson.D{{Key: "original_file_name", Value: match}},
+		bson.D{{Key: "original_file_name", Value: bson.D{{Key: "$in", Value: bson.A{nil, ""}}}}, {Key: "file_name", Value: match}},
+	}}}
+}
+
 func fileSearchFilter(query string) bson.D {
 	original := bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern(query)}}}}
+	title, _, season := functions.SplitSeasonQuery(query)
+	if season != "" && strings.EqualFold(title, "fringe") {
+		return bson.D{{Key: "$or", Value: bson.A{original, bson.D{
+			{Key: "file_name", Value: bson.D{{Key: "$regex", Value: "(?i)^fri" + seasonFilenameSuffix(season)}}},
+		}}}}
+	}
 	parts := fringeAlias.FindStringSubmatch(strings.TrimSpace(query))
 	if parts == nil {
 		return original
@@ -164,6 +207,9 @@ func (c *Client) SearchMovieCandidates(ctx context.Context, query, year string, 
 }
 
 func movieSearchFilter(query, year string) bson.D {
+	if strings.EqualFold(strings.TrimSpace(query), "goat") {
+		return goatFileSearchFilter(year)
+	}
 	title := fileSearchFilter(query)
 	if year == "" {
 		return title

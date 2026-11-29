@@ -7,9 +7,9 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
-// IsBadQuery report whether the query is bad based on the message entities and length of the text.
+// IsBadQuery applies the same search limits in private and group chats.
 func IsBadQuery(text string, entities []gotgbot.MessageEntity) bool {
-	return IsBadQueryWithLimit(text, entities, 30)
+	return IsBadQueryWithLimit(text, entities, 120)
 }
 
 // IsBadQueryWithLimit applies the same safety checks with a custom filename length limit.

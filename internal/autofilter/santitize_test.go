@@ -1,6 +1,7 @@
 package autofilter_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
@@ -19,8 +20,18 @@ func TestIsBadQuery(t *testing.T) {
 	}{
 		{
 			id:     "long",
-			text:   "This is a very very very very very very long message.... Wanna know what else is long? ( ｡ •̀ ᴗ •́ ｡)",
+			text:   strings.Repeat("a", 121),
 			output: true,
+		},
+		{
+			id:     "full-movie-title-with-year",
+			text:   "Omniscient Reader: The Prophecy (2025)",
+			output: false,
+		},
+		{
+			id:     "length-boundary",
+			text:   strings.Repeat("a", 120),
+			output: false,
 		},
 		{
 			id:     "small",

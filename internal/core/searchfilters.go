@@ -6,8 +6,10 @@ import (
  "sort"
  "strconv"
  "strings"
+ "unicode"
 
  "github.com/Jisin0/autofilterbot/internal/autofilter"
+ "github.com/Jisin0/autofilterbot/internal/captiontags"
  "github.com/Jisin0/autofilterbot/pkg/callbackdata"
  "github.com/PaulSonOfLars/gotgbot/v2"
  "github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -28,17 +30,9 @@ func qualityMatches(name, quality string) bool {
 func languageMatches(name, language string) bool {
  if language == "all" { return true }
  if language == "mal" && strings.Contains(name,"മലയാളം") {return true}
- // Match labels in filenames only; never infer audio track languages.
- aliases := map[string][]string{
-  "mal": {"malayalam", "mal", "malyalam"},
-  "tam": {"tamil", "tam"},
-  "hin": {"hindi", "hin"},
-  "eng": {"english", "eng"},
- }
- lower := strings.ToLower(name)
- for _, word := range aliases[language] {
-  re := regexp.MustCompile(`(^|[^a-z])` + word + `([^a-z]|$)`)
-  if re.MatchString(lower) { return true }
+ // Subtitle document labels are independent of the audio filter.
+ for _, word := range strings.FieldsFunc(name,func(r rune)bool{return !unicode.IsLetter(r)&&!unicode.IsMark(r)}) {
+  if captiontags.LanguageCode(word)==language{return true}
  }
  return false
 }
@@ -65,7 +59,18 @@ func subtitleMatches(name,kind string) bool {
 func matchingSubtitleFiles(pages []autofilter.Files,quality,language,season,kind string) autofilter.Files {
  var out autofilter.Files
  for _,page:=range pages {for _,f:=range page {
-  if !qualityMatches(f.FileName,quality)||!languageMatches(f.FileName,language)||!subtitleMatches(f.FileName,kind){continue}
+  name:=sourceFileName(f.File)
+  if !qualityMatches(name,quality){continue}
+  if kind=="msub" {
+   if malayalamSubtitlePriority(f,false)==otherSubtitlePriority {continue}
+  } else if !subtitleMatches(name,kind)&&(kind!="video"||f.FileType!="video"){continue}
+  if language!="all" {
+   audio:=f.Audio
+   if audio==nil {audio=detectedAudio(f.File,false)}
+   if kind=="sub"||(kind=="msub"&&isMovieSubtitleDocument(name)) {
+    if !languageMatches(name,language)&&!(language=="mal"&&kind=="msub"){continue}
+   } else if !audio[language] {continue}
+  }
   if season!="all" {
    n,ok:=autofilter.SeasonNumber(f.FileName)
    if !ok||strconv.Itoa(n)!=season {continue}
@@ -94,8 +99,45 @@ func availableSeasons(pages []autofilter.Files) []int {
  sort.Ints(out)
  return out
 }
-func filterButton(id string) []gotgbot.InlineKeyboardButton {
- return []gotgbot.InlineKeyboardButton{{Text:"🎬 Filters",CallbackData:filterCallback(id,"all","all","all","all",0)},{Text:"📜 Malayalam Subs",CallbackData:filterCallback(id,"all","all","all","msub",0)}}
+const malayalamSubFilesLabel = "📜 Malayalam Sub Files 👇"
+func originalLanguageLabel(code string) string {
+ label:=captiontags.LanguageLabel(code)
+ if label=="" {return ""}
+ switch code {
+ case "kor":label="🇰🇷 "+label
+ case "eng":label="🇬🇧 "+label
+ }
+ return label+" Language Files 👇"
+}
+
+func originalLanguageRow(id,code string) []gotgbot.InlineKeyboardButton {
+ label:=originalLanguageLabel(code)
+ if label=="" {return nil}
+ return []gotgbot.InlineKeyboardButton{{Text:label,Style:"primary",CallbackData:filterCallback(id,"all",code,"all","all",0)}}
+}
+
+// Keep the title-language shortcut at the end of the Malayalam results.
+func searchFileRows(id,originalLanguage string, files autofilter.Files, lastPage bool, chatID int64, username string, opts autofilter.ProcessFilesOptions) [][]gotgbot.InlineKeyboardButton {
+ shortcut:=originalLanguageRow(id,originalLanguage)
+ if len(shortcut)==0 {return files.Process(chatID,username,opts)}
+ split:=0
+ for split<len(files) && malayalamSubtitlePriority(files[split],false)!=otherSubtitlePriority {split++}
+ rows:=files[:split].Process(chatID,username,opts)
+ if split<len(files) || lastPage {rows=append(rows,shortcut)}
+ end:=split
+ for end<len(files) && files[end].Audio[originalLanguage] {end++}
+ rows=append(rows,files[split:end].Process(chatID,username,opts)...)
+ if end<len(files) {
+  rows=append(rows,[]gotgbot.InlineKeyboardButton{{Text:"Other files",CallbackData:"ignore"}})
+ }
+ return append(rows,files[end:].Process(chatID,username,opts)...)
+}
+
+func filterButtons(id string) [][]gotgbot.InlineKeyboardButton {
+ return [][]gotgbot.InlineKeyboardButton{
+  {{Text:"🎬 Filters",CallbackData:filterCallback(id,"all","all","all","all",0)}},
+  {{Text:malayalamSubFilesLabel,CallbackData:filterCallback(id,"all","all","all","msub",0)}},
+ }
 }
 func filterCallback(id,quality,language,season,kind string,page int)string{
  return fmt.Sprintf("flt|%s_%s_%s_%s_%s_%d",id,quality,language,season,kind,page)
@@ -109,10 +151,10 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  pageArg:=4
  if len(data.Args)==6 {kind=data.Args[4];pageArg=5}
  validQ := map[string]bool{"all":true,"480p":true,"720p":true,"1080p":true,"2160p":true}
- validL := map[string]bool{"all":true,"mal":true,"tam":true,"hin":true,"eng":true}
+ validLanguage := l=="all" || captiontags.LanguageLabel(l)!=""
  validKind:=map[string]bool{"all":true,"video":true,"sub":true,"msub":true}
  page,err := strconv.Atoi(data.Args[pageArg])
- if err!=nil || !validQ[q] || !validL[l] || !validKind[kind] || page<0 { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Invalid filter",ShowAlert:true}); return nil }
+ if err!=nil || !validQ[q] || !validLanguage || !validKind[kind] || page<0 { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Invalid filter",ShowAlert:true}); return nil }
  result,ok,err := _app.Cache.Autofilter.Get(id)
  if err!=nil || !ok { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Search expired. Search again.",ShowAlert:true}); return nil }
  if result.FromUser!=c.From.Id { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Only the search requester can filter results.",ShowAlert:true}); return nil }
@@ -121,6 +163,9 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  for _,n:=range seasons {if strconv.Itoa(n)==season {validSeason=true;break}}
  if !validSeason {_,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Unknown season",ShowAlert:true});return nil}
  matches:=matchingSubtitleFiles(result.Files,q,l,season,kind)
+ if l!="all" && l==result.OriginalLanguage && (kind=="all" || kind=="video") {
+  autofilter.SortEpisodesForQuery([]autofilter.Files{matches},result.Query)
+ }
  var keyboard [][]gotgbot.InlineKeyboardButton
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"🎞 Quality",CallbackData:"ignore"}})
  var qualityRow []gotgbot.InlineKeyboardButton
@@ -130,14 +175,19 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
   qualityRow=append(qualityRow,gotgbot.InlineKeyboardButton{Text:label,CallbackData:filterCallback(id,item.code,l,season,kind,0)})
  }
  keyboard=append(keyboard,qualityRow)
- keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"🌐 Language (filename labels)",CallbackData:"ignore"}})
+ heading:="🌐 Audio language"
+ if kind=="sub" {heading="💬 Subtitle file language"}
+ if kind=="msub" {heading="🌐 Audio / subtitle file language"}
+ keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:heading,CallbackData:"ignore"}})
  var languageRow []gotgbot.InlineKeyboardButton
- for _, item := range []struct{code,label string}{{"all","All"},{"mal","Malayalam"},{"tam","Tamil"},{"hin","Hindi"},{"eng","English"}} {
-  label := item.label
-  if l==item.code {label="✅ "+label}
-  languageRow=append(languageRow,gotgbot.InlineKeyboardButton{Text:label,CallbackData:filterCallback(id,q,item.code,season,kind,0)})
+ for _, code := range append([]string{"all"}, captiontags.AudioCodes...) {
+  label := captiontags.LanguageLabel(code)
+  if code=="all" {label="All"}
+  if l==code {label="✅ "+label}
+  languageRow=append(languageRow,gotgbot.InlineKeyboardButton{Text:label,CallbackData:filterCallback(id,q,code,season,kind,0)})
+  if len(languageRow)==4 {keyboard=append(keyboard,languageRow);languageRow=nil}
  }
- keyboard=append(keyboard,languageRow)
+ if len(languageRow)>0 {keyboard=append(keyboard,languageRow)}
  if len(seasons)>0 {
   keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"📺 Season",CallbackData:"ignore"}})
   choices:=[]gotgbot.InlineKeyboardButton{{Text:"All Seasons",CallbackData:filterCallback(id,q,l,"all",kind,0)}}
@@ -157,7 +207,7 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"📁 File type",CallbackData:"ignore"}})
  // Two buttons per row make even long labels legible on mobile devices.
  choices:=[]struct{code,label string}{
-  {"all","All Files"},{"video","🎬 Videos"},{"sub","📄 All Subtitles"},{"msub","📜 Malayalam Subs"},
+  {"all","All Files"},{"video","🎬 Videos"},{"sub","📄 All Subtitles"},{"msub",malayalamSubFilesLabel},
  }
  for i:=0;i<len(choices);i+=2 {
   var row []gotgbot.InlineKeyboardButton
@@ -175,6 +225,11 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  start:=page*perPage
  end:=start+perPage
  if end>len(matches) {end=len(matches)}
+ if kind=="msub" {
+  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:malayalamSubFilesLabel,CallbackData:"ignore"}})
+ } else if l!="all" && l==result.OriginalLanguage && (kind=="all" || kind=="video") {
+  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:originalLanguageLabel(l),Style:"primary",CallbackData:"ignore"}})
+ }
  if len(matches)==0 {
   keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"No files match these filters",CallbackData:"ignore"}})
  } else {
