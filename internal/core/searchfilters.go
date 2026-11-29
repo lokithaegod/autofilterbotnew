@@ -60,12 +60,15 @@ func matchingSubtitleFiles(pages []autofilter.Files,quality,language,season,kind
  var out autofilter.Files
  for _,page:=range pages {for _,f:=range page {
   name:=sourceFileName(f.File)
-  if !qualityMatches(name,quality)||(!subtitleMatches(name,kind)&&(kind!="video"||f.FileType!="video")){continue}
+  if !qualityMatches(name,quality){continue}
+  if kind=="msub" {
+   if malayalamSubtitlePriority(f,false)==otherSubtitlePriority {continue}
+  } else if !subtitleMatches(name,kind)&&(kind!="video"||f.FileType!="video"){continue}
   if language!="all" {
    audio:=f.Audio
    if audio==nil {audio=detectedAudio(f.File,false)}
-   if kind=="sub"||kind=="msub" {
-    if !languageMatches(name,language)&&!(language=="mal"&&isMalayalamSubtitle(name)){continue}
+   if kind=="sub"||(kind=="msub"&&isMovieSubtitleDocument(name)) {
+    if !languageMatches(name,language)&&!(language=="mal"&&kind=="msub"){continue}
    } else if !audio[language] {continue}
   }
   if season!="all" {
@@ -133,7 +136,8 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  }
  keyboard=append(keyboard,qualityRow)
  heading:="🌐 Audio language"
- if kind=="sub"||kind=="msub" {heading="💬 Subtitle file language"}
+ if kind=="sub" {heading="💬 Subtitle file language"}
+ if kind=="msub" {heading="🌐 Audio / subtitle file language"}
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:heading,CallbackData:"ignore"}})
  var languageRow []gotgbot.InlineKeyboardButton
  for _, item := range []struct{code,label string}{{"all","All"},{"mal","Malayalam"},{"tam","Tamil"},{"hin","Hindi"},{"eng","English"},{"tel","Telugu"},{"kan","Kannada"}} {

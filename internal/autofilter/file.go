@@ -27,6 +27,7 @@ type Files []File
 type File struct {
 	model.File
 	Audio map[string]bool `json:"audio,omitempty"`
+	MalayalamSubTagged bool `json:"malayalam_sub_tagged,omitempty"`
 	// Indicates whether the file was selected from the selection menu.
 	IsSelected bool `json:"selected,omitempty"`
 }

@@ -20,6 +20,7 @@ import (
  "github.com/Jisin0/autofilterbot/internal/database/mongo"
  "github.com/PaulSonOfLars/gotgbot/v2"
  "github.com/PaulSonOfLars/gotgbot/v2/ext"
+ "go.uber.org/zap"
 )
 
 var searchThrottle = struct {
@@ -123,6 +124,9 @@ func searchCatalogContext(parent context.Context, filter mongo.CatalogFilter, li
 func sendCatalog(bot *gotgbot.Bot,chatID int64,category,query string,files autofilter.Files) error {
  if len(files)==0 {_,err:=bot.SendMessage(chatID,"No matching indexed files found.",nil);return err}
  if category=="SERIES" || category=="Filtered files" {autofilter.SortEpisodesForQuery([]autofilter.Files{files},query)}
+ if err:=prioritizeMalayalamSubtitles([]autofilter.Files{files},_app.DB.FindMalayalamCaptionTags);err!=nil {
+  _app.Log.Warn("catalog: Malayalam subtitle tags unavailable",zap.Error(err))
+ }
  if len(files)>15 {files=files[:15]}
  keyboard:=files.Process(chatID,bot.Username,_app.Config)
  _,err:=bot.SendMessage(chatID,fmt.Sprintf("📁 %s • %d results (tap to receive)",html.EscapeString(category),len(files)),&gotgbot.SendMessageOpts{ParseMode:gotgbot.ParseModeHTML,ReplyMarkup:gotgbot.InlineKeyboardMarkup{InlineKeyboard:keyboard}})

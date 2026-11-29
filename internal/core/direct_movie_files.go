@@ -87,17 +87,18 @@ func groupDirectMovieFilesWithTamil(pages []autofilter.Files,tagged,tamilTagged 
  for _,page:=range pages{for _,f:=range page{
   name:=sourceFileName(f.File)
   subtitle:=isMovieSubtitleDocument(name)
-  malayalam:=tagged[f.UniqueId]
   tamil:=tamilTagged[f.UniqueId]
   if f.Caption!=nil {
-   malayalam=malayalam||captiontags.IsTagged(*f.Caption)
    tamil=captiontags.IsTamilDubbedCaption(*f.Caption)
   }
   video := captiontags.IsVideoUpload(name, f.FileType == "video")
   legacyTamilVideo := f.OriginalFileName == "" && !subtitle && tamil
+  priority:=malayalamSubtitlePriority(f,tagged[f.UniqueId])
   switch{
-  case isManuallySuitableMalayalamFile(name,malayalam):
-   if subtitle{g.MalayalamSubs=append(g.MalayalamSubs,f)}else{g.MalayalamVideos=append(g.MalayalamVideos,f)}
+  case priority==malayalamSubbedVideo:
+   g.MalayalamVideos=append(g.MalayalamVideos,f)
+  case priority==malayalamSubtitleFile:
+   g.MalayalamSubs=append(g.MalayalamSubs,f)
   case (video && (tamil || isTamilDubbedVideo(name))) || legacyTamilVideo:
    g.TamilVideos=append(g.TamilVideos,f)
   default:
