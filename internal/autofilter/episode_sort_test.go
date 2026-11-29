@@ -39,3 +39,19 @@ func TestNonEpisodeOrderRemains(t *testing.T){
  SortEpisodes(pages)
  if pages[0][0].FileName!="Film B" {t.Fatal("non-episode results reordered")}
 }
+
+func TestEpisodeWithoutSeason(t *testing.T) {
+	for _, name := range []string{"Signal.E09.HDTVRip.mkv", "Signal E2 720p"} {
+		if !IsEpisode(name) {
+			t.Errorf("%q should be recognized as an episode", name)
+		}
+		if season, ok := SeasonNumber(name); ok {
+			t.Errorf("%q unexpectedly has season %d", name, season)
+		}
+	}
+	for _, name := range []string{"E09.mkv", "Signal.E00.mkv", "Signal.HEVC.mkv"} {
+		if IsEpisode(name) {
+			t.Errorf("%q should not be recognized as an episode", name)
+		}
+	}
+}
