@@ -99,8 +99,13 @@ func availableSeasons(pages []autofilter.Files) []int {
  sort.Ints(out)
  return out
 }
-func filterButton(id string) []gotgbot.InlineKeyboardButton {
- return []gotgbot.InlineKeyboardButton{{Text:"🎬 Filters",CallbackData:filterCallback(id,"all","all","all","all",0)},{Text:"📜 Malayalam Subs",CallbackData:filterCallback(id,"all","all","all","msub",0)}}
+const malayalamSubFilesLabel = "📜 Malayalam Sub Files 👇"
+
+func filterButtons(id string) [][]gotgbot.InlineKeyboardButton {
+ return [][]gotgbot.InlineKeyboardButton{
+  {{Text:malayalamSubFilesLabel,CallbackData:filterCallback(id,"all","all","all","msub",0)}},
+  {{Text:"🎬 Filters",CallbackData:filterCallback(id,"all","all","all","all",0)}},
+ }
 }
 func filterCallback(id,quality,language,season,kind string,page int)string{
  return fmt.Sprintf("flt|%s_%s_%s_%s_%s_%d",id,quality,language,season,kind,page)
@@ -166,7 +171,7 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"📁 File type",CallbackData:"ignore"}})
  // Two buttons per row make even long labels legible on mobile devices.
  choices:=[]struct{code,label string}{
-  {"all","All Files"},{"video","🎬 Videos"},{"sub","📄 All Subtitles"},{"msub","📜 Malayalam Subs"},
+  {"all","All Files"},{"video","🎬 Videos"},{"sub","📄 All Subtitles"},{"msub",malayalamSubFilesLabel},
  }
  for i:=0;i<len(choices);i+=2 {
   var row []gotgbot.InlineKeyboardButton

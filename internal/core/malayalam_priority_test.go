@@ -62,3 +62,37 @@ func TestMalayalamPriorityStillUsesSavedCaptionWhenTagsUnavailable(t *testing.T)
 		t.Fatalf("fallback ranking returned %+v (%v)", pages, err)
 	}
 }
+
+func TestSignalEpisodeOnlyOrderingAndMalayalamShortcut(t *testing.T) {
+	caption := "Malayalam Sub"
+	tagged := func(name string) autofilter.File {
+		f := testDirectFile(name, name)
+		f.Caption = &caption
+		return f
+	}
+	pages := []autofilter.Files{
+		{tagged("Signal.E09.HDTVRip.mkv"), testDirectFile("other", "Signal.S01E01.mkv")},
+		{tagged("Signal.E02.HDTVRip.mkv"), tagged("Signal.E10.HDTVRip.mkv")},
+	}
+	if !hasEpisodes([]autofilter.Files{{pages[0][0]}}) {
+		t.Fatal("episode-only file did not open the series view")
+	}
+	autofilter.SortEpisodesForQuery(pages, "Signal")
+	if err := prioritizeMalayalamSubtitles(pages, func([]string) (map[string]bool, error) { return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, page := range pages {
+		for _, file := range page {
+			names = append(names, file.FileName)
+		}
+	}
+	want := []string{"Signal.E02.HDTVRip.mkv", "Signal.E09.HDTVRip.mkv", "Signal.E10.HDTVRip.mkv", "Signal.S01E01.mkv"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("ordered files = %v, want %v", names, want)
+	}
+	button := filterButtons("signal")[0][0]
+	if button.Text != "📜 Malayalam Sub Files 👇" || button.CallbackData != "flt|signal_all_all_all_msub_0" {
+		t.Fatalf("unexpected shortcut: %+v", button)
+	}
+}
