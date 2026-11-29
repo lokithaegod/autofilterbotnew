@@ -143,7 +143,7 @@ func directFileCallback(id,kind string,page int)string{
  return fmt.Sprintf("direct|%s_%s_%d",id,kind,page)
 }
 
-func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatID int64,username string,opts autofilter.ProcessFilesOptions)[][]gotgbot.InlineKeyboardButton{
+func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatID int64,username string,opts autofilter.ProcessFilesOptions,originalLanguage ...string)[][]gotgbot.InlineKeyboardButton{
  if kind!="ml"&&kind!="en"&&kind!="ta"&&kind!="other"{kind=g.firstKind()}
  if kind=="other"{kind="en"} // Older callback compatibility
  selected:=g.selected(kind)
@@ -180,7 +180,9 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
   result=append(result,[]gotgbot.InlineKeyboardButton{movieSectionButton("ta",len(g.TamilVideos),directFileCallback(id,"ta",0))})
  }
  result=append(result,filterButtons(id)...)
- result=append(result,koreanFilesRow(id))
+ if len(originalLanguage)>0 {
+  if row:=originalLanguageRow(id,originalLanguage[0]);len(row)>0 {result=append(result,row)}
+ }
  result=append(result,downloadHelpButton())
  result=append(result,[]gotgbot.InlineKeyboardButton{{Text:"📁 Original file filters",CallbackData:fmt.Sprintf("navg|%s_0",id)}})
  return result
@@ -233,7 +235,7 @@ func DirectFileCallback(bot *gotgbot.Bot,ctx *ext.Context)error{
   _,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Subtitle labels unavailable. Please retry.",ShowAlert:true})
   return nil
  }
- keyboard:=directFileKeyboard(id,groups,kind,page,c.Message.GetChat().Id,bot.Username,_app.Config)
+ keyboard:=directFileKeyboard(id,groups,kind,page,c.Message.GetChat().Id,bot.Username,_app.Config,session.OriginalLanguage)
  _,_,err=c.Message.EditReplyMarkup(bot,&gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup:gotgbot.InlineKeyboardMarkup{InlineKeyboard:keyboard}})
  if err!=nil{_app.Log.Warn("direct files: edit markup failed",zap.Error(err))}
  _,_=c.Answer(bot,nil)

@@ -100,22 +100,37 @@ func availableSeasons(pages []autofilter.Files) []int {
  return out
 }
 const malayalamSubFilesLabel = "📜 Malayalam Sub Files 👇"
-const koreanFilesLabel = "🇰🇷 Korean Language Files 👇"
-
-func koreanFilesRow(id string) []gotgbot.InlineKeyboardButton {
- return []gotgbot.InlineKeyboardButton{{Text:koreanFilesLabel,Style:"primary",CallbackData:filterCallback(id,"all","kor","all","all",0)}}
+func originalLanguageLabel(code string) string {
+ label:=captiontags.LanguageLabel(code)
+ if label=="" {return ""}
+ switch code {
+ case "kor":label="🇰🇷 "+label
+ case "eng":label="🇬🇧 "+label
+ }
+ return label+" Language Files 👇"
 }
 
-// Place the Korean shortcut at the end of the Malayalam results, including
-// when the transition falls in the middle of a page.
-func searchFileRows(id string, files autofilter.Files, lastPage bool, chatID int64, username string, opts autofilter.ProcessFilesOptions) [][]gotgbot.InlineKeyboardButton {
+func originalLanguageRow(id,code string) []gotgbot.InlineKeyboardButton {
+ label:=originalLanguageLabel(code)
+ if label=="" {return nil}
+ return []gotgbot.InlineKeyboardButton{{Text:label,Style:"primary",CallbackData:filterCallback(id,"all",code,"all","all",0)}}
+}
+
+// Keep the title-language shortcut at the end of the Malayalam results.
+func searchFileRows(id,originalLanguage string, files autofilter.Files, lastPage bool, chatID int64, username string, opts autofilter.ProcessFilesOptions) [][]gotgbot.InlineKeyboardButton {
+ shortcut:=originalLanguageRow(id,originalLanguage)
+ if len(shortcut)==0 {return files.Process(chatID,username,opts)}
  split:=0
  for split<len(files) && malayalamSubtitlePriority(files[split],false)!=otherSubtitlePriority {split++}
  rows:=files[:split].Process(chatID,username,opts)
- if split<len(files) || lastPage {
-  rows=append(rows,koreanFilesRow(id))
+ if split<len(files) || lastPage {rows=append(rows,shortcut)}
+ end:=split
+ for end<len(files) && files[end].Audio[originalLanguage] {end++}
+ rows=append(rows,files[split:end].Process(chatID,username,opts)...)
+ if end<len(files) {
+  rows=append(rows,[]gotgbot.InlineKeyboardButton{{Text:"Other files",CallbackData:"ignore"}})
  }
- return append(rows,files[split:].Process(chatID,username,opts)...)
+ return append(rows,files[end:].Process(chatID,username,opts)...)
 }
 
 func filterButtons(id string) [][]gotgbot.InlineKeyboardButton {
@@ -136,10 +151,10 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  pageArg:=4
  if len(data.Args)==6 {kind=data.Args[4];pageArg=5}
  validQ := map[string]bool{"all":true,"480p":true,"720p":true,"1080p":true,"2160p":true}
- validL := map[string]bool{"all":true,"mal":true,"tam":true,"hin":true,"tel":true,"kan":true,"eng":true,"kor":true}
+ validLanguage := l=="all" || captiontags.LanguageLabel(l)!=""
  validKind:=map[string]bool{"all":true,"video":true,"sub":true,"msub":true}
  page,err := strconv.Atoi(data.Args[pageArg])
- if err!=nil || !validQ[q] || !validL[l] || !validKind[kind] || page<0 { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Invalid filter",ShowAlert:true}); return nil }
+ if err!=nil || !validQ[q] || !validLanguage || !validKind[kind] || page<0 { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Invalid filter",ShowAlert:true}); return nil }
  result,ok,err := _app.Cache.Autofilter.Get(id)
  if err!=nil || !ok { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Search expired. Search again.",ShowAlert:true}); return nil }
  if result.FromUser!=c.From.Id { _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Only the search requester can filter results.",ShowAlert:true}); return nil }
@@ -148,7 +163,7 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  for _,n:=range seasons {if strconv.Itoa(n)==season {validSeason=true;break}}
  if !validSeason {_,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Unknown season",ShowAlert:true});return nil}
  matches:=matchingSubtitleFiles(result.Files,q,l,season,kind)
- if l=="kor" && (kind=="all" || kind=="video") {
+ if l!="all" && l==result.OriginalLanguage && (kind=="all" || kind=="video") {
   autofilter.SortEpisodesForQuery([]autofilter.Files{matches},result.Query)
  }
  var keyboard [][]gotgbot.InlineKeyboardButton
@@ -165,10 +180,11 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  if kind=="msub" {heading="🌐 Audio / subtitle file language"}
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:heading,CallbackData:"ignore"}})
  var languageRow []gotgbot.InlineKeyboardButton
- for _, item := range []struct{code,label string}{{"all","All"},{"mal","Malayalam"},{"tam","Tamil"},{"hin","Hindi"},{"eng","English"},{"tel","Telugu"},{"kan","Kannada"},{"kor","Korean"}} {
-  label := item.label
-  if l==item.code {label="✅ "+label}
-  languageRow=append(languageRow,gotgbot.InlineKeyboardButton{Text:label,CallbackData:filterCallback(id,q,item.code,season,kind,0)})
+ for _, code := range append([]string{"all"}, captiontags.AudioCodes...) {
+  label := captiontags.LanguageLabel(code)
+  if code=="all" {label="All"}
+  if l==code {label="✅ "+label}
+  languageRow=append(languageRow,gotgbot.InlineKeyboardButton{Text:label,CallbackData:filterCallback(id,q,code,season,kind,0)})
   if len(languageRow)==4 {keyboard=append(keyboard,languageRow);languageRow=nil}
  }
  if len(languageRow)>0 {keyboard=append(keyboard,languageRow)}
@@ -211,8 +227,8 @@ func FilterSearch(bot *gotgbot.Bot, ctx *ext.Context) error {
  if end>len(matches) {end=len(matches)}
  if kind=="msub" {
   keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:malayalamSubFilesLabel,CallbackData:"ignore"}})
- } else if l=="kor" && (kind=="all" || kind=="video") {
-  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:koreanFilesLabel,Style:"primary",CallbackData:"ignore"}})
+ } else if l!="all" && l==result.OriginalLanguage && (kind=="all" || kind=="video") {
+  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:originalLanguageLabel(l),Style:"primary",CallbackData:"ignore"}})
  }
  if len(matches)==0 {
   keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"No files match these filters",CallbackData:"ignore"}})
