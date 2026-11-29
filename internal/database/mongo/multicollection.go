@@ -47,34 +47,19 @@ func (c *MultiCollection) InsertOne(ctx context.Context, document interface{},
 
 // Find executes a find command and returns a Cursor over the matching documents in the virtual collection.
 func (c *MultiCollection) Find(ctx context.Context, filter interface{}, opts ...*options.FindOptions) (database.Cursor, error) {
-	cursor := &MultiCursor{
-		log:    c.log,
-		filter: filter,
-		opts:   opts,
+	if len(c.allCollections) == 0 {
+		return nil, errors.New("no file collections configured")
 	}
-
-	var (
-		res *mongo.Cursor
-		err error
-	)
-
-	for i, col := range c.allCollections {
-		res, err = col.Find(ctx, filter, opts...)
-		if err != nil { // this does not mean no documents are found. If filter was not matched, an empty cursor will be returned.
-			c.log.Debug("multicollection: find: find operation returned error", zap.Error(err), zap.Int("collection", i))
-			continue
-		}
-
-		cursor.currentCursor = res
-
-		if len(c.allCollections) > i+1 {
-			cursor.remainingCollections = c.allCollections[i+1:]
-		}
-
-		return cursor, err
+	first, err := c.allCollections[0].Find(ctx, filter, opts...)
+	if err != nil {
+		return nil, err
 	}
-
-	return nil, errors.New("multicollection: find: all collections returned error")
+	return &MultiCursor{
+		currentCursor:        first,
+		remainingCollections: c.allCollections[1:],
+		filter:               filter,
+		opts:                 opts,
+	}, nil
 }
 
 // FindOne finds a single document in any collection that matches given filter.

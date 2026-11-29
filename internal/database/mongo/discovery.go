@@ -30,7 +30,12 @@ type CatalogFilter struct {
 func (c *Client) CatalogCursor(ctx context.Context, f CatalogFilter, limit int64) (database.Cursor,error) {
  terms:=bson.A{}
  if f.Query!="" || f.Year!="" {
-  if f.Query!="" { terms=append(terms,movieSearchFilter(f.Query,f.Year)) } else {
+  if f.Query!="" {
+   terms=append(terms,movieSearchFilter(f.Query,f.Year))
+   if constraint := episodeTitleConstraint(f.Query); constraint != nil {
+    terms = append(terms, constraint)
+   }
+  } else {
    terms=append(terms,bson.M{"file_name":bson.M{"$regex":filenameSearchPattern(f.Year)}})
   }
  }

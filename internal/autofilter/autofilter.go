@@ -48,7 +48,7 @@ func FilesFromCursor(ctx context.Context, c database.Cursor, opts FilesFromCurso
 		}
 
 		if finished {
-			return totalFiles, nil
+			return totalFiles, c.Err()
 		}
 
 		if totalCount >= opts.GetMaxResults() { // only checks after completing a page. should this behaviour be changed?

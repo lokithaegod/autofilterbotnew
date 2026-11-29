@@ -109,6 +109,9 @@ func collectSearchFiles(ctx context.Context, cursor database.Cursor, maxFiles, p
 				ids = append(ids, file.UniqueId)
 			}
 		}
+		if err := cursor.Err(); err != nil {
+			return nil, err
+		}
 		var legacy map[string]bool
 		if len(ids) > 0 {
 			var err error

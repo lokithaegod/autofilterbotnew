@@ -13,6 +13,8 @@ var _ Cursor = (*mongo.Cursor)(nil)
 type Cursor interface {
 	// Next loads the next document from the cursor.
 	Next(context.Context) bool
+	// Err reports a failure encountered while advancing the cursor.
+	Err() error
 	// Decode unmarshals the current document into the value pointed to by v.
 	// The value v must be a pointer to a struct or map.
 	Decode(v interface{}) error

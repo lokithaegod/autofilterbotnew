@@ -145,6 +145,8 @@ func DeleteAllFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
+	defer cursor.Close(context.Background())
+
 	f, err := autofilter.FilesFromCursor(context.Background(), cursor, DeleteAllCursorOptions{})
 	if err != nil {
 		m.Reply(bot, fmt.Sprintf("An Error occurred: %v", err), nil)

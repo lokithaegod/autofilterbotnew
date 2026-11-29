@@ -33,3 +33,25 @@ func TestMovieSearchTitleAndYearAreIndependent(t *testing.T) {
 		t.Fatal("title-only search should have no year constraint")
 	}
 }
+
+func TestEpisodeTitleConstraint(t *testing.T) {
+	filter := episodeTitleConstraint("Signal")
+	parts := filter.Map()["$or"].(bson.A)
+	not := parts[0].(bson.M)["file_name"].(bson.M)["$not"].(bson.M)
+	after := regexp.MustCompile(not["$regex"].(string))
+	before := regexp.MustCompile(parts[1].(bson.M)["file_name"].(bson.M)["$regex"].(string))
+	title := regexp.MustCompile(filenameSearchPattern("Signal"))
+	for name, want := range map[string]bool{
+		"Signal.2016.S01E01.720p.mkv":           true,
+		"Signal.E02.HDTVRip.mkv":                true,
+		"Signal.S01E03.The.Signal.mkv":          true,
+		"Ted.Lasso.S02E06.The.Signal.1080p.mkv": false,
+		"Ted.Lasso.2x06.The.Signal.mkv":         false,
+		"Ted.Lasso.E06.Signal.mkv":              false,
+		"Signal.2024.1080p.mkv":                 true,
+	} {
+		if got := title.MatchString(name) && (!after.MatchString(name) || before.MatchString(name)); got != want {
+			t.Errorf("Signal matches %q = %v, want %v", name, got, want)
+		}
+	}
+}

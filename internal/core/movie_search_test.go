@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -13,6 +14,7 @@ import (
 type movieFixtureCursor struct {
 	rows []model.File
 	next int
+	err  error
 }
 
 func (c *movieFixtureCursor) Next(context.Context) bool {
@@ -27,6 +29,8 @@ func (c *movieFixtureCursor) Decode(out interface{}) error {
 	*out.(*model.File) = c.rows[c.next-1]
 	return nil
 }
+
+func (c *movieFixtureCursor) Err() error { return c.err }
 
 func (c *movieFixtureCursor) Close(context.Context) error { return nil }
 
@@ -119,5 +123,16 @@ func TestAudioSearchFiltersBeforeLimit(t *testing.T) {
 		fullSeriesSearchOptions{perPage: 10}, "tam", func([]string) (map[string]bool, error) { return nil, nil })
 	if err != nil || len(pages) != 1 || len(pages[0]) != 1 || pages[0][0].UniqueId != "501" {
 		t.Fatalf("pages = %+v, err = %v", pages, err)
+	}
+}
+
+func TestSearchReportsCursorFailure(t *testing.T) {
+	readErr := errors.New("collection failed mid-search")
+	for _, rows := range [][]model.File{nil, {{FileName: "Signal.S01E01.mkv"}}} {
+		cursor := &movieFixtureCursor{rows: rows, err: readErr}
+		pages, err := collectSearchFiles(context.Background(), cursor, 10, 10, "", nil, false)
+		if !errors.Is(err, readErr) || len(pages) != 0 {
+			t.Fatalf("expected a read failure without partial results, got %v, %v", pages, err)
+		}
 	}
 }

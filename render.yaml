@@ -1,18 +1,21 @@
-services :
-   - type : web
-     name : autofilterbot
-     runtime : go
-     repo : https://github.com/Jisin0/autofilterbot.git
-     buildCommand: go build .
-     startCommand: ./autofilterbot
-     envVars :
-       - key : BOT_TOKEN
-         value : your-bots-token
-       - key: MONGODB_URI
-         value : mongodb-cluster-uri
-       - key : ADMINS
-         value: bot-admin-ids
-       - key : FILE_CHANNELS
-         value: file-channel-ids
-       - key : PORT
-         value : 10000
+# Template for a new service. Existing Render services are managed separately.
+services:
+  - type: web
+    name: autofilterbot
+    runtime: go
+    repo: https://github.com/lokithaegod/autofilterbotnew
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    buildCommand: go build .
+    startCommand: ./autofilterbot
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: ADMINS
+        sync: false
+      - key: FILE_CHANNELS
+        sync: false
+      - key: PORT
+        value: "10000"

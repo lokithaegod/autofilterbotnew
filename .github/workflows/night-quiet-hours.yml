@@ -2,10 +2,9 @@ name: AutoFilterMG Night Quiet Hours
 
 on:
   schedule:
-    # UTC minute 2/17/32/47 -> IST minute 32/47/02/17.
-    # First target runs are approximately 01:02 and 07:02 IST.
-    # GitHub schedule execution can be delayed; repeat every 15 minutes.
-    - cron: "2,17,32,47 * * * *"
+    # Exact local boundaries plus off-minute retries if GitHub queues a run.
+    - cron: "30 1,19 * * *"
+    - cron: "2,12,22,32,42,52 * * * *"
   workflow_dispatch:
 
 permissions:

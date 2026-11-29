@@ -1,0 +1,106 @@
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Jisin0/autofilterbot/internal/app"
+	"github.com/Jisin0/autofilterbot/internal/config"
+	"github.com/Jisin0/autofilterbot/internal/fsub"
+	"github.com/Jisin0/autofilterbot/internal/model"
+	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"go.uber.org/zap"
+)
+
+func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
+	var joined atomic.Bool
+	const message = `{"ok":true,"result":{"message_id":1,"chat":{"id":100,"type":"private"},"date":1}}`
+	replies := make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path.Base(r.URL.Path) {
+		case "getChatMember":
+			status := "left"
+			if joined.Load() {
+				status = "member"
+			}
+			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":100,"first_name":"Tester","is_bot":false}}}`, status)
+		case "sendMessage":
+			replies <- r.FormValue("text") + r.FormValue("reply_markup")
+			fmt.Fprint(w, message)
+		case "sendDocument":
+			replies <- r.FormValue("document")
+			fmt.Fprint(w, message)
+		default:
+			t.Errorf("unexpected Telegram method %s", path.Base(r.URL.Path))
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	bot, err := gotgbot.NewBot("123:test", &gotgbot.BotOpts{
+		DisableTokenCheck: true,
+		BotClient: &gotgbot.BaseBotClient{
+			DefaultRequestOpts: &gotgbot.RequestOpts{APIURL: server.URL},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot.Username = "fixture_bot"
+	previous := _app
+	_app = &Core{App: app.App{
+		Log: zap.NewNop(), Bot: bot, Admins: []int64{200},
+		Config: &config.Config{FsubChannels: []model.Channel{{ID: -10001, InviteLink: "https://t.me/fixture"}}},
+	}}
+	defer func() { _app = previous }()
+
+	contextFor := func(user int64, chatType, text string) *ext.Context {
+		return ext.NewContext(bot, &gotgbot.Update{Message: &gotgbot.Message{
+			MessageId: 1,
+			From:      &gotgbot.User{Id: user, FirstName: "Tester"},
+			Chat:      gotgbot.Chat{Id: 100, Type: chatType},
+			Text:      text,
+		}}, nil)
+	}
+	expectReply := func(want string) {
+		t.Helper()
+		select {
+		case response := <-replies:
+			if !strings.Contains(response, want) {
+				t.Errorf("Telegram reply %q does not contain %q", response, want)
+			}
+		default:
+			t.Errorf("no Telegram reply containing %q", want)
+		}
+	}
+	ctx := contextFor(100, "private", "/start fixture_token")
+	if allowed, err := fsub.CheckFsub(_app, bot, ctx); allowed || err != nil {
+		t.Fatalf("nonmember access = %v, error = %v", allowed, err)
+	}
+	expectReply("Retry_fixture_token")
+	joined.Store(true)
+	if allowed, err := fsub.CheckFsub(_app, bot, ctx); !allowed || err != nil {
+		t.Fatalf("member access = %v, error = %v", allowed, err)
+	}
+
+	indexed := model.File{FileType: model.FileTypeDocument, FileId: "fixture-document-id"}
+	if _, err := indexed.Send(bot, 100, &model.SendFileOpts{Caption: "Subtitle ZIP"}); err != nil {
+		t.Fatal(err)
+	}
+	expectReply(indexed.FileId)
+
+	if err := CmdIndex(bot, contextFor(100, "private", "/index")); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("𝖮𝗇𝗅𝗒")
+	if err := HealthCommand(bot, contextFor(200, "supergroup", "/health")); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("private chat")
+}
