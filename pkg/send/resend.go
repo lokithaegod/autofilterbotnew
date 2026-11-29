@@ -87,7 +87,7 @@ func ResendMessage(bot *gotgbot.Bot, msg *gotgbot.Message, chatID int64) (*gotgb
 	case msg.Poll != nil:
 		return bot.SendPoll(chatID, msg.Poll.Question, convertPollOptions(msg.Poll.Options), &gotgbot.SendPollOpts{
 			QuestionEntities:      msg.Poll.QuestionEntities,
-			IsAnonymous:           msg.Poll.IsAnonymous,
+			IsAnonymous:           &msg.Poll.IsAnonymous,
 			Type:                  msg.Poll.Type,
 			AllowsMultipleAnswers: msg.Poll.AllowsMultipleAnswers,
 			CorrectOptionId:       msg.Poll.CorrectOptionId,

@@ -106,7 +106,8 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
   metricsErrors.Add(1)
 		// Never send files if Telegram membership or the database cannot be checked.
 		if ctx.InlineQuery != nil {
-			_, _ = ctx.InlineQuery.Answer(bot, []gotgbot.InlineQueryResult{}, &gotgbot.AnswerInlineQueryOpts{CacheTime: 0})
+			uncached := int64(0)
+			_, _ = ctx.InlineQuery.Answer(bot, []gotgbot.InlineQueryResult{}, &gotgbot.AnswerInlineQueryOpts{CacheTime: &uncached})
 		} else {
 			_, _ = bot.SendMessage(chatID, "⚠️ Unable to verify channel membership right now. Please try again later.", nil)
 		}
@@ -159,6 +160,7 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		})
 
 	if ctx.InlineQuery != nil {
+		retryCacheTime := int64(5)
 		_, err := ctx.InlineQuery.Answer(bot, []gotgbot.InlineQueryResult{gotgbot.InlineQueryResultArticle{
 			Id:    "retry",
 			Title: "Join My Channels First 👇",
@@ -169,7 +171,7 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 			ReplyMarkup: &gotgbot.InlineKeyboardMarkup{InlineKeyboard: btns},
 		}},
 			&gotgbot.AnswerInlineQueryOpts{
-				CacheTime: 5,
+				CacheTime: &retryCacheTime,
 			})
 
 		return false, pkgerrors.Wrap(err, "fsub: failed to answer inline query: ")
