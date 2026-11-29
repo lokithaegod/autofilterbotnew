@@ -107,11 +107,17 @@ func TestTamilDubbedGroupAndVisibleButtons(t *testing.T){
  if !strings.Contains(malHeader,"Malayalam Sub & Files 👇"){t.Errorf("arrow missing: %q",malHeader)}
  hasTamil,hasEnglish:=false,false
  for _,row:=range keyboard{for _,btn:=range row{
-  if strings.Contains(btn.Text,"Tamil Dubbed Files (2)"){hasTamil=true}
-  if strings.Contains(btn.Text,"English Sub Files (2)"){hasEnglish=true}
+  if strings.Contains(btn.Text,"Tamil Dubbed Files 👇 (2)"){hasTamil=btn.Style=="success"}
+  if strings.Contains(btn.Text,"English Sub Files 👇 (2)"){hasEnglish=btn.Style=="primary"}
   if btn.Text=="📁 Other Files (2)"{t.Error("old Other Files label still shown")}
  }}
- if !hasTamil||!hasEnglish{t.Errorf("missing Tamil or English section: %+v",keyboard)}
+ if !hasTamil||!hasEnglish{t.Errorf("missing styled Tamil or English section: %+v",keyboard)}
+ for kind,style:=range map[string]string{"ta":"success","en":"primary"} {
+  open:=directFileKeyboard("abcdefghijklmno",groups,kind,0,1,"AutoFilterMGbot",&config.Config{})
+  if open[0][0].Style!=style || open[0][0].CallbackData!="ignore" {
+   t.Errorf("active section %s has unexpected button: %+v",kind,open[0][0])
+  }
+ }
 }
 func TestTamilDubbedDoesNotMatchSubtitlesOrPlainLanguage(t *testing.T){
  for _,name:=range []string{"Film.2020.Tamil.srt","Film.2020.Tamil.Audio.mkv","Film.2020.Tamil.Sub.mkv","Film.2020.Tamil.Subtitles.zip"}{

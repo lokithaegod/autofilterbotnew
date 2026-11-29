@@ -56,7 +56,7 @@ func ParseMessageLink(s string) (*MessageLink, error) {
 
 // GetChatFromUsername constructs a getChat request using a username.
 func GetChatFromUsername(bot *gotgbot.Bot, username string) (*gotgbot.ChatFullInfo, error) {
-	r, err := bot.Request("getChat", map[string]string{"chat_id": "@" + username}, nil, nil)
+	r, err := bot.Request("getChat", map[string]any{"chat_id": "@" + username}, nil)
 	if err != nil {
 		return nil, err
 	}
