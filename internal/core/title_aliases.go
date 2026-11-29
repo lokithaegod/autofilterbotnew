@@ -1,0 +1,89 @@
+package core
+
+import (
+	"strings"
+
+	"github.com/Jisin0/autofilterbot/internal/functions"
+)
+
+// Search the original title first. Number-word variants are only consulted
+// when the original yields no results after applying all requested filters.
+func searchTitleVariants[Results ~[]Item, Item any](title string, search func(string) (Results, error)) (Results, error) {
+	results, err := search(title)
+	if err != nil || len(results) > 0 {
+		return results, err
+	}
+	for _, candidate := range alternateTitles(title) {
+		results, err = search(candidate)
+		if err != nil || len(results) > 0 {
+			return results, err
+		}
+	}
+	return results, nil
+}
+
+var numberWords = map[string]string{
+	"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+	"six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+	"eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
+	"sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20",
+	"hundred": "100", "thousand": "1000",
+}
+
+func alternateTitles(title string) []string {
+	title, seasonSuffix, _ := functions.SplitSeasonQuery(strings.ToLower(title))
+	words := strings.Fields(title)
+	if len(words) < 2 {
+		return nil
+	}
+	original := strings.Join(words, " ")
+	var candidates []string
+	add := func(candidate string) {
+		if candidate != original {
+			if seasonSuffix != "" {
+				candidate += " " + seasonSuffix
+			}
+			for _, existing := range candidates {
+				if candidate == existing {
+					return
+				}
+			}
+			candidates = append(candidates, candidate)
+		}
+	}
+
+	// The 100 has an established spoken name. Keep any episode suffix intact.
+	if words[0] == "the" {
+		switch words[1] {
+		case "hundred":
+			add(strings.Join(append([]string{"the", "100"}, words[2:]...), " "))
+		case "100":
+			add(strings.Join(append([]string{"the", "hundred"}, words[2:]...), " "))
+		}
+	}
+
+	numeric := make([]string, 0, len(words))
+	for i := 0; i < len(words); i++ {
+		word := words[i]
+		if word == "one" && i+1 < len(words) && (words[i+1] == "hundred" || words[i+1] == "thousand") {
+			i++
+			word = words[i]
+		}
+		if number, ok := numberWords[word]; ok {
+			word = number
+		}
+		numeric = append(numeric, word)
+	}
+	add(strings.Join(numeric, " "))
+	words = strings.Fields(original)
+	for i, number := range words {
+		for word, digits := range numberWords {
+			if number == digits {
+				words[i] = word
+				break
+			}
+		}
+	}
+	add(strings.Join(words, " "))
+	return candidates
+}

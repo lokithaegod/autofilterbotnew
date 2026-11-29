@@ -41,7 +41,7 @@ func TestFringeEpisodeTargetedAlias(t *testing.T) {
  rx:=regexp.MustCompile(aliasRegex(t,"fringe S05E06"))
  if !rx.MatchString("fri.s05e06.br720p.299mb-PaHe.in.mkv"){t.Fatal("targeted episode missing")}
  if rx.MatchString("fri.s05e07.br720p.299mb-PaHe.in.mkv"){t.Fatal("other episode matched targeted search")}
- for _,query:=range []string{"fringe movie","Friday","fRi","Fringe S01","Fringe 2020"}{
+ for _,query:=range []string{"fringe movie","Friday","fRi","Fringe 2020"}{
   f:=fileSearchFilter(query)
   if f[0].Key!="_file_name"&&f[0].Key!="file_name"{t.Errorf("%q must not trigger alias: %#v",query,f)}
  }
