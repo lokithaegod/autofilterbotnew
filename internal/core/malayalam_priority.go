@@ -11,6 +11,7 @@ const (
 	malayalamSubbedVideo = iota
 	malayalamSubtitleFile
 	otherSubtitlePriority
+	remainingFilePriority
 )
 
 func malayalamSubtitlePriority(file autofilter.File, tagged bool) int {
@@ -43,10 +44,13 @@ func prioritizeMalayalamSubtitles(pages []autofilter.Files, findTags func([]stri
 		}
 	}
 	tags, err := findTags(unknown)
-	var ranked [3]autofilter.Files
+	var ranked [remainingFilePriority + 1]autofilter.Files
 	for _, file := range files {
 		file.MalayalamSubTagged = file.MalayalamSubTagged || tags[file.UniqueId]
 		priority := malayalamSubtitlePriority(file, false)
+		if priority == otherSubtitlePriority && !file.Audio["kor"] {
+			priority = remainingFilePriority
+		}
 		ranked[priority] = append(ranked[priority], file)
 	}
 	files = slices.Concat(ranked[:]...)
