@@ -106,7 +106,9 @@ func All(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	for _, f := range pageFiles {
-		msg, err := f.Send(bot, c.From.Id, &model.SendFileOpts{
+  current, err := _app.DB.GetFile(f.UniqueId)
+  if err != nil { continue }
+		msg, err := current.Send(bot, c.From.Id, &model.SendFileOpts{
 			Caption: _app.FormatText(ctx, _app.Config.GetFileCaption(), map[string]any{
 				"file_size": functions.FileSizeToString(f.FileSize),
 				"file_name": f.FileName,

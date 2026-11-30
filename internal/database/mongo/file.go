@@ -19,6 +19,12 @@ func (c *Client) SaveFile(f *model.File) error {
 	byID := fileIdFilter(f.FileId)
 	if err := c.fileCollection.FindOne(c.ctx, byID).Err(); err != mongo.ErrNoDocuments {
 		if err == nil {
+			if f.MessageLink != "" {
+				filter := append(byID, bson.E{Key: "file_link", Value: bson.M{"$in": bson.A{nil, ""}}})
+				if _, err := c.fileCollection.UpdateMany(c.ctx, filter, bson.M{"$set": bson.M{"file_link": f.MessageLink, "chat_id": f.ChatId}}); err != nil {
+					return err
+				}
+			}
 			return c.saveDuplicateCaption(f, byID)
 		}
 		return err
@@ -93,7 +99,7 @@ func (c *Client) SaveFiles(files ...*model.File) []error {
 }
 
 func (c *Client) GetFile(fileId string) (*model.File, error) {
-	res := c.fileCollection.FindOne(c.ctx, idFilter(fileId))
+	res := c.fileCollection.FindOne(c.ctx, bson.D{{Key: "$and", Value: bson.A{idFilter(fileId), visibleFiles()}}})
 	if err := res.Err(); err != nil {
 		return nil, err
 	}
@@ -105,9 +111,9 @@ func (c *Client) GetFile(fileId string) (*model.File, error) {
 	return &f, err
 }
 
-func (c *Client) DeleteFile(fileId string) error {
-	_, err := c.fileCollection.DeleteOne(c.ctx, idFilter(fileId))
-	return err
+func (c *Client) DeleteFile(fileId string) (int64, error) {
+	result, err := c.fileCollection.DeleteMany(c.ctx, idFilter(fileId))
+	return result.DeletedCount, err
 }
 
 // filenameSearchPattern makes natural text searches match separator-heavy filenames.
@@ -206,7 +212,7 @@ func (c *Client) SearchMovieCandidates(ctx context.Context, query, year string, 
 	if !filterAudio {
 		opts.SetLimit(500)
 	}
-	return c.fileCollection.Find(ctx, filter, opts)
+	return c.fileCollection.Find(ctx, bson.D{{Key: "$and", Value: bson.A{filter, visibleFiles()}}}, opts)
 }
 
 // episodeTitleConstraint excludes matches found only in an episode name or

@@ -33,6 +33,8 @@ var adminBotCommands = append(append([]gotgbot.BotCommand{},privateBotCommands..
  gotgbot.BotCommand{Command:"health",Description:"Test MongoDB and Telegram API health"},
  gotgbot.BotCommand{Command:"stats",Description:"Private bot usage statistics"},
  gotgbot.BotCommand{Command:"settings",Description:"Manage bot settings and Force Sub"},
+ gotgbot.BotCommand{Command:"managefiles",Description:"Find, hide, restore or delete indexed files"},
+ gotgbot.BotCommand{Command:"deletefile",Description:"Manage a file by its Telegram source post link"},
  gotgbot.BotCommand{Command:"index",Description:"Index channel files"},
  gotgbot.BotCommand{Command:"updateindex",Description:"Index new channel posts"},
  gotgbot.BotCommand{Command:"broadcast",Description:"Admin broadcast"},

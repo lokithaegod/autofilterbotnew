@@ -102,16 +102,19 @@ func DeleteFile(bot *gotgbot.Bot, ctx *ext.Context) error {
 		fileUniqueId = f.UniqueId
 	}
 
-	err := _app.DB.DeleteFile(fileUniqueId)
+	deleted, err := _app.DB.DeleteFile(fileUniqueId)
 	if err != nil {
 		m.Reply(bot, fmt.Sprintf("Failed to Delete File: %v", err), nil)
 		_app.Log.Warn("delete file failed", zap.String("file_id", fileUniqueId), zap.Error(err))
 		return nil
 	}
 
-	m.Reply(bot, "𝖥𝗂𝗅𝖾 𝖶𝖺𝗌 𝖣𝖾𝗅𝖾𝗍𝖾𝖽 𝖲𝗎𝖼𝖼𝖾𝗌𝗌𝖿𝗎𝗅𝗅𝗒 🗑️", nil)
-
-	return nil
+	if deleted == 0 {
+  _, err := m.Reply(bot, "No matching indexed file was found. Try /managefiles followed by the title.", nil)
+  return err
+ }
+ _, err = m.Reply(bot, fmt.Sprintf("Deleted %d indexed record(s).", deleted), nil)
+ return err
 }
 
 const (
@@ -183,17 +186,17 @@ func DeleteAllFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 	var (
 		allErrors []error
-		deleted   int
+		deleted   int64
 	)
 
 	for _, file := range files {
-		err := _app.DB.DeleteFile(file.UniqueId)
+		count, err := _app.DB.DeleteFile(file.UniqueId)
+ deleted += count
 		if err != nil {
 			allErrors = append(allErrors, err)
 			continue
 		}
 
-		deleted += 1
 	}
 
 	text := fmt.Sprintf("<i><b>✅ Deleted %d Files Successfully !</b></i>", deleted)
