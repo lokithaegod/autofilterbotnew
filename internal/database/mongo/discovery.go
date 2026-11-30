@@ -28,7 +28,7 @@ type CatalogFilter struct {
 }
 
 func (c *Client) CatalogCursor(ctx context.Context, f CatalogFilter, limit int64) (database.Cursor,error) {
- terms:=bson.A{}
+ terms:=bson.A{visibleFiles()}
  if f.Query!="" || f.Year!="" {
   if f.Query!="" {
    terms=append(terms,movieSearchFilter(f.Query,f.Year))

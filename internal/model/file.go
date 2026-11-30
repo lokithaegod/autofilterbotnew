@@ -15,6 +15,7 @@ const (
 
 // File is a single file stored in the database.
 type File struct {
+	Hidden bool `json:"hidden,omitempty" bson:"hidden,omitempty"`
 	// Unique id of the file used to save and fetch files from db.
 	UniqueId string `json:"_id" bson:"_id"`
 	// Id used to send and copy files

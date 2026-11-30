@@ -61,6 +61,7 @@ func fileQuality(name string)int{
 
 func sortDirectVideos(files autofilter.Files){
  sort.SliceStable(files,func(i,j int)bool{
+  if files[i].FileSize != files[j].FileSize {return files[i].FileSize < files[j].FileSize}
   a,b:=fileQuality(files[i].FileName),fileQuality(files[j].FileName)
   if a!=b{return a<b}
   return strings.ToLower(files[i].FileName)<strings.ToLower(files[j].FileName)
@@ -69,6 +70,7 @@ func sortDirectVideos(files autofilter.Files){
 
 func sortDirectSubs(files autofilter.Files){
  sort.SliceStable(files,func(i,j int)bool{
+  if files[i].FileSize != files[j].FileSize {return files[i].FileSize < files[j].FileSize}
   return strings.ToLower(files[i].FileName)<strings.ToLower(files[j].FileName)
  })
 }

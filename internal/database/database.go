@@ -44,7 +44,7 @@ type Database interface {
 	// GetFile fetches a file from the database using its unique_id.
 	GetFile(fileId string) (*model.File, error)
 	// DeleteFile deletes a file from the database using its unique_id.
-	DeleteFile(fileId string) error
+	DeleteFile(fileId string) (int64, error)
 	// SearchFiles searches for files in the database by their name. The query should be sanitized first.
 	SearchFiles(query string) (Cursor, error)
 

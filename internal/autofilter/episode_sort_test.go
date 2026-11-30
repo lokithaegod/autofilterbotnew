@@ -55,3 +55,19 @@ func TestEpisodeWithoutSeason(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchOrderingUsesSizeAfterEpisodeNumber(t *testing.T) {
+ file := func(name string,size int64) File {
+  return File{File:model.File{FileName:name, FileSize:size}}
+ }
+ pages := []Files{{file("Signal.S01E02.mkv", 10), file("Signal.S01E01.mkv", 200)},{file("Signal.S01E01.720p.mkv", 100)}}
+ SortSearchResults(pages,"Signal")
+ if pages[0][0].FileSize != 100 || pages[0][1].FileSize != 200 || pages[1][0].FileSize != 10 {
+  t.Fatalf("expected episode then size order: %v", pages)
+ }
+ movies := []Files{{file("Movie.1080p.mkv", 200)}, {file("Movie.720p.mkv",100)}}
+ SortSearchResults(movies,"Movie")
+ if movies[0][0].FileSize != 100 || movies[1][0].FileSize != 200 {
+  t.Fatalf("expected size order across movie pages: %v", movies)
+ }
+}

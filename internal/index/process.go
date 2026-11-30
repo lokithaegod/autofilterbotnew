@@ -112,6 +112,8 @@ func (o *Operation) MessageProcessor(ctx context.Context, c chan indexBatch) {
 					FileType: fileType,
 					FileSize: int64(doc.Size),
 					Time:     int64(msg.Date),
+ ChatId: o.ChannelID,
+ MessageLink: fmt.Sprintf("https://t.me/c/%d/%d", functions.ChatIdToMtproto(o.ChannelID), msg.ID),
 				}
 
 				err = o.db.SaveFile(&file)

@@ -196,7 +196,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	}
 
 	// Present recognized series episodes in season/episode order across pages.
-	autofilter.SortEpisodesForQuery(files, search.title)
+	autofilter.SortSearchResults(files, search.title)
 	originalLanguage := originalLanguageForSearch(_app.Ctx, search, files)
 	if err := prioritizeMalayalamSubtitles(files, _app.DB.FindMalayalamCaptionTags, originalLanguage); err != nil {
 		_app.Log.Warn("autofilter: Malayalam subtitle tags unavailable", zap.Error(err))
