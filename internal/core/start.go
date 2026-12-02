@@ -45,7 +45,6 @@ func ForceSubscribeRetry(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if c == nil || c.Message == nil || c.Message.GetChat().Type != "private" || c.Message.GetChat().Id != c.From.Id {
 		return nil
 	}
-	_, _ = c.Answer(bot, nil)
 	return sendStartPayload(bot, ctx, c.From.Id, "Retry_"+strings.TrimPrefix(c.Data, fsub.RetryCallbackPrefix))
 }
 
