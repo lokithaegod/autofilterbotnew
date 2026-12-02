@@ -122,8 +122,13 @@ func (o *Operation) run(ctx context.Context) {
 	}
 
 	defer c.Disconnect()
-	err = c.LoginBot(o.bot.Token)
+	err = indexLogin.login(ctx, time.Now, func() error { return c.LoginBot(o.bot.Token) })
 	if err != nil {
+		var cooldown loginCooldown
+		if errors.As(err, &cooldown) {
+			o.pauseAfterFailure(cooldown.Error())
+			return
+		}
 		o.log.Error(fmt.Sprintf("index: login bot failed: %v", err), zap.String("pid", o.ID))
 		o.bot.SendMessage(o.ProgressMessageChatID, fmt.Sprintf("🛑 Index Stopped: Unable to Login Bot: <code>%s</code>", err.Error()), &gotgbot.SendMessageOpts{
 			ParseMode:   gotgbot.ParseModeHTML,

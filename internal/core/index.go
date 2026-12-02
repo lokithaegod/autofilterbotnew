@@ -362,10 +362,6 @@ func CbIndex(bot *gotgbot.Bot, ctx *ext.Context) error {
 			return nil
 		}
 
-		operationCtx, operation := _app.IndexManager.NewOperation(_app.Ctx, o, _app.DB, _app.Log, bot)
-
-		_app.IndexManager.RunOperation(operationCtx, operation)
-
 		ok, err := _app.DB.UpdateIndexOperation(pid, map[string]interface{}{"is_paused": false}) // ensure operation resumes at restart
 		if !ok {
 			c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Operation Not Found!\nOperation may be completed or cancelled.", ShowAlert: true})
@@ -373,6 +369,10 @@ func CbIndex(bot *gotgbot.Bot, ctx *ext.Context) error {
 		} else if err != nil {
 			_app.Log.Error(fmt.Sprintf("cbindex: start: failed to set db paused status: %v", err), zap.String("pid", pid))
 		}
+
+		operationCtx, operation := _app.IndexManager.NewOperation(_app.Ctx, o, _app.DB, _app.Log, bot)
+
+		_app.IndexManager.RunOperation(operationCtx, operation)
 
 		c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Starting Index Operation..."})
 	}

@@ -3,7 +3,7 @@ package core
 import (
 	"encoding/base64"
 	"fmt"
- "strings"
+	"strings"
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
@@ -35,26 +35,39 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 	split := ctx.Args()
 	if len(split) < 2 {
-        return sendRandomWelcome(bot,ctx)
+		return sendRandomWelcome(bot, ctx)
 	}
 
-	payload:=split[1]
- if strings.HasPrefix(payload,"Retry_"){
-  fsub.RecordRetry()
-  payload=strings.TrimPrefix(payload,"Retry_")
- }
- bytes, err := base64.StdEncoding.DecodeString(payload) // original media token unchanged
+	return sendStartPayload(bot, ctx, m.Chat.Id, split[1])
+}
+
+func ForceSubscribeRetry(bot *gotgbot.Bot, ctx *ext.Context) error {
+	c := ctx.CallbackQuery
+	if c == nil || c.Message == nil || c.Message.GetChat().Type != "private" || c.Message.GetChat().Id != c.From.Id {
+		return nil
+	}
+	_, _ = c.Answer(bot, nil)
+	return sendStartPayload(bot, ctx, c.From.Id, "Retry_"+strings.TrimPrefix(c.Data, fsub.RetryCallbackPrefix))
+}
+
+func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload string) error {
+
+	if strings.HasPrefix(payload, "Retry_") {
+		fsub.RecordRetry()
+		payload = strings.TrimPrefix(payload, "Retry_")
+	}
+	bytes, err := base64.StdEncoding.DecodeString(payload) // original media token unchanged
 	if err != nil {
 		_app.Log.Warn("start: decode data failed", zap.Error(err))
 		return nil
 	}
 
 	data := string(bytes)
- if len(data)==0 {
-  _app.Log.Warn("start: decoded an empty deep-link payload")
-  return nil
- }
- switch data[0] {
+	if len(data) == 0 {
+		_app.Log.Warn("start: decoded an empty deep-link payload")
+		return nil
+	}
+	switch data[0] {
 	case DataPrefixFile:
 		ok, err := fsub.CheckFsub(_app, bot, ctx)
 		if err != nil {
@@ -74,7 +87,7 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 		f, err := _app.DB.GetFile(d.FileUniqueId)
 		if err != nil {
 			_app.Log.Warn("start: get file failed", zap.Error(err))
-			m.Reply(bot, "<i>📛 I Couldn't File the File You're Looking for, Please Report This to Admins :/</i>", &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
+			bot.SendMessage(chatID, "<i>📛 I Couldn't File the File You're Looking for, Please Report This to Admins :/</i>", &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 			return nil
 		}
 
@@ -86,7 +99,7 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 			warn = fmt.Sprintf("<blockquote>⚠️ 𝖳𝗁𝗂𝗌 𝖥𝗂𝗅𝖾 𝖶𝗂𝗅𝗅 𝖻𝖾 𝖠𝗎𝗍𝗈𝗆𝖺𝗍𝗂𝖼𝖺𝗅𝗅𝗒 𝖣𝖾𝗅𝖾𝗍𝖾𝖽 𝗂𝗇 %d 𝖬𝗂𝗇𝗎𝗍𝖾𝗌. 𝖥𝗈𝗋𝗐𝖺𝗋𝖽 𝗂𝗍 𝗍𝗈 𝖠𝗇𝗈𝗍𝗁𝖾𝗋 𝖢𝗁𝖺𝗍 𝗈𝗋 𝖲𝖺𝗏𝖾𝖽 𝖬𝖾𝗌𝗌𝖺𝗀𝖾𝗌.</blockquote>", delTime)
 		}
 
-		msg, err := f.Send(bot, m.Chat.Id, &model.SendFileOpts{
+		msg, err := f.Send(bot, chatID, &model.SendFileOpts{
 			Caption: _app.FormatText(ctx, _app.Config.GetFileCaption(), map[string]any{
 				"file_size": functions.FileSizeToString(f.FileSize),
 				"file_name": f.FileName,
@@ -95,7 +108,9 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 			Keyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}}},
 		})
 		if err != nil {
-			_app.Log.Warn("start: send file failed", zap.Error(err), zap.String("file_id", f.FileId))
+			_app.Log.Warn("start: send file failed", zap.Error(err))
+			_, _ = bot.SendMessage(chatID, "Telegram could not deliver this file. Please try another copy or contact an admin.", nil)
+			return nil
 		}
 
 		if delTime != 0 {
@@ -114,7 +129,7 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 		url := fmt.Sprintf("https://t.me/c/%d/%d", functions.ChatIdToMtproto(d.ChatId), d.MessageId)
 		text := fmt.Sprintf("<b>𝖯𝗅𝖾𝖺𝗌𝖾 𝖧𝖾𝖺𝖽 𝖡𝖺𝖼𝗄 𝗍𝗈 𝖳𝗁𝖾 𝖢𝗁𝖺𝗍 𝖺𝗇𝖽 𝖳𝗋𝗒 𝖠𝗀𝖺𝗂𝗇 <a href='%s'>» 𝖦𝗈 𝖡𝖺𝖼𝗄</a></b>", url)
 
-		_, err = bot.SendMessage(m.Chat.Id, text, &gotgbot.SendMessageOpts{
+		_, err = bot.SendMessage(chatID, text, &gotgbot.SendMessageOpts{
 			ReplyMarkup: gotgbot.InlineKeyboardMarkup{
 				InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "« ɢᴏ ʙᴀᴄᴋ", Url: url}}},
 			},
@@ -133,9 +148,9 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 			return nil
 		}
 
-		pm, _ := m.Reply(bot, "<b>Fetching Media 📥</b>", &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
+		pm, _ := bot.SendMessage(chatID, "<b>Fetching Media 📥</b>", &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 
-		SendBatch(bot, m.Chat.Id, data)
+		SendBatch(bot, chatID, data)
 
 		if pm != nil {
 			pm.Delete(bot, nil)

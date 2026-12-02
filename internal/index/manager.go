@@ -2,6 +2,10 @@ package index
 
 import (
 	"context"
+	"fmt"
+	"runtime/debug"
+
+	"go.uber.org/zap"
 	"sync"
 )
 
@@ -59,6 +63,12 @@ func (m *Manager) RunOperation(ctx context.Context, o *Operation) {
 			defer m.mu.Unlock()
 			if m.operations[o.ID] == o {
 				delete(m.operations, o.ID)
+			}
+		}()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				o.log.Error("index worker panic recovered", zap.String("pid", o.ID), zap.String("panic_type", fmt.Sprintf("%T", recovered)), zap.ByteString("stack", debug.Stack()))
+				o.pauseAfterFailure("The indexing worker stopped unexpectedly. Resume to continue from its saved position.")
 			}
 		}()
 		o.run(ctx)

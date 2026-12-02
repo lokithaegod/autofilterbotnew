@@ -7,7 +7,7 @@ import (
 
 	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/config"
-		"github.com/Jisin0/autofilterbot/internal/database/mongo"
+	"github.com/Jisin0/autofilterbot/internal/database/mongo"
 	"github.com/Jisin0/autofilterbot/internal/format"
 	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -40,6 +40,8 @@ func IsMember(bot *gotgbot.Bot, chatId, userId int64) (bool, error) {
 	}
 
 	switch m := member.(type) {
+	case nil:
+		return false, fmt.Errorf("fsub: Telegram returned no membership state")
 	case gotgbot.ChatMemberLeft, gotgbot.ChatMemberBanned:
 		return false, nil
 	case gotgbot.ChatMemberRestricted:
@@ -53,20 +55,22 @@ func IsMember(bot *gotgbot.Bot, chatId, userId int64) (bool, error) {
 // Historical join-request records are deliberately ignored: they do not prove
 // the request is still pending and must never bypass ForceSub.
 func GetNotMemberOrRequest(bot *gotgbot.Bot, db *mongo.Client, f []model.Channel, userId int64) ([]model.Channel, error) {
- _ = db // Kept in the signature to avoid changing existing integrations.
- var errs []error
- missing := make([]model.Channel, 0, len(f))
- for _, channel := range f {
-  metricsMembershipChecks.Add(1)
-  joined, err := IsMember(bot, channel.ID, userId)
-  if err != nil {
-   metricsMembershipErrors.Add(1)
-   errs = append(errs, fmt.Errorf("channel %d: %w", channel.ID, err))
-   continue
-  }
-  if !joined { missing = append(missing, channel) }
- }
- return missing, errors.Join(errs...)
+	_ = db // Kept in the signature to avoid changing existing integrations.
+	var errs []error
+	missing := make([]model.Channel, 0, len(f))
+	for _, channel := range f {
+		metricsMembershipChecks.Add(1)
+		joined, err := IsMember(bot, channel.ID, userId)
+		if err != nil {
+			metricsMembershipErrors.Add(1)
+			errs = append(errs, fmt.Errorf("channel %d: %w", channel.ID, err))
+			continue
+		}
+		if !joined {
+			missing = append(missing, channel)
+		}
+	}
+	return missing, errors.Join(errs...)
 }
 
 type appPreview interface {
@@ -83,7 +87,7 @@ type appPreview interface {
 //
 // NOTE: true will be returned incase of an error.
 func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error) {
- metricsChecks.Add(1)
+	metricsChecks.Add(1)
 	var (
 		userID int64
 		chatID int64
@@ -103,7 +107,7 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 
 	notJoined, err := GetNotMemberOrRequest(bot, app.GetDB(), app.GetConfig().GetFsubChannels(), userID)
 	if err != nil {
-  metricsErrors.Add(1)
+		metricsErrors.Add(1)
 		// Never send files if Telegram membership or the database cannot be checked.
 		if ctx.InlineQuery != nil {
 			uncached := int64(0)
@@ -115,37 +119,44 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	}
 
 	if len(notJoined) == 0 {
-  metricsPassed.Add(1)
+		metricsPassed.Add(1)
 		return true, nil
 	}
 
 	metricsBlocked.Add(1)
- var btns [][]gotgbot.InlineKeyboardButton
 
-	switch len(notJoined) {
-	case 1:
-		btns = [][]gotgbot.InlineKeyboardButton{{{Text: "ᴊᴏɪɴ ᴍʏ ᴄʜᴀɴɴᴇʟ", Url: notJoined[0].InviteLink}}}
-	case 2:
-		btns = [][]gotgbot.InlineKeyboardButton{
-			{{Text: "ᴊᴏɪɴ ғɪʀsᴛ ᴄʜᴀɴɴᴇʟ", Url: notJoined[0].InviteLink}},
-			{{Text: "ᴊᴏɪɴ sᴇᴄᴏɴᴅ ᴄʜᴀɴɴᴇʟ", Url: notJoined[1].InviteLink}},
+	btns := make([][]gotgbot.InlineKeyboardButton, 0, len(notJoined)+1)
+	pendingApproval := false
+	for i, channel := range notJoined {
+		name := strings.TrimSpace(channel.Title)
+		if name == "" {
+			name = fmt.Sprintf("channel %d", i+1)
 		}
-	default:
-		btns = make([][]gotgbot.InlineKeyboardButton, 0, len(notJoined)+1)
-		for i, c := range notJoined {
-			btns = append(btns, []gotgbot.InlineKeyboardButton{{Text: fmt.Sprintf("ᴊᴏɪɴ ᴄʜᴀɴɴᴇʟ %d", i+1), Url: c.InviteLink}})
+		label := "Join " + name
+		if channel.CreatesJoinRequest {
+			label = "Request to join " + name
+			pendingApproval = true
 		}
+		btns = append(btns, []gotgbot.InlineKeyboardButton{{Text: label, Url: channel.InviteLink}})
 	}
 
 	text := format.KeyValueFormat(app.GetConfig().GetFsubText(), app.BasicMessageValues(ctx))
+	if pendingApproval {
+		text += "\n\nA join request must be approved by the channel admin before Retry can send your file."
+	}
 
 	retryButton := gotgbot.InlineKeyboardButton{Text: "ʀᴇᴛʀʏ 🔃"}
 
 	switch {
 	case ctx.Message != nil:
-  // Retain the original deep-link payload if one was supplied. Never index
-  // Args()[1] on /start without an argument.
-  retryButton.Url=RetryDeepLink(bot.Username,ctx.Args())
+		// Retain the original deep-link payload if one was supplied. Never index
+		// Args()[1] on /start without an argument.
+		args := ctx.Args()
+		retryButton.CallbackData = RetryCallbackData(args)
+		if ctx.Message.Chat.Type != "private" || retryButton.CallbackData == "" {
+			retryButton.CallbackData = ""
+			retryButton.Url = RetryDeepLink(bot.Username, args)
+		}
 	case ctx.CallbackQuery != nil:
 		retryButton.CallbackData = ctx.CallbackQuery.Data
 	case ctx.InlineQuery != nil:
@@ -153,7 +164,7 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	}
 
 	metricsJoinPrompts.Add(1)
- btns = append(btns,
+	btns = append(btns,
 		[]gotgbot.InlineKeyboardButton{
 			button.Close(userID),
 			retryButton,
@@ -191,11 +202,28 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 // RetryDeepLink keeps the original payload intact. A Retry_ prefix lets
 // /start count actual retry visits without relying on user identifiers.
 // Telegram start parameters cannot exceed 64 characters.
-func RetryDeepLink(username string,args []string)string{
- if len(args)<2||args[1]==""{return fmt.Sprintf("https://t.me/%s?start",username)}
- raw:=strings.TrimPrefix(args[1],"Retry_")
- if len(raw)+len("Retry_")<=64{
-  return fmt.Sprintf("https://t.me/%s?start=Retry_%s",username,raw)
- }
- return fmt.Sprintf("https://t.me/%s?start=%s",username,raw)
+func RetryDeepLink(username string, args []string) string {
+	if len(args) < 2 || args[1] == "" {
+		return fmt.Sprintf("https://t.me/%s?start", username)
+	}
+	raw := strings.TrimPrefix(args[1], "Retry_")
+	if len(raw)+len("Retry_") <= 64 {
+		return fmt.Sprintf("https://t.me/%s?start=Retry_%s", username, raw)
+	}
+	return fmt.Sprintf("https://t.me/%s?start=%s", username, raw)
+}
+
+const RetryCallbackPrefix = "fsubretry|"
+
+// RetryCallbackData retains the exact download token in private chats when it
+// fits Telegram's callback size limit.
+func RetryCallbackData(args []string) string {
+	if len(args) < 2 {
+		return ""
+	}
+	token := strings.TrimPrefix(args[1], "Retry_")
+	if token == "" || len(token)+len(RetryCallbackPrefix) > 64 {
+		return ""
+	}
+	return RetryCallbackPrefix + token
 }
