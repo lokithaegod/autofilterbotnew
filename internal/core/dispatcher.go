@@ -119,7 +119,6 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("card"), MovieCardCallback), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("browse"), BrowseCallback), callbackQueryGroup)
  d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("surprise|"), SurpriseMovieCallback), callbackQueryGroup)
- d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("fsubretry|"), ForceSubscribeRetry), callbackQueryGroup)
 
 	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(env.Int64s("FILE_CHANNELS")), NewFile), miscHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, MarkForwardedMalayalam), miscHandlerGroup)
@@ -128,8 +127,6 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewMessage(message.All, conversation.MessageHandler), middleWareGroup)
 	d.AddHandlerToGroup(exthandlers.NewAllUpdates(EditedMovieCaption), miscHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewAllUpdates(LogUpdate), miscHandlerGroup)
-
-	d.AddHandlerToGroup(handlers.NewChatMember(nil, HandleForceSubMembershipUpdate), joinRequestGroup)
 
 	return d
 }
