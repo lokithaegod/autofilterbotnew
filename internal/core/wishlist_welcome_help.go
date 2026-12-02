@@ -10,7 +10,7 @@ import (
  "github.com/PaulSonOfLars/gotgbot/v2/ext"
 )
 
-const downloadHelpText="📥 HOW TO DOWNLOAD\n\n1. Search for a movie by title.\n2. Open ✅ Malayalam Sub & Files 👇, 🇬🇧 English Sub Files, or 🎙️ Tamil Dubbed Files.\n3. Tap your desired file quality (480p, 720p, or 1080p).\n4. If asked, join the required ForceSub channel and tap the retry link.\n5. Tap Start in private chat to receive the file.\n\nFor Malayalam subtitle files, download the .srt file and select it in your video player.\n\n⚠️ File messages can auto-delete; save only content you're authorized to keep."
+const downloadHelpText="📥 HOW TO DOWNLOAD\n\n1. Search for a movie by title.\n2. Open ✅ Malayalam Sub & Files 👇, 🇬🇧 English Sub Files, or 🎙️ Tamil Dubbed Files.\n3. Tap your desired file quality (480p, 720p, or 1080p).\n4. Tap Start in private chat to receive the file.\n\nFor Malayalam subtitle files, download the .srt file and select it in your video player.\n\n⚠️ File messages can auto-delete; save only content you're authorized to keep."
 
 func downloadHelpButton()[]gotgbot.InlineKeyboardButton{
  return []gotgbot.InlineKeyboardButton{{Text:"📥 How to Download",CallbackData:"downloadhelp"}}

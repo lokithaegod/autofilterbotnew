@@ -309,7 +309,7 @@ func botPollingOptions() *ext.PollingOpts {
 		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
 			Timeout:        25,
 			RequestOpts:    &gotgbot.RequestOpts{Timeout: 35 * time.Second},
-			AllowedUpdates: []string{"message", "channel_post", "edited_channel_post", "inline_query", "chosen_inline_result", "callback_query", "chat_join_request"},
+			AllowedUpdates: []string{"message", "channel_post", "edited_channel_post", "inline_query", "chosen_inline_result", "callback_query"},
 		},
 	}
 }

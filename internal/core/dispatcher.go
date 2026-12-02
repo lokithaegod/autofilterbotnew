@@ -1,7 +1,6 @@
 package core
 
 import (
- "github.com/Jisin0/autofilterbot/internal/fsub"
 	"fmt"
 	"runtime/debug"
 	"strings"
@@ -23,7 +22,6 @@ const (
 	callbackQueryGroup
 	miscHandlerGroup
 	middleWareGroup
-	joinRequestGroup
 )
 
 // SetupDispatcher creates a new empty dispatcher with error and panic recovery setup.
@@ -63,8 +61,6 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"settings", "configs", "configpanel"}, Settings), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("logs", Logs), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("stats", Stats), commandHandlerGroup)
-	d.AddHandlerToGroup(handlers.NewCommand("checkfsub", CheckFsubAdmin), commandHandlerGroup)
-	d.AddHandlerToGroup(handlers.NewCommand("fsubdashboard", FsubAdminDashboard), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("dashboard", AdminDashboard), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("admin", AdminMenu), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("alive", Alive), commandHandlerGroup)
@@ -108,7 +104,6 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("ignore"), Ignore), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("config"), ConfigPanel), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Equal("stats"), Stats), callbackQueryGroup)
-	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("fsubadmin|"), FsubAdminDashboard), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("admenu"), AdminMenuCallback), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("managefile|"), ManageFileCallback), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("index"), CbIndex), callbackQueryGroup)
@@ -121,11 +116,10 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("browse"), BrowseCallback), callbackQueryGroup)
  d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("surprise|"), SurpriseMovieCallback), callbackQueryGroup)
 
-	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(fsub.CheckCallbackPrefix), retryForceSubscribe), callbackQueryGroup)
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(legacyDownloadPrefix), resumeLegacyDownload), callbackQueryGroup)
 
 	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(env.Int64s("FILE_CHANNELS")), NewFile), miscHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, MarkForwardedMalayalam), miscHandlerGroup)
-	d.AddHandlerToGroup(handlers.NewChatJoinRequest(func(cjr *gotgbot.ChatJoinRequest) bool { return true }, HandleJoinRequest), joinRequestGroup)
 
 	d.AddHandlerToGroup(handlers.NewMessage(message.All, conversation.MessageHandler), middleWareGroup)
 	d.AddHandlerToGroup(exthandlers.NewAllUpdates(EditedMovieCaption), miscHandlerGroup)

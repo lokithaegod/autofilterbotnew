@@ -160,7 +160,7 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
  end:=start+directPageSize
  if end>len(selected){end=len(selected)}
  if start<end{
-  // Use the same file-delivery links and ForceSub gate as the existing bot.
+  // Use the same file-delivery links as the existing bot.
   result=append(result,selected[start:end].Process(chatID,username,opts)...)
  }else{
   result=append(result,[]gotgbot.InlineKeyboardButton{{Text:"No files in this section",CallbackData:"ignore"}})

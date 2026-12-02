@@ -58,7 +58,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		callbackData := callbackdata.FromString(c.Data)
         if len(callbackData.Path)>0 && callbackData.Path[0]=="sug" {
             // Suggestions always re-run the existing search path so movie cards,
-            // season sorting, file delivery and Force Sub behave unchanged.
+            // season sorting, and file delivery behave unchanged.
             suggested,ok:=suggestionFromCallback(c.Data,c.From.Id,c.Message.GetChat().Id)
             if !ok {
                 _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Suggestion expired or unavailable. Search again.",ShowAlert:true})
