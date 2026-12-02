@@ -33,7 +33,7 @@ func TakeVerifiedDownload(bot *gotgbot.Bot, channels []model.Channel, userID int
 	if !ok {
 		return "", nil
 	}
-	missing, err := GetNotMemberOrRequest(bot, nil, channels, userID)
+	missing, err := missingChannels(bot, channels, userID)
 	if err != nil || len(missing) != 0 {
 		return "", err
 	}

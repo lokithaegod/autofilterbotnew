@@ -65,17 +65,17 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 		_app.Log.Warn("start: decoded an empty deep-link payload")
 		return nil
 	}
-	switch data[0] {
-	case DataPrefixFile:
+	if data[0] == DataPrefixFile || data[0] == DataPrefixBatch {
 		ok, err := fsub.CheckFsub(_app, bot, ctx)
 		if err != nil {
 			_app.Log.Warn("start: check fsub failed", zap.Error(err))
 		}
-
 		if !ok {
 			return nil
 		}
-
+	}
+	switch data[0] {
+	case DataPrefixFile:
 		d, err := autofilter.URLDataFromString(data)
 		if err != nil {
 			_app.Log.Warn("start: parse sendfile start data failed", zap.Error(err))
@@ -137,15 +137,6 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 			_app.Log.Warn("start: send retry msg failed", zap.Error(err))
 		}
 	case DataPrefixBatch:
-		ok, err := fsub.CheckFsub(_app, bot, ctx)
-		if err != nil {
-			_app.Log.Warn("start: check fsub failed", zap.Error(err))
-		}
-
-		if !ok {
-			return nil
-		}
-
 		pm, _ := bot.SendMessage(chatID, "<b>Fetching Media 📥</b>", &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 
 		SendBatch(bot, chatID, data)

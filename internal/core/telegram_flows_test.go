@@ -21,6 +21,7 @@ import (
 
 func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	var joined atomic.Int32
+	var wrongAccount atomic.Bool
 	const message = `{"ok":true,"result":{"message_id":1,"chat":{"id":100,"type":"private"},"date":1}}`
 	replies := make(chan string, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +31,11 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 			if joined.Load() == 2 || (joined.Load() == 1 && r.FormValue("chat_id") == "-10001") {
 				status = "member"
 			}
-			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":100,"first_name":"Tester","is_bot":false}}}`, status)
+			userID := 100
+			if wrongAccount.Load() && r.FormValue("chat_id") == "-10002" {
+				userID = 101
+			}
+			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":%d,"first_name":"Tester","is_bot":false}}}`, status, userID)
 		case "sendMessage", "editMessageText":
 			replies <- r.FormValue("text") + r.FormValue("reply_markup")
 			fmt.Fprint(w, message)
@@ -196,6 +201,15 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	}
 	expectReply("Fetching Media")
 	expectReply("delivered batch file 42")
+	joined.Store(1)
+
+	joined.Store(2)
+	wrongAccount.Store(true)
+	if allowed, err := fsub.CheckFsub(_app, bot, ctx); allowed || err == nil {
+		t.Fatalf("membership response for a different user = %v, error = %v", allowed, err)
+	}
+	expectReply("Unable to verify channel membership")
+	wrongAccount.Store(false)
 	joined.Store(1)
 
 	indexed := model.File{FileType: model.FileTypeDocument, FileId: "fixture-document-id"}
