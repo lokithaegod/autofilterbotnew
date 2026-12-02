@@ -290,7 +290,7 @@ type BatchURLData struct {
 }
 
 func (d *BatchURLData) Encode() string {
-	return base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("b_%d_%d_%d", d.ChatId, d.StartMessageId, d.EndMessageId)))
+	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("b_%d_%d_%d", d.ChatId, d.StartMessageId, d.EndMessageId)))
 }
 
 // BatchURLDataFromString converts a string, usually the start data, to batch url data.

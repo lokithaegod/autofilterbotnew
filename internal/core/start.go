@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
@@ -56,7 +55,7 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 		fsub.RecordRetry()
 		payload = strings.TrimPrefix(payload, "Retry_")
 	}
-	bytes, err := base64.StdEncoding.DecodeString(payload) // original media token unchanged
+	bytes, err := functions.DecodeStartPayload(payload)
 	if err != nil {
 		_app.Log.Warn("start: decode data failed", zap.Error(err))
 		return nil

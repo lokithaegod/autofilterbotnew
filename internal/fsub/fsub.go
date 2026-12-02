@@ -9,6 +9,7 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/config"
 	"github.com/Jisin0/autofilterbot/internal/database/mongo"
 	"github.com/Jisin0/autofilterbot/internal/format"
+	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -206,7 +207,7 @@ func RetryDeepLink(username string, args []string) string {
 	if len(args) < 2 || args[1] == "" {
 		return fmt.Sprintf("https://t.me/%s?start", username)
 	}
-	raw := strings.TrimPrefix(args[1], "Retry_")
+	raw := functions.NormalizeStartPayload(strings.TrimPrefix(args[1], "Retry_"))
 	if len(raw)+len("Retry_") <= 64 {
 		return fmt.Sprintf("https://t.me/%s?start=Retry_%s", username, raw)
 	}
