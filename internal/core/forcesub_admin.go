@@ -69,7 +69,7 @@ func FsubAdminDashboard(bot *gotgbot.Bot, ctx *ext.Context) error {
 			line += "\n   ⚠️ Missing invite link"
 		}
 		if ch.CreatesJoinRequest {
-			line += "\n   ℹ️ Join-request invite; actual membership still required"
+			line += "\n   ℹ️ Join-request invite; recent requests qualify for downloads"
 		}
 		lines = append(lines, line)
 	}
