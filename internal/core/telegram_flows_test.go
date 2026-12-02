@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/app"
 	"github.com/Jisin0/autofilterbot/internal/config"
@@ -107,6 +108,31 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	joined.Store(2)
 	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); !allowed || err != nil {
 		t.Fatalf("member access = %v, error = %v", allowed, err)
+	}
+
+	// Telegram can report a leave before its membership lookup reflects it.
+	update := &gotgbot.Update{UpdateId: 99, ChatMember: &gotgbot.ChatMemberUpdated{
+		Date:          time.Now().Unix(),
+		Chat:          gotgbot.Chat{Id: -10002},
+		NewChatMember: gotgbot.ChatMemberLeft{User: gotgbot.User{Id: 100}},
+	}}
+	if err := HandleForceSubMembershipUpdate(bot, ext.NewContext(bot, update, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); allowed || err != nil {
+		t.Fatalf("access after leaving = %v, error = %v", allowed, err)
+	}
+	expectReply("Second channel")
+
+	rejoin := *update.ChatMember
+	rejoin.NewChatMember = gotgbot.ChatMemberMember{User: gotgbot.User{Id: 100}}
+	if err := HandleForceSubMembershipUpdate(bot, ext.NewContext(bot, &gotgbot.Update{
+		UpdateId: 100, ChatMember: &rejoin,
+	}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); !allowed || err != nil {
+		t.Fatalf("access after rejoining = %v, error = %v", allowed, err)
 	}
 
 	indexed := model.File{FileType: model.FileTypeDocument, FileId: "fixture-document-id"}
