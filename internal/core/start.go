@@ -40,14 +40,6 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 	return sendStartPayload(bot, ctx, m.Chat.Id, split[1])
 }
 
-func ForceSubscribeRetry(bot *gotgbot.Bot, ctx *ext.Context) error {
-	c := ctx.CallbackQuery
-	if c == nil || c.Message == nil || c.Message.GetChat().Type != "private" || c.Message.GetChat().Id != c.From.Id {
-		return nil
-	}
-	return sendStartPayload(bot, ctx, c.From.Id, "Retry_"+strings.TrimPrefix(c.Data, fsub.RetryCallbackPrefix))
-}
-
 func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload string) error {
 
 	if strings.HasPrefix(payload, "Retry_") {
