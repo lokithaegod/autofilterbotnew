@@ -8,12 +8,27 @@ import (
 
 // Search the original title first. Number-word variants are only consulted
 // when the original yields no results after applying all requested filters.
-func searchTitleVariants[Results ~[]Item, Item any](title string, search func(string) (Results, error)) (Results, error) {
+func searchTitleVariants[Results ~[]Item, Item any](title string, search func(string) (Results, error), lookup ...func(string) string) (Results, error) {
 	results, err := search(title)
 	if err != nil || len(results) > 0 {
 		return results, err
 	}
-	for _, candidate := range alternateTitles(title) {
+	candidates := alternateTitles(title)
+	if len(lookup) > 0 {
+		if managed := resolveTitleAlias(title, lookup[0]); managed != "" && managed != title {
+			results, err = search(managed)
+			if err != nil || len(results) > 0 {
+				return results, err
+			}
+			for i, candidate := range candidates {
+				if candidate == managed {
+					candidates = append(candidates[:i], candidates[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+	for _, candidate := range candidates {
 		results, err = search(candidate)
 		if err != nil || len(results) > 0 {
 			return results, err

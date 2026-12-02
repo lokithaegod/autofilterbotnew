@@ -154,8 +154,12 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			return nil, err
 		}
 		defer cursor.Close(context.Background())
-		return audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
-	})
+		matches, err := audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
+  if err == nil && len(matches) > 0 {
+   search.title = title
+  }
+  return matches, err
+ }, lookupTitleAlias(searchContext))
 	if err != nil {
 		_app.Log.Warn("autofilter: search files failed", zap.Error(err))
 		return bot.SendMessage(inputMessage.GetChat().Id, "<i>I'm Having Some Database Issues Right Now 😓\nPlease Try Again Later!</i>", &gotgbot.SendMessageOpts{

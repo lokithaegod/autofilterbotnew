@@ -118,7 +118,7 @@ func searchCatalogContext(parent context.Context, filter mongo.CatalogFilter, li
   rows,err:=collectSearchFiles(ctx,cursor,limit,limit,candidate.Language,_app.DB.FindTamilDubCaptionTags,candidate.MediaOnly)
   if len(rows)==0{return nil,err}
   return rows[0],err
- })
+ }, lookupTitleAlias(ctx))
 }
 
 func sendCatalog(bot *gotgbot.Bot,chatID int64,category,query string,files autofilter.Files) error {

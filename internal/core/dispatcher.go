@@ -57,6 +57,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"about", "help", "privacy"}, StaticCommands), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("delete", DeleteFile).SetAllowChannel(true), commandHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"managefiles", "deletefile"}, ManageFiles), commandHandlerGroup)
+ d.AddHandlerToGroup(exthandlers.NewCommands([]string{"addalias", "delalias", "aliases"}, ManageTitleAliases), commandHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"deleteall", "delall"}, DeleteAllFiles), commandHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"settings", "configs", "configpanel"}, Settings), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("logs", Logs), commandHandlerGroup)

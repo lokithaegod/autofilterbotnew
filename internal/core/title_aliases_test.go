@@ -86,3 +86,38 @@ func TestSeasonResultOrderingAcrossIndexedFilenameVariants(t *testing.T) {
 		t.Fatalf("episodes = %v, want %v", got, want)
 	}
 }
+
+func TestAdminTitleAliasesPreserveSearchSelectors(t *testing.T) {
+	query := parseMovieSearch("crown files s03e04 2025 tamil")
+	var titles []string
+	results, err := searchTitleVariants(query.title, func(title string) ([]string, error) {
+		titles = append(titles, title)
+		if title == "the crown s03e04" && query.year == "2025" && query.audio == "tam" {
+			return []string{"release"}, nil
+		}
+		return nil, nil
+	}, func(alias string) string {
+		if alias == "crown files" {
+			return "the crown"
+		}
+		return ""
+	})
+	if err != nil || len(results) != 1 || len(titles) != 2 || titles[0] != query.title {
+		t.Fatalf("alias fallback searched %v and returned %v, %v", titles, results, err)
+	}
+	if got := resolveTitleAlias("Crown Files Season 3", func(string) string { return "the crown" }); got != "the crown season 3" {
+		t.Fatalf("season suffix lost: %q", got)
+	}
+}
+
+func TestDirectTitleMatchSkipsAdminAliasLookup(t *testing.T) {
+	got, err := searchTitleVariants("crown files", func(string) ([]string, error) {
+		return []string{"direct"}, nil
+	}, func(string) string {
+		t.Fatal("direct results should take precedence over admin aliases")
+		return ""
+	})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("unexpected direct results: %v, %v", got, err)
+	}
+}
