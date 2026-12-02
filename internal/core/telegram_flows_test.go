@@ -168,6 +168,11 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	}
 	expectReply(indexed.FileId)
 
+	if err := CheckFsubAdmin(bot, contextFor(100, "private", "/checkfsub")); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("✅ Joined First channel\n❌ Join required for Second channel")
+
 	if err := CmdIndex(bot, contextFor(100, "private", "/index")); err != nil {
 		t.Fatal(err)
 	}
