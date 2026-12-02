@@ -123,6 +123,7 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 
 	if len(notJoined) == 0 {
 		metricsPassed.Add(1)
+		pendingDownloadPrompts.Delete(userID)
 		return true, nil
 	}
 
@@ -191,7 +192,7 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		return false, pkgerrors.Wrap(err, "fsub: failed to answer inline query: ")
 	}
 
-	_, err = bot.SendMessage(chatID,
+	prompt, err := bot.SendMessage(chatID,
 		text,
 		&gotgbot.SendMessageOpts{
 			ParseMode:   gotgbot.ParseModeHTML,
@@ -199,6 +200,11 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		},
 	)
 
+	if err == nil && prompt != nil && chatID == userID &&
+		((ctx.Message != nil && ctx.Message.Chat.Type == "private" && len(ctx.Args()) > 1) ||
+			strings.HasPrefix(retryButton.CallbackData, RetryCallbackPrefix)) {
+		rememberDownloadPrompt(userID, prompt.MessageId, retryButton)
+	}
 	return false, pkgerrors.Wrap(err, "fsub: send fsub message failed: ")
 }
 

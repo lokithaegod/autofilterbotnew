@@ -31,7 +31,7 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 				status = "member"
 			}
 			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":100,"first_name":"Tester","is_bot":false}}}`, status)
-		case "sendMessage":
+		case "sendMessage", "editMessageText":
 			replies <- r.FormValue("text") + r.FormValue("reply_markup")
 			fmt.Fprint(w, message)
 		case "sendDocument":
@@ -131,6 +131,7 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	}, nil)); err != nil {
 		t.Fatal(err)
 	}
+	expectReply(`"text":"Get Files","callback_data":"fsubretry|fixture_token"`)
 	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); !allowed || err != nil {
 		t.Fatalf("access after rejoining = %v, error = %v", allowed, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/fsub"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"go.uber.org/zap"
 )
 
 // HandleJoinRequest records an anonymous event for configured ForceSub channels.
@@ -22,11 +23,18 @@ func HandleJoinRequest(bot *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
-func HandleForceSubMembershipUpdate(_ *gotgbot.Bot, ctx *ext.Context) error {
+func HandleForceSubMembershipUpdate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	event := ctx.ChatMember
-	for _, channel := range _app.Config.GetFsubChannels() {
+	if event == nil || event.NewChatMember == nil {
+		return nil
+	}
+	channels := _app.Config.GetFsubChannels()
+	for _, channel := range channels {
 		if channel.ID == event.Chat.Id {
 			fsub.RecordMembershipUpdate(ctx.UpdateId, event)
+			if err := fsub.RefreshDownloadPrompt(bot, channels, event.NewChatMember.GetUser().Id); err != nil {
+				_app.Log.Warn("force subscribe: refresh download prompt failed", zap.Error(err))
+			}
 			break
 		}
 	}
