@@ -7,17 +7,19 @@ import (
 	"go.uber.org/zap"
 )
 
-// HandleJoinRequest records an anonymous event for configured ForceSub channels.
-// It must not record historical join requests as membership entitlements.
-// Telegram membership is checked live when the user requests a file.
+// HandleJoinRequest approves requests only in configured Force Subscribe channels.
 func HandleJoinRequest(bot *gotgbot.Bot, ctx *ext.Context) error {
-	if ctx.ChatJoinRequest == nil {
+	request := ctx.ChatJoinRequest
+	if request == nil {
 		return nil
 	}
 	for _, channel := range _app.Config.GetFsubChannels() {
-		if channel.ID == ctx.ChatJoinRequest.Chat.Id {
+		if channel.ID == request.Chat.Id {
 			fsub.RecordJoinRequest()
-			break
+			if _, err := bot.ApproveChatJoinRequest(channel.ID, request.From.Id, nil); err != nil {
+				_app.Log.Warn("force subscribe: approve join request failed", zap.Int64("channel_id", channel.ID), zap.Error(err))
+			}
+			return deliverPendingDownload(bot, request.From)
 		}
 	}
 	return nil
@@ -28,15 +30,29 @@ func HandleForceSubMembershipUpdate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if event == nil || event.NewChatMember == nil {
 		return nil
 	}
-	channels := _app.Config.GetFsubChannels()
-	for _, channel := range channels {
+	for _, channel := range _app.Config.GetFsubChannels() {
 		if channel.ID == event.Chat.Id {
 			fsub.RecordMembershipUpdate(ctx.UpdateId, event)
-			if err := fsub.RefreshDownloadPrompt(bot, channels, event.NewChatMember.GetUser().Id); err != nil {
-				_app.Log.Warn("force subscribe: refresh download prompt failed", zap.Error(err))
-			}
-			break
+			return deliverPendingDownload(bot, event.NewChatMember.GetUser())
 		}
 	}
 	return nil
+}
+
+func deliverPendingDownload(bot *gotgbot.Bot, user gotgbot.User) error {
+	payload, err := fsub.TakeVerifiedDownload(bot, _app.Config.GetFsubChannels(), user.Id)
+	if err != nil {
+		_app.Log.Warn("force subscribe: verify pending download failed", zap.Error(err))
+		return nil
+	}
+	if payload == "" {
+		return nil
+	}
+	// Reuse the private download path, including its live membership gate.
+	ctx := ext.NewContext(bot, &gotgbot.Update{Message: &gotgbot.Message{
+		From: &user,
+		Chat: gotgbot.Chat{Id: user.Id, Type: "private"},
+		Text: "/start " + payload,
+	}}, nil)
+	return sendStartPayload(bot, ctx, user.Id, payload)
 }

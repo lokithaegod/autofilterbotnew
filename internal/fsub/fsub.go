@@ -155,24 +155,28 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 
 	text := format.KeyValueFormat(app.GetConfig().GetFsubText(), app.BasicMessageValues(ctx))
 	if pendingApproval {
-		text += "\n\nA join request must be approved by the channel admin before Get Files can send your file."
+		text += "\n\nSend the join request using the button below. The bot will try to approve it automatically."
 	}
 
 	if isDownloadCallback {
 		feedback := "Telegram still shows a required channel as missing. Join using the links on this message, then tap Get Files."
 		if pendingApproval {
-			feedback = "Telegram has not verified all memberships yet. If you requested to join, wait for channel admin approval."
+			feedback = "Telegram has not verified all memberships yet. Use the remaining join links and try Get Files again if needed."
 		}
 		_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: feedback, ShowAlert: true})
 	}
 
 	downloadButton := gotgbot.InlineKeyboardButton{Text: getFilesLabel}
+	var pendingPayload string
 
 	switch {
 	case ctx.Message != nil:
 		// Retain the original deep-link payload if one was supplied. Never index
 		// Args()[1] on /start without an argument.
 		args := ctx.Args()
+		if len(args) > 1 && ctx.Message.Chat.Type == "private" {
+			pendingPayload = strings.TrimPrefix(args[1], "Retry_")
+		}
 		downloadButton.CallbackData = RetryCallbackData(args)
 		if ctx.Message.Chat.Type != "private" || downloadButton.CallbackData == "" {
 			downloadButton.CallbackData = ""
@@ -180,6 +184,9 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		}
 	case ctx.CallbackQuery != nil:
 		downloadButton.CallbackData = ctx.CallbackQuery.Data
+		if isDownloadCallback {
+			pendingPayload = strings.TrimPrefix(downloadButton.CallbackData, RetryCallbackPrefix)
+		}
 	case ctx.InlineQuery != nil:
 		downloadButton.SwitchInlineQueryCurrentChat = &ctx.InlineQuery.Query
 	}
@@ -218,7 +225,9 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 			ChatId: userID, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: markup,
 		})
 		if err == nil || strings.Contains(err.Error(), "message is not modified") {
-			rememberDownloadPrompt(userID, messageID, downloadButton)
+			if pendingPayload != "" {
+				rememberDownloadPrompt(userID, pendingPayload)
+			}
 			return false, nil
 		}
 	}
@@ -231,10 +240,8 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		},
 	)
 
-	if err == nil && prompt != nil && chatID == userID &&
-		((ctx.Message != nil && ctx.Message.Chat.Type == "private" && len(ctx.Args()) > 1) ||
-			strings.HasPrefix(downloadButton.CallbackData, RetryCallbackPrefix)) {
-		rememberDownloadPrompt(userID, prompt.MessageId, downloadButton)
+	if err == nil && prompt != nil && chatID == userID && pendingPayload != "" {
+		rememberDownloadPrompt(userID, pendingPayload)
 	}
 	return false, pkgerrors.Wrap(err, "fsub: send fsub message failed: ")
 }
