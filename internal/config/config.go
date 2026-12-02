@@ -90,24 +90,6 @@ Type: {file_type}
 Uploaded: {date}`
 }
 
-func (c *Config) GetFsubChannels() []model.Channel {
-	return c.FsubChannels
-}
-
-func (c *Config) GetFsubText() string {
-	if c.FsubText != "" {
-		return c.FsubText
-	}
-
-	return `<b>♦️ READ THIS INSTRUCTION ♦️</b>
-
-🗣 നിങ്ങൾ ചോദിക്കുന്ന ഫയൽ ലഭിക്കണമെങ്കിൽ ഞങ്ങളുടെ ചാനലിൽ ചേരണം. താഴെ ഉള്ള ബട്ടണിൽ ക്ലിക്ക് ചെയ്ത് ജോയിൻ ചെയ്‌താൽ ഞാൻ ആ ഫയൽ അയച്ചു തരുന്നതാണ്.. 😍
-
-🗣 To receive your file, you need to join our channel. Click the button below to join and I will send you the file right away.. 🙈
-
-<b>👇 JOIN THE CHANNEL BELOW TO GET YOUR FILE 👇</b>`
-}
-
 func (c *Config) GetFileCaption() string {
 	if c.FileCaption != "" {
 		return c.FileCaption

@@ -1,7 +1,6 @@
 package config
 
 const (
-	FieldNameFsub              = "fsub"
 	FieldNameMaxResults        = "max_results"
 	FiledNameMaxPages          = "max_pages"
 	FieldNameMaxPerPage        = "max_per_page"
@@ -17,7 +16,6 @@ const (
 	FieldNameFdetailsTemplate  = "fdetails_template"
 	FieldNameSizeButton        = "size_btn"
 	FieldNameAutodeleteTime    = "autodel_time"
-	FieldNameFsubText          = "fsub_text"
 	FieldNameFileCaption       = "file_caption"
 	FieldNameFileAutoDelete    = "file_autodel"
 	FieldNameBatchSize         = "batch_size"
@@ -37,7 +35,6 @@ func (c *Config) ToMap() map[string]any {
 func (c *Config) toMap() map[string]any {
 	vals := make(map[string]any)
 
-	vals[FieldNameFsub] = c.GetFsubChannels()
 	vals[FieldNameMaxResults] = c.GetMaxResults()
 	vals[FiledNameMaxPages] = c.GetMaxPages()
 	vals[FieldNameMaxPerPage] = c.GetMaxPerPage()
@@ -57,7 +54,6 @@ func (c *Config) toMap() map[string]any {
 	vals[FieldNameSizeButton] = c.GetSizeButton()
 	vals[FieldNameAutodeleteTime] = c.GetAutodeleteTime()
 
-	vals[FieldNameFsubText] = c.GetFsubText()
 	vals[FieldNameFileCaption] = c.GetFileCaption()
 	vals[FieldNameAutodeleteTime] = c.GetAutodeleteTime()
 

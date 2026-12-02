@@ -40,6 +40,6 @@ func TestDuplicateReportExactMatchesOnly(t *testing.T){
  if len(detectDuplicatePairs(files,1))!=1{t.Fatal("scan must cap results")}
 }
 func TestDownloadHelpContent(t *testing.T){
- if !strings.Contains(downloadHelpText,"ForceSub")||!strings.Contains(downloadHelpText,"Malayalam") {t.Fatal("download guide missing essential steps")}
+ if !strings.Contains(downloadHelpText,"Tap Start")||!strings.Contains(downloadHelpText,"Malayalam") {t.Fatal("download guide missing essential steps")}
  if btn:=downloadHelpButton();len(btn)!=1||btn[0].CallbackData!="downloadhelp"{t.Fatal("invalid help callback")}
 }

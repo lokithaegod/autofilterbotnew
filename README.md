@@ -30,11 +30,9 @@ The bot is jam-packed with useful features and tools to maximise productivity.
 - [x] 25+ Configuration Options
 - [x] Multiple Databases
 - [ ] URL Shortener
-- [x] Force Subscribe Channels
 - [x] Broadcast Messages
 - [x] Configuration Panel
 - [x] Select Multiple Files
-- [x] Request Fsub
 - [x] Auto Delete
 
 ## Variables

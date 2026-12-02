@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
-	"github.com/Jisin0/autofilterbot/internal/fsub"
 	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -15,9 +14,10 @@ import (
 )
 
 const (
-	DataPrefixFile  = 'f'
-	DataPrefixBatch = 'b'
-	DataPrefixRetry = 'r'
+	legacyDownloadPrefix = "checksub|"
+	DataPrefixFile       = 'f'
+	DataPrefixBatch      = 'b'
+	DataPrefixRetry      = 'r'
 )
 
 // StartCommand handles the start command.
@@ -40,13 +40,14 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 	return sendStartPayload(bot, ctx, m.Chat.Id, split[1])
 }
 
-func retryForceSubscribe(bot *gotgbot.Bot, ctx *ext.Context) error {
+// resumeLegacyDownload keeps old download buttons usable.
+func resumeLegacyDownload(bot *gotgbot.Bot, ctx *ext.Context) error {
 	callback := ctx.CallbackQuery
 	if callback == nil || callback.Message == nil || callback.Message.GetChat().Type != "private" ||
 		callback.Message.GetChat().Id != callback.From.Id {
 		return nil
 	}
-	token := strings.TrimPrefix(callback.Data, fsub.CheckCallbackPrefix)
+	token := strings.TrimPrefix(callback.Data, legacyDownloadPrefix)
 	data, err := functions.DecodeStartPayload(token)
 	if err != nil || len(data) == 0 || (data[0] != DataPrefixFile && data[0] != DataPrefixBatch) {
 		_, err := callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{
@@ -54,15 +55,13 @@ func retryForceSubscribe(bot *gotgbot.Bot, ctx *ext.Context) error {
 		})
 		return err
 	}
-	return sendStartPayload(bot, ctx, callback.From.Id, "Retry_"+token)
+	_, _ = callback.Answer(bot, nil)
+	return sendStartPayload(bot, ctx, callback.From.Id, token)
 }
 
 func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload string) error {
 
-	if strings.HasPrefix(payload, "Retry_") {
-		fsub.RecordRetry()
-		payload = strings.TrimPrefix(payload, "Retry_")
-	}
+	payload = strings.TrimPrefix(payload, "Retry_")
 	bytes, err := functions.DecodeStartPayload(payload)
 	if err != nil {
 		_app.Log.Warn("start: decode data failed", zap.Error(err))
@@ -73,15 +72,6 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 	if len(data) == 0 {
 		_app.Log.Warn("start: decoded an empty deep-link payload")
 		return nil
-	}
-	if data[0] == DataPrefixFile || data[0] == DataPrefixBatch {
-		ok, err := fsub.CheckFsub(_app, bot, ctx)
-		if err != nil {
-			_app.Log.Warn("start: check fsub failed", zap.Error(err))
-		}
-		if !ok {
-			return nil
-		}
 	}
 	switch data[0] {
 	case DataPrefixFile:
@@ -121,7 +111,7 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 		}
 
 		if callback := ctx.CallbackQuery; callback != nil && callback.Message != nil &&
-			strings.HasPrefix(callback.Data, fsub.CheckCallbackPrefix) {
+			strings.HasPrefix(callback.Data, legacyDownloadPrefix) {
 			_, err := bot.DeleteMessage(chatID, callback.Message.GetMessageId(), nil)
 			if err != nil {
 				_app.Log.Debug("start: could not remove completed Force Subscribe prompt", zap.Error(err))

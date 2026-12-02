@@ -11,7 +11,6 @@ This branch preserves existing file indexing, /index, /settings and search. No n
 ## Existing admin features
 - `/settings` → **File AutoDelete**: configure deletion of sent files in minutes.
 - `/settings` → **Auto Delete**: deletion of search results in minutes.
-- `/settings` → **Force Sub**: add required channels, where the bot has adequate admin invite and membership permissions. Membership checks use existing code.
 - Existing admin commands include `/index`, `/logs`, `/broadcast`, `/delete`, `/deleteall`.
 
 ## New quality/language filtering
