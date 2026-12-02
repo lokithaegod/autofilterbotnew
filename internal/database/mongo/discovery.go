@@ -83,11 +83,15 @@ func (c *Client) LogSearch(query string) error {
 }
 
 func (c *Client) TopSearches(limit int64)([]SearchMetric,error){
- cur,err:=c.db.Collection("SearchMetrics").Find(c.ctx,bson.M{},options.Find().SetSort(bson.D{{Key:"count",Value:-1}}).SetLimit(limit))
+ return c.TopSearchesContext(c.ctx, limit)
+}
+
+func (c *Client) TopSearchesContext(ctx context.Context, limit int64)([]SearchMetric,error){
+ cur,err:=c.db.Collection("SearchMetrics").Find(ctx,bson.M{},options.Find().SetSort(bson.D{{Key:"count",Value:-1}}).SetLimit(limit))
  if err!=nil{return nil,err}
- defer cur.Close(c.ctx)
+ defer cur.Close(ctx)
  var values []SearchMetric
- err=cur.All(c.ctx,&values)
+ err=cur.All(ctx,&values)
  return values,err
 }
 
