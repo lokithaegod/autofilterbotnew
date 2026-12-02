@@ -46,7 +46,15 @@ func retryForceSubscribe(bot *gotgbot.Bot, ctx *ext.Context) error {
 		callback.Message.GetChat().Id != callback.From.Id {
 		return nil
 	}
-	return sendStartPayload(bot, ctx, callback.From.Id, "Retry_"+strings.TrimPrefix(callback.Data, fsub.CheckCallbackPrefix))
+	token := strings.TrimPrefix(callback.Data, fsub.CheckCallbackPrefix)
+	data, err := functions.DecodeStartPayload(token)
+	if err != nil || len(data) == 0 || (data[0] != DataPrefixFile && data[0] != DataPrefixBatch) {
+		_, err := callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{
+			Text: "This download button is invalid. Open the file again from a fresh search.", ShowAlert: true,
+		})
+		return err
+	}
+	return sendStartPayload(bot, ctx, callback.From.Id, "Retry_"+token)
 }
 
 func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload string) error {
@@ -110,6 +118,14 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 			_app.Log.Warn("start: send file failed", zap.Error(err))
 			_, _ = bot.SendMessage(chatID, "Telegram could not deliver this file. Please try another copy or contact an admin.", nil)
 			return nil
+		}
+
+		if callback := ctx.CallbackQuery; callback != nil && callback.Message != nil &&
+			strings.HasPrefix(callback.Data, fsub.CheckCallbackPrefix) {
+			_, err := bot.DeleteMessage(chatID, callback.Message.GetMessageId(), nil)
+			if err != nil {
+				_app.Log.Debug("start: could not remove completed Force Subscribe prompt", zap.Error(err))
+			}
 		}
 
 		if delTime != 0 {
