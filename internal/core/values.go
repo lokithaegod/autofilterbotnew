@@ -42,12 +42,21 @@ func (core *Core) BasicMessageValues(ctx *ext.Context, extraValues ...map[string
 		values["mention"] = mention
 	}
 
-	if m.Chat.Title != "" {
-		values["chat_name"] = m.Chat.Title
+	chat := ctx.EffectiveChat
+	if chat == nil && m != nil {
+		chat = &m.Chat
 	}
-
-	if m.Chat.Username != "" {
-		values["chat_username"] = m.Chat.Username
+	if chat == nil && ctx.CallbackQuery != nil && ctx.CallbackQuery.Message != nil {
+		callbackChat := ctx.CallbackQuery.Message.GetChat()
+		chat = &callbackChat
+	}
+	if chat != nil {
+		if chat.Title != "" {
+			values["chat_name"] = chat.Title
+		}
+		if chat.Username != "" {
+			values["chat_username"] = chat.Username
+		}
 	}
 
 	if len(extraValues) != 0 {

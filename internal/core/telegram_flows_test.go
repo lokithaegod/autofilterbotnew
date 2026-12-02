@@ -19,14 +19,14 @@ import (
 )
 
 func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
-	var joined atomic.Bool
+	var joined atomic.Int32
 	const message = `{"ok":true,"result":{"message_id":1,"chat":{"id":100,"type":"private"},"date":1}}`
 	replies := make(chan string, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch path.Base(r.URL.Path) {
 		case "getChatMember":
 			status := "left"
-			if joined.Load() {
+			if joined.Load() == 2 || (joined.Load() == 1 && r.FormValue("chat_id") == "-10001") {
 				status = "member"
 			}
 			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":100,"first_name":"Tester","is_bot":false}}}`, status)
@@ -56,7 +56,10 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	previous := _app
 	_app = &Core{App: app.App{
 		Log: zap.NewNop(), Bot: bot, Admins: []int64{200},
-		Config: &config.Config{FsubChannels: []model.Channel{{ID: -10001, InviteLink: "https://t.me/fixture"}}},
+		Config: &config.Config{FsubChannels: []model.Channel{
+			{ID: -10001, Title: "First channel", InviteLink: "https://t.me/fixture"},
+			{ID: -10002, Title: "Second channel", InviteLink: "https://t.me/fixture2", CreatesJoinRequest: true},
+		}},
 	}}
 	defer func() { _app = previous }()
 
@@ -83,9 +86,26 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	if allowed, err := fsub.CheckFsub(_app, bot, ctx); allowed || err != nil {
 		t.Fatalf("nonmember access = %v, error = %v", allowed, err)
 	}
-	expectReply("Retry_fixture_token")
-	joined.Store(true)
-	if allowed, err := fsub.CheckFsub(_app, bot, ctx); !allowed || err != nil {
+	expectReply("fsubretry|fixture_token")
+	joined.Store(1)
+	retryCtx := ext.NewContext(bot, &gotgbot.Update{CallbackQuery: &gotgbot.CallbackQuery{
+		From:    gotgbot.User{Id: 100, FirstName: "Tester"},
+		Data:    "fsubretry|fixture_token",
+		Message: &gotgbot.Message{MessageId: 1, Chat: gotgbot.Chat{Id: 100, Type: "private"}},
+	}}, nil)
+	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); allowed || err != nil {
+		t.Fatalf("one joined channel must remain blocked: %v, %v", allowed, err)
+	}
+	select {
+	case response := <-replies:
+		if strings.Contains(response, "Join First channel") || !strings.Contains(response, "Request to join Second channel") || !strings.Contains(response, "must be approved") {
+			t.Fatalf("unexpected remaining membership prompt: %s", response)
+		}
+	default:
+		t.Fatal("expected a membership prompt")
+	}
+	joined.Store(2)
+	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); !allowed || err != nil {
 		t.Fatalf("member access = %v, error = %v", allowed, err)
 	}
 

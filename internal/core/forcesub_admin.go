@@ -24,7 +24,6 @@ func FsubAdminDashboard(bot *gotgbot.Bot, ctx *ext.Context) error {
   userID=ctx.CallbackQuery.From.Id
   _,_=ctx.CallbackQuery.Answer(bot,nil)
  }else{return nil}
- _=userID
  channels:=_app.Config.GetFsubChannels()
  lines:=[]string{"🔐 ForceSub channel status",""}
  if len(channels)==0{lines=append(lines,"No force-subscribe channels configured.")}
@@ -44,6 +43,11 @@ func FsubAdminDashboard(bot *gotgbot.Bot, ctx *ext.Context) error {
    default:
     line+="\n   ⚠️ Bot is not confirmed as channel admin; GetChatMember on other users may fail"
    }
+  }
+  if joined, err := fsub.IsMember(bot, ch.ID, userID); err == nil {
+   if joined {line += "\n   ✅ Telegram verifies your membership"} else {line += "\n   ⚠️ Telegram does not see you as a member"}
+  } else {
+   line += "\n   ⚠️ Your membership could not be checked: " + friendlyFsubError(err)
   }
   if ch.InviteLink==""{line+="\n   ⚠️ Missing invite link"}
   if ch.CreatesJoinRequest{line+="\n   ℹ️ Join-request invite; actual membership still required"}
