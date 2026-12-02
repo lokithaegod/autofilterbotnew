@@ -43,6 +43,7 @@ The variables below can be configured by setting them as environment variables, 
 - `BOT_TOKEN`     : Bot token obtained from [@botfather](https://t.me/botfather) by running the /newbot command.
 - `ADMINS`        : List of telegram ids of bot admins separated by whitespaces. Id can be obtained using [@myidbot](https://t.me/myidbot).
 - `MONGODB_URI`   : Mongodb cluster uri form mongodb atlas. Watch [this video](https://www.youtube.com/watch?v=SMXbGrKe5gM) to learn how to create one. Multiple urlscan be added by setting MONGODB_URI1, MONGODB_URI2 etc. Note: The main database will be MONGODB_URI, this is where all configuration and user data will be saved. Secondary databases are only used to save files. The database to save files to can be chaned from settings.
+- `AUTH_CHANNEL` (optional) — One required Telegram channel ID, for example `-1001234567890`. Leave it unset to disable the download membership check. Give the bot channel administrator access and permission to create invite links.
 - `FILE_CHANNELS` : List of telegram ids of channels where new files will be posted separated by whitespaces. Should be in the format -100xxxxxxxxx. Id can be obtained using [@myidbot](https://t.me/myidbot).
 
 ### Optional

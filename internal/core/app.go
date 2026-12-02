@@ -32,9 +32,10 @@ type Core struct {
 	app.App
 	Ctx context.Context
 
-	additionalURLsCount int
-	pollingStarted      atomic.Bool
-	polling             *pollingClient
+	downloadSubscription downloadSubscription
+	additionalURLsCount  int
+	pollingStarted       atomic.Bool
+	polling              *pollingClient
 }
 
 // extendedHandler returns a handlers.Response that calls
@@ -61,6 +62,10 @@ func Run(opts RunAppOptions) {
 
 	log.Initialize(logLevel, opts.DisableConsoleLogs)
 	logger := log.Logger()
+	authChannel, err := parseAuthChannel(os.Getenv("AUTH_CHANNEL"))
+	if err != nil {
+		logger.Fatal("invalid download subscription configuration", zap.Error(err))
+	}
 
 	botToken := opts.BotToken
 	if s := os.Getenv("BOT_TOKEN"); s != "" {
@@ -142,8 +147,9 @@ func Run(opts RunAppOptions) {
 			Admins:       env.Int64s("ADMINS"),
 			IndexManager: index.NewManager(),
 		},
-		Ctx:     ctx,
-		polling: polling,
+		downloadSubscription: downloadSubscription{channelID: authChannel},
+		Ctx:                  ctx,
+		polling:              polling,
 	}
 
 	_app.additionalURLsCount = len(additionalUri)

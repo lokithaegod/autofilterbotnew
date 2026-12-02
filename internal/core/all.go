@@ -18,12 +18,29 @@ import (
 
 // All handles the callback from the "all" button in autofilter results.
 func All(bot *gotgbot.Bot, ctx *ext.Context) error {
-	c := ctx.CallbackQuery
+	data := ctx.CallbackQuery.Data
+	token := base64.RawURLEncoding.EncodeToString([]byte(string(DataPrefixResultPage) + data))
+	return sendResultPage(bot, ctx, data, token)
+}
 
-	data := callbackdata.FromString(c.Data)
+func sendResultPage(bot *gotgbot.Bot, ctx *ext.Context, callbackData, token string) error {
+	c := ctx.CallbackQuery
+	if ctx.EffectiveUser == nil {
+		return nil
+	}
+	userID := ctx.EffectiveUser.Id
+	answer := func(opts *gotgbot.AnswerCallbackQueryOpts) (bool, error) {
+		if c != nil && !strings.HasPrefix(c.Data, legacyDownloadPrefix) {
+			return c.Answer(bot, opts)
+		}
+		_, err := bot.SendMessage(userID, opts.Text, nil)
+		return err == nil, err
+	}
+
+	data := callbackdata.FromString(callbackData)
 	if len(data.Args) < 2 {
 		_app.Log.Warn("all: not enough args", zap.Strings("args", data.Args))
-		c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Error: Not Enough Arguments", ShowAlert: true})
+		answer(&gotgbot.AnswerCallbackQueryOpts{Text: "Error: Not Enough Arguments", ShowAlert: true})
 
 		return nil
 	}
@@ -31,7 +48,7 @@ func All(bot *gotgbot.Bot, ctx *ext.Context) error {
 	pageIndex, err := strconv.Atoi(data.Args[1])
 	if err != nil {
 		_app.Log.Warn("all: parse index failed", zap.Error(err))
-		c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Sorry An Error occurred :/", ShowAlert: true})
+		answer(&gotgbot.AnswerCallbackQueryOpts{Text: "Sorry An Error occurred :/", ShowAlert: true})
 
 		return nil
 	}
@@ -40,29 +57,32 @@ func All(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 	r, ok, err := _app.Cache.Autofilter.Get(uniqueId)
 	if !ok {
-		c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Search Result Has Expired!\nPlease Try Again...", ShowAlert: true})
+		answer(&gotgbot.AnswerCallbackQueryOpts{Text: "Search Result Has Expired!\nPlease Try Again...", ShowAlert: true})
 		return nil
 	}
 
 	if err != nil {
 		_app.Log.Warn("all: get result cache failed", zap.Error(err))
-		c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Sorry An Error occurred :/", ShowAlert: true})
+		answer(&gotgbot.AnswerCallbackQueryOpts{Text: "Sorry An Error occurred :/", ShowAlert: true})
 
 		return nil
 	}
 
-	if r.FromUser != c.From.Id {
-		c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "You Can't Use This Button!", ShowAlert: true})
+	if r.FromUser != userID {
+		answer(&gotgbot.AnswerCallbackQueryOpts{Text: "You Can't Use This Button!", ShowAlert: true})
 		return nil
 	}
 
-	if pageIndex >= len(r.Files) {
+	if pageIndex < 0 || pageIndex >= len(r.Files) {
 		_app.Log.Warn("all: page not found", zap.Int("length", len(r.Files)), zap.Int("index", pageIndex))
-		c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Result Page Not Found!", ShowAlert: true})
+		answer(&gotgbot.AnswerCallbackQueryOpts{Text: "Result Page Not Found!", ShowAlert: true})
 
 		return nil
 	}
 
+	if !_app.downloadSubscription.allowDownload(bot, ctx, token) {
+		return nil
+	}
 	pageFiles := r.Files[pageIndex]
 
 	sentMessages := make([]struct {
@@ -79,9 +99,11 @@ func All(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	for _, f := range pageFiles {
-  current, err := _app.DB.GetFile(f.UniqueId)
-  if err != nil { continue }
-		msg, err := current.Send(bot, c.From.Id, &model.SendFileOpts{
+		current, err := _app.DB.GetFile(f.UniqueId)
+		if err != nil {
+			continue
+		}
+		msg, err := current.Send(bot, userID, &model.SendFileOpts{
 			Caption: _app.FormatText(ctx, _app.Config.GetFileCaption(), map[string]any{
 				"file_size": functions.FileSizeToString(f.FileSize),
 				"file_name": f.FileName,
@@ -90,14 +112,14 @@ func All(bot *gotgbot.Bot, ctx *ext.Context) error {
 			Keyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}}},
 		})
 		if err != nil {
-			if functions.IsChatNotFoundErr(err) { // user has not started bot or blocked
+			if c != nil && c.Message != nil && !strings.HasPrefix(c.Data, legacyDownloadPrefix) && functions.IsChatNotFoundErr(err) { // user has not started bot or blocked
 				// redirect to dm for a retry msg
 				data := &RetryData{ //TODO: implement
 					ChatId:    c.Message.GetChat().Id,
 					MessageId: c.Message.GetMessageId(),
 				}
 
-				_, err = c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{
+				_, err = answer(&gotgbot.AnswerCallbackQueryOpts{
 					Url: fmt.Sprintf("t.me/%s?start=%s", bot.Username, data.Encode()),
 				})
 				if err != nil {
@@ -118,7 +140,7 @@ func All(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}{chatId: msg.Chat.Id, messageId: msg.MessageId})
 	}
 
-	_, err = c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{
+	_, err = answer(&gotgbot.AnswerCallbackQueryOpts{
 		Text:      fmt.Sprintf("%d ғɪʟᴇs ʜᴀᴠᴇ ʙᴇᴇɴ sᴇɴᴛ ᴘʀɪᴠᴀᴛᴇʟʏ 🥳", len(sentMessages)),
 		ShowAlert: true,
 	})
