@@ -9,7 +9,10 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
-const downloadPromptLifetime = 15 * time.Minute
+const (
+	downloadPromptLifetime = 15 * time.Minute
+	getFilesLabel          = "Get Files"
+)
 
 type downloadPrompt struct {
 	messageID int64
@@ -42,7 +45,7 @@ func RefreshDownloadPrompt(bot *gotgbot.Bot, channels []model.Channel, userID in
 	}
 	prompt := value.(*downloadPrompt)
 	action := prompt.action
-	action.Text = "Get Files"
+	action.Text = getFilesLabel
 	_, _, err = bot.EditMessageText("✅ Membership verified. Tap Get Files to receive your selection.", &gotgbot.EditMessageTextOpts{
 		ChatId:    userID,
 		MessageId: prompt.messageID,

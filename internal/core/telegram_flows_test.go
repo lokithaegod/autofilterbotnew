@@ -37,7 +37,7 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 		case "copyMessage":
 			replies <- "delivered batch file " + r.FormValue("message_id")
 			fmt.Fprint(w, message)
-		case "deleteMessage":
+		case "deleteMessage", "answerCallbackQuery":
 			fmt.Fprint(w, `{"ok":true,"result":true}`)
 		case "sendDocument":
 			replies <- r.FormValue("document")
@@ -92,7 +92,7 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	if allowed, err := fsub.CheckFsub(_app, bot, ctx); allowed || err != nil {
 		t.Fatalf("nonmember access = %v, error = %v", allowed, err)
 	}
-	expectReply("fsubretry|fixture_token")
+	expectReply(`"text":"Get Files","callback_data":"fsubretry|fixture_token"`)
 	joined.Store(1)
 	retryCtx := ext.NewContext(bot, &gotgbot.Update{CallbackQuery: &gotgbot.CallbackQuery{
 		From:    gotgbot.User{Id: 100, FirstName: "Tester"},
@@ -145,7 +145,12 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	// must never grant permission for a later request.
 	batch := (&BatchURLData{ChatId: -10005, StartMessageId: 42, EndMessageId: 42}).Encode()
 	batchCtx := contextFor(100, "private", "/start "+batch)
-	if err := sendStartPayload(bot, batchCtx, 100, batch); err != nil {
+	batchRetry := ext.NewContext(bot, &gotgbot.Update{CallbackQuery: &gotgbot.CallbackQuery{
+		From:    gotgbot.User{Id: 100, FirstName: "Tester"},
+		Data:    fsub.RetryCallbackData(batchCtx.Args()),
+		Message: &gotgbot.Message{MessageId: 1, Chat: gotgbot.Chat{Id: 100, Type: "private"}},
+	}}, nil)
+	if err := ForceSubscribeRetry(bot, batchRetry); err != nil {
 		t.Fatal(err)
 	}
 	expectReply("Fetching Media")
