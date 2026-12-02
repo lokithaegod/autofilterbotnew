@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/app"
 	"github.com/Jisin0/autofilterbot/internal/config"
@@ -114,6 +115,30 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	if allowed, err := fsub.CheckFsub(_app, bot, ctx); !allowed || err != nil {
 		t.Fatalf("member access = %v, error = %v", allowed, err)
 	}
+
+	joined.Store(false)
+	request := &gotgbot.ChatJoinRequest{
+		Chat: gotgbot.Chat{Id: -10001},
+		From: gotgbot.User{Id: 100, FirstName: "Tester"},
+		Date: time.Now().Unix(),
+	}
+	requestCtx := ext.NewContext(bot, &gotgbot.Update{ChatJoinRequest: request}, nil)
+	if err := HandleJoinRequest(bot, requestCtx); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := fsub.CheckFsub(_app, bot, ctx); allowed || err != nil {
+		t.Fatalf("direct join channel allowed a request: %v, %v", allowed, err)
+	}
+	expectReply("https://t.me/fixture")
+	_app.Config.FsubChannels[0].CreatesJoinRequest = true
+	if err := HandleJoinRequest(bot, requestCtx); err != nil {
+		t.Fatal(err)
+	}
+	if err := retryForceSubscribe(bot, callback); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Fetching Media")
+	expectReply("copied 42")
 
 	indexed := model.File{FileType: model.FileTypeDocument, FileId: "fixture-document-id"}
 	if _, err := indexed.Send(bot, 100, &model.SendFileOpts{Caption: "Subtitle ZIP"}); err != nil {

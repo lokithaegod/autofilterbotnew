@@ -93,6 +93,12 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	}
 
 	text := format.KeyValueFormat(app.GetConfig().GetFsubText(), app.BasicMessageValues(ctx))
+	for _, channel := range notJoined {
+		if channel.CreatesJoinRequest {
+			text += "\n\nSend the join request, then tap Try Again. You can receive files while the request awaits approval."
+			break
+		}
+	}
 
 	retryButton := gotgbot.InlineKeyboardButton{Text: "♻️ Try Again"}
 

@@ -16,14 +16,14 @@ import (
 func IsMember(bot *gotgbot.Bot, chatId, userId int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	return checkMember(ctx, bot, chatId, userId)
+	return checkMember(ctx, bot, chatId, userId, false)
 }
 
-func checkMember(ctx context.Context, bot *gotgbot.Bot, chatId, userId int64) (bool, error) {
+func checkMember(ctx context.Context, bot *gotgbot.Bot, chatId, userId int64, allowRequest bool) (bool, error) {
 	member, err := bot.GetChatMemberWithContext(ctx, chatId, userId, nil)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "user not found") || strings.Contains(strings.ToLower(err.Error()), "user_not_participant") {
-			return false, nil
+			return allowRequest && hasRecentJoinRequest(chatId, userId), nil
 		}
 
 		return false, fmt.Errorf("fsub: failed to get chat member: %w", err)
@@ -34,6 +34,16 @@ func checkMember(ctx context.Context, bot *gotgbot.Bot, chatId, userId int64) (b
 	}
 	if member.GetUser().Id != userId {
 		return false, fmt.Errorf("fsub: Telegram returned membership for a different account")
+	}
+	if allowRequest {
+		switch member.(type) {
+		case gotgbot.ChatMemberLeft:
+			if hasRecentJoinRequest(chatId, userId) {
+				return true, nil
+			}
+		case gotgbot.ChatMemberBanned, gotgbot.ChatMemberOwner, gotgbot.ChatMemberAdministrator, gotgbot.ChatMemberMember:
+			recentJoinRequests.Delete(joinRequestKey{chatId, userId})
+		}
 	}
 	return isJoined(member), nil
 }
@@ -65,7 +75,7 @@ func missingChannels(bot *gotgbot.Bot, channels []model.Channel, userID int64) (
 		go func() {
 			defer checks.Done()
 			metricsMembershipChecks.Add(1)
-			joined, err := checkMember(ctx, bot, channel.ID, userID)
+			joined, err := checkMember(ctx, bot, channel.ID, userID, channel.CreatesJoinRequest)
 			results[i] = result{joined, err}
 		}()
 	}
