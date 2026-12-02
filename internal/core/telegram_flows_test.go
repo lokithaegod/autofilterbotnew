@@ -20,13 +20,14 @@ import (
 
 func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	var joined atomic.Bool
+	var staleLookup atomic.Bool
 	const message = `{"ok":true,"result":{"message_id":1,"chat":{"id":100,"type":"private"},"date":1}}`
 	replies := make(chan string, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch path.Base(r.URL.Path) {
 		case "getChatMember":
 			status := "left"
-			if joined.Load() {
+			if joined.Load() && !staleLookup.Swap(false) {
 				status = "member"
 			}
 			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":100,"first_name":"Tester","is_bot":false}}}`, status)
@@ -104,6 +105,7 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	}
 	expectReply("Join required for Channel 1")
 	joined.Store(true)
+	staleLookup.Store(true)
 	if err := retryForceSubscribe(bot, callback); err != nil {
 		t.Fatal(err)
 	}
