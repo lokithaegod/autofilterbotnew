@@ -36,7 +36,14 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 			op = data.Args[0]
 		}
 
-		currentChannels := app.GetConfig().GetFsubChannels()
+		currentChannels := slices.Clone(app.GetConfig().GetFsubChannels())
+		saveChannels := func() error {
+			if err := app.GetDB().UpdateConfig(ctx.Bot.Id, config.FieldNameFsub, currentChannels); err != nil {
+				return errors.Wrap(err, "save Force Subscribe channels")
+			}
+			app.RefreshConfig()
+			return nil
+		}
 
 		switch op {
 		case OperationDelete:
@@ -53,8 +60,9 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 				if c.ID == channelID {
 					currentChannels = slices.Delete(currentChannels, i, i+1)
 
-					app.GetDB().UpdateConfig(ctx.Bot.Id, config.FieldNameFsub, currentChannels)
-					go app.RefreshConfig()
+					if err := saveChannels(); err != nil {
+						return "", nil, err
+					}
 
 					return fieldName + " Channel was Deleted Successfully ✅", nil, nil
 				}
@@ -73,15 +81,13 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 				return "Reset Operation Cancelled!", nil, nil
 			}
 
-			app.GetDB().ResetConfig(ctx.Bot.Id, config.FieldNameFsub)
-			go app.RefreshConfig()
+			if err := app.GetDB().ResetConfig(ctx.Bot.Id, config.FieldNameFsub); err != nil {
+				return "", nil, errors.Wrap(err, "reset Force Subscribe channels")
+			}
+			app.RefreshConfig()
 
 			return fieldName + " Channels Have Been Reset Succesfully ✅", nil, nil
 		case OperationSet:
-			if opts.MaxAmount != 0 && len(currentChannels) >= opts.MaxAmount {
-				ctx.CallbackQuery.Answer(ctx.Bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Channel Limit Reached.\n\nPlease delete a value to try again.", ShowAlert: true})
-				return "", nil, nil
-			}
 
 			chatIDStr, _ := data.GetArg(1)
 			chatID, _ := strconv.ParseInt(chatIDStr, 10, 64)
@@ -112,10 +118,11 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 				return "", nil, err
 			}
 
-			for _, c := range currentChannels {
-				if c.ID == chat.Id {
-					return "New channel is already add!", nil, nil
-				}
+			channelIndex := slices.IndexFunc(currentChannels, func(channel model.Channel) bool {
+				return channel.ID == chat.Id
+			})
+			if channelIndex == -1 && opts.MaxAmount != 0 && len(currentChannels) >= opts.MaxAmount {
+				return "Channel limit reached.", nil, nil
 			}
 
 			var isRequest bool
@@ -126,10 +133,10 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 					return "", nil, errors.Wrap(err, "configpanel: channel: failed to parse 'is request' arg")
 				}
 			} else if opts.AllowRequestInvite {
-				return "<b>Would you like to add the channel as a request invite channel?</b> \n\nThe user will send a join request, requiring admin approval, instead of joining directly.",
+				return "<b>Choose how users join this channel</b> \n\nDirect Join lets users join immediately. Request Approval requires a channel admin to approve each request.",
 					[][]gotgbot.InlineKeyboardButton{{
-						{Text: "Yes", CallbackData: ctx.CallbackData.AddArg(fmt.Sprint(chatID)).AddArg("1").ToString()},
-						{Text: "No", CallbackData: ctx.CallbackData.AddArg(fmt.Sprint(chatID)).AddArg("0").ToString()},
+						{Text: "Request Approval", CallbackData: data.RemoveArgs().AddArgs(OperationSet, fmt.Sprint(chatID), "1").ToString()},
+						{Text: "Direct Join", CallbackData: data.RemoveArgs().AddArgs(OperationSet, fmt.Sprint(chatID), "0").ToString()},
 					}},
 					nil
 			}
@@ -140,17 +147,23 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 				return "Failed to Create Invite Link. Please Make Sure the bot has Permissions to Add Users", nil, nil
 			}
 
-			currentChannels = append(currentChannels, model.Channel{
-				ID:                 chat.Id,
-				Title:              chat.Title,
-				InviteLink:         link.InviteLink,
-				CreatesJoinRequest: isRequest,
-			})
-
-			app.GetDB().UpdateConfig(ctx.Bot.Id, config.FieldNameFsub, currentChannels)
-			go app.RefreshConfig()
-
-			return fmt.Sprintf("%s has been Saved as a %s Channel Successfully ✅", chat.Title, fieldName), nil, nil
+			channel := model.Channel{
+				ID: chat.Id, Title: chat.Title, InviteLink: link.InviteLink,
+				CreatesJoinRequest: link.CreatesJoinRequest,
+			}
+			if channelIndex == -1 {
+				currentChannels = append(currentChannels, channel)
+			} else {
+				currentChannels[channelIndex] = channel
+			}
+			if err := saveChannels(); err != nil {
+				return "", nil, err
+			}
+			mode := "Direct Join"
+			if channel.CreatesJoinRequest {
+				mode = "Request Approval"
+			}
+			return fmt.Sprintf("%s saved with %s ✅", chat.Title, mode), nil, nil
 		case OperationRefresh:
 			if len(data.Args) < 2 {
 				return "", nil, errors.New("configpanel: channel: insufficient data for refresh operation")
@@ -192,9 +205,11 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 
 			currentChannels[*channelIndex].Title = chat.Title
 			currentChannels[*channelIndex].InviteLink = link.InviteLink
+			currentChannels[*channelIndex].CreatesJoinRequest = link.CreatesJoinRequest
 
-			app.GetDB().UpdateConfig(ctx.Bot.Id, config.FieldNameFsub, currentChannels)
-			go app.RefreshConfig()
+			if err := saveChannels(); err != nil {
+				return "", nil, err
+			}
 
 			return "Channel Information has been Updated Successfully ✅", nil, nil
 		default:
@@ -221,6 +236,7 @@ func ChannelField(app AppPreview, fieldName string, opts ChannelFieldOpts) panel
 				keybaord = append(keybaord, []gotgbot.InlineKeyboardButton{
 					{Text: "🗑️ Delete", CallbackData: ctx.CallbackData.AddArgs(OperationDelete, fmt.Sprint(c.ID)).ToString()},
 					{Text: "🔄 Refresh", CallbackData: ctx.CallbackData.AddArgs(OperationRefresh, fmt.Sprint(c.ID)).ToString()},
+					{Text: "Join Mode", CallbackData: ctx.CallbackData.AddArgs(OperationSet, fmt.Sprint(c.ID)).ToString()},
 				})
 			}
 
