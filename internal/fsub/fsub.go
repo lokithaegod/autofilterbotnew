@@ -108,9 +108,15 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		chatID = ctx.InlineQuery.From.Id
 	}
 
+	callback := ctx.CallbackQuery
+	isDownloadCallback := callback != nil && strings.HasPrefix(callback.Data, RetryCallbackPrefix)
 	notJoined, err := GetNotMemberOrRequest(bot, app.GetDB(), app.GetConfig().GetFsubChannels(), userID)
 	if err != nil {
 		metricsErrors.Add(1)
+		if isDownloadCallback {
+			_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Telegram could not verify your membership. Tap Get Files to try again.", ShowAlert: true})
+			return false, pkgerrors.Wrap(err, "fsub: ")
+		}
 		// Never send files if Telegram membership or the database cannot be checked.
 		if ctx.InlineQuery != nil {
 			uncached := int64(0)
@@ -122,6 +128,9 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	}
 
 	if len(notJoined) == 0 {
+		if isDownloadCallback {
+			_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Membership verified. Fetching your files…"})
+		}
 		metricsPassed.Add(1)
 		pendingDownloadPrompts.Delete(userID)
 		return true, nil
@@ -147,6 +156,14 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	text := format.KeyValueFormat(app.GetConfig().GetFsubText(), app.BasicMessageValues(ctx))
 	if pendingApproval {
 		text += "\n\nA join request must be approved by the channel admin before Get Files can send your file."
+	}
+
+	if isDownloadCallback {
+		feedback := "Telegram still shows a required channel as missing. Join using the links on this message, then tap Get Files."
+		if pendingApproval {
+			feedback = "Telegram has not verified all memberships yet. If you requested to join, wait for channel admin approval."
+		}
+		_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: feedback, ShowAlert: true})
 	}
 
 	downloadButton := gotgbot.InlineKeyboardButton{Text: getFilesLabel}
