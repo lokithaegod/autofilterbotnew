@@ -151,12 +151,20 @@ func (o *Operation) run(ctx context.Context) {
 
 	inputChannel, err := getChat(c, o.ChannelID)
 	if err != nil {
-		o.log.Error(fmt.Sprintf("index: getchat failed: %v", err), zap.String("pid", o.ID), zap.Int64("tdlib_id", o.ChannelID))
-		o.bot.SendMessage(o.ProgressMessageChatID, fmt.Sprintf("🛑 Index Stopped: Unable to Get Chat: <code>%s</code>", err.Error()), &gotgbot.SendMessageOpts{
-			ParseMode:   gotgbot.ParseModeHTML,
-			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{o.ResumeButton()}}},
-		})
-
+		// A public username lets MTProto resolve the channel's access hash.
+		// Confirm the resolved peer is the exact source saved in this job.
+		if chat, chatErr := o.bot.GetChat(o.ChannelID, nil); chatErr == nil && chat.Username != "" {
+			peer, resolveErr := c.ResolvePeer(chat.Username)
+			if channel, ok := peer.(*telegram.InputPeerChannel); resolveErr == nil &&
+				ok && channel.ChannelID == TDLibChannelIDToPlain(o.ChannelID) {
+				inputChannel = &telegram.InputChannelObj{ChannelID: channel.ChannelID, AccessHash: channel.AccessHash}
+				err = nil
+			}
+		}
+	}
+	if err != nil {
+		o.log.Error("index: channel lookup failed", zap.Error(err), zap.String("pid", o.ID), zap.Int64("tdlib_id", o.ChannelID))
+		o.pauseAfterFailure(fmt.Sprintf("🛑 Index paused. Telegram could not resolve source channel %d. Progress is saved. Check that the bot can access the original channel before tapping Resume. If the source changed, start a new job from a post in the correct channel.", o.ChannelID))
 		return
 	}
 
