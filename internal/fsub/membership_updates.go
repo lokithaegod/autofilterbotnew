@@ -33,7 +33,7 @@ func RecordMembershipUpdate(updateID int64, event *gotgbot.ChatMemberUpdated) {
 		return
 	}
 	key := membershipKey{event.Chat.Id, event.NewChatMember.GetUser().Id}
-	current := membershipUpdate{updateID, isJoined(event.NewChatMember)}
+	current := membershipUpdate{updateID, IsJoined(event.NewChatMember)}
 	for {
 		previous, exists := recentMembershipUpdates.LoadOrStore(key, current)
 		if !exists {

@@ -19,7 +19,7 @@ func HandleJoinRequest(bot *gotgbot.Bot, ctx *ext.Context) error {
 			if _, err := bot.ApproveChatJoinRequest(channel.ID, request.From.Id, nil); err != nil {
 				_app.Log.Warn("force subscribe: approve join request failed", zap.Int64("channel_id", channel.ID), zap.Error(err))
 			}
-			return deliverPendingDownload(bot, request.From)
+			return resumeAfterJoin(bot, request.From)
 		}
 	}
 	return nil
@@ -33,10 +33,23 @@ func HandleForceSubMembershipUpdate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	for _, channel := range _app.Config.GetFsubChannels() {
 		if channel.ID == event.Chat.Id {
 			fsub.RecordMembershipUpdate(ctx.UpdateId, event)
-			return deliverPendingDownload(bot, event.NewChatMember.GetUser())
+			if fsub.IsJoined(event.NewChatMember) {
+				return resumeAfterJoin(bot, event.NewChatMember.GetUser())
+			}
+			return nil
 		}
 	}
 	return nil
+}
+
+func resumeAfterJoin(bot *gotgbot.Bot, user gotgbot.User) error {
+	err := deliverPendingDownload(bot, user)
+	fsub.RecheckPendingDownload(user.Id, func() {
+		if err := deliverPendingDownload(bot, user); err != nil {
+			_app.Log.Warn("force subscribe: resume download failed", zap.Error(err))
+		}
+	})
+	return err
 }
 
 func deliverPendingDownload(bot *gotgbot.Bot, user gotgbot.User) error {
