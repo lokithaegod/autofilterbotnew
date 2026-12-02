@@ -34,6 +34,9 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 		case "sendMessage", "editMessageText":
 			replies <- r.FormValue("text") + r.FormValue("reply_markup")
 			fmt.Fprint(w, message)
+		case "approveChatJoinRequest":
+			replies <- "approved " + r.FormValue("chat_id")
+			fmt.Fprint(w, `{"ok":true,"result":true}`)
 		case "copyMessage":
 			replies <- "delivered batch file " + r.FormValue("message_id")
 			fmt.Fprint(w, message)
@@ -104,7 +107,7 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	}
 	select {
 	case response := <-replies:
-		if strings.Contains(response, "Join First channel") || !strings.Contains(response, "Request to join Second channel") || !strings.Contains(response, "must be approved") {
+		if strings.Contains(response, "Join First channel") || !strings.Contains(response, "Request to join Second channel") || !strings.Contains(response, "approve it automatically") {
 			t.Fatalf("unexpected remaining membership prompt: %s", response)
 		}
 	default:
@@ -136,7 +139,6 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	}, nil)); err != nil {
 		t.Fatal(err)
 	}
-	expectReply(`"text":"Get Files","callback_data":"fsubretry|fixture_token"`)
 	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); !allowed || err != nil {
 		t.Fatalf("access after rejoining = %v, error = %v", allowed, err)
 	}
@@ -166,6 +168,35 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 		t.Fatalf("unexpected response after losing membership: %s", response)
 	default:
 	}
+
+	joinRequest := func(channelID int64) error {
+		return HandleJoinRequest(bot, ext.NewContext(bot, &gotgbot.Update{ChatJoinRequest: &gotgbot.ChatJoinRequest{
+			Chat: gotgbot.Chat{Id: channelID},
+			From: gotgbot.User{Id: 100, FirstName: "Tester"},
+		}}, nil))
+	}
+	if err := joinRequest(-10003); err != nil {
+		t.Fatal(err)
+	}
+	if err := joinRequest(-10002); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("approved -10002")
+	select {
+	case response := <-replies:
+		t.Fatalf("unexpected delivery before both memberships were verified: %s", response)
+	default:
+	}
+
+	joined.Store(2)
+	if err := HandleForceSubMembershipUpdate(bot, ext.NewContext(bot, &gotgbot.Update{
+		UpdateId: 101, ChatMember: &rejoin,
+	}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Fetching Media")
+	expectReply("delivered batch file 42")
+	joined.Store(1)
 
 	indexed := model.File{FileType: model.FileTypeDocument, FileId: "fixture-document-id"}
 	if _, err := indexed.Send(bot, 100, &model.SendFileOpts{Caption: "Subtitle ZIP"}); err != nil {

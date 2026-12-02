@@ -4,7 +4,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
@@ -15,43 +14,31 @@ const (
 )
 
 type downloadPrompt struct {
-	messageID int64
-	action    gotgbot.InlineKeyboardButton
+	payload string
 }
 
 var pendingDownloadPrompts sync.Map
 
-func rememberDownloadPrompt(userID, messageID int64, action gotgbot.InlineKeyboardButton) {
-	prompt := &downloadPrompt{messageID: messageID, action: action}
+func rememberDownloadPrompt(userID int64, payload string) {
+	prompt := &downloadPrompt{payload: payload}
 	pendingDownloadPrompts.Store(userID, prompt)
 	time.AfterFunc(downloadPromptLifetime, func() {
 		pendingDownloadPrompts.CompareAndDelete(userID, prompt)
 	})
 }
 
-// RefreshDownloadPrompt updates the latest private prompt once all channels
-// verify membership. The original action still checks membership at delivery.
-func RefreshDownloadPrompt(bot *gotgbot.Bot, channels []model.Channel, userID int64) error {
+// TakeVerifiedDownload claims the latest pending request after a live check.
+func TakeVerifiedDownload(bot *gotgbot.Bot, channels []model.Channel, userID int64) (string, error) {
 	value, ok := pendingDownloadPrompts.Load(userID)
 	if !ok {
-		return nil
+		return "", nil
 	}
 	missing, err := GetNotMemberOrRequest(bot, nil, channels, userID)
 	if err != nil || len(missing) != 0 {
-		return err
+		return "", err
 	}
 	if !pendingDownloadPrompts.CompareAndDelete(userID, value) {
-		return nil
+		return "", nil
 	}
-	prompt := value.(*downloadPrompt)
-	action := prompt.action
-	action.Text = getFilesLabel
-	_, _, err = bot.EditMessageText("✅ Membership verified. Tap Get Files to receive your selection.", &gotgbot.EditMessageTextOpts{
-		ChatId:    userID,
-		MessageId: prompt.messageID,
-		ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-			{button.Close(userID), action},
-		}},
-	})
-	return err
+	return value.(*downloadPrompt).payload, nil
 }
