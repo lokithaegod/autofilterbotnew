@@ -30,8 +30,13 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 				status = "member"
 			}
 			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":100,"first_name":"Tester","is_bot":false}}}`, status)
-		case "sendMessage":
+		case "sendMessage", "editMessageReplyMarkup":
 			replies <- r.FormValue("text") + r.FormValue("reply_markup")
+			fmt.Fprint(w, message)
+		case "answerCallbackQuery", "deleteMessage":
+			fmt.Fprint(w, `{"ok":true,"result":true}`)
+		case "copyMessage":
+			replies <- "copied " + r.FormValue("message_id")
 			fmt.Fprint(w, message)
 		case "sendDocument":
 			replies <- r.FormValue("document")
@@ -83,8 +88,23 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	if allowed, err := fsub.CheckFsub(_app, bot, ctx); allowed || err != nil {
 		t.Fatalf("nonmember access = %v, error = %v", allowed, err)
 	}
-	expectReply("Retry_fixture_token")
+	expectReply("checksub|fixture_token")
+	batch := (&BatchURLData{ChatId: -10003, StartMessageId: 42, EndMessageId: 42}).Encode()
+	callback := ext.NewContext(bot, &gotgbot.Update{CallbackQuery: &gotgbot.CallbackQuery{
+		From:    gotgbot.User{Id: 100, FirstName: "Tester"},
+		Data:    fsub.CheckCallbackPrefix + batch,
+		Message: &gotgbot.Message{MessageId: 1, Chat: gotgbot.Chat{Id: 100, Type: "private"}},
+	}}, nil)
+	if err := retryForceSubscribe(bot, callback); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("https://t.me/fixture")
 	joined.Store(true)
+	if err := retryForceSubscribe(bot, callback); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Fetching Media")
+	expectReply("copied 42")
 	if allowed, err := fsub.CheckFsub(_app, bot, ctx); !allowed || err != nil {
 		t.Fatalf("member access = %v, error = %v", allowed, err)
 	}
