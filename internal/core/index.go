@@ -363,11 +363,14 @@ func CbIndex(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 
 		ok, err := _app.DB.UpdateIndexOperation(pid, map[string]interface{}{"is_paused": false}) // ensure operation resumes at restart
-		if !ok {
-			c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Operation Not Found!\nOperation may be completed or cancelled.", ShowAlert: true})
+		if err != nil {
+			_app.Log.Error("cbindex: start: failed to save resume status", zap.Error(err), zap.String("pid", pid))
+			_, _ = c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save the resume request. Please try again later.", ShowAlert: true})
 			return nil
-		} else if err != nil {
-			_app.Log.Error(fmt.Sprintf("cbindex: start: failed to set db paused status: %v", err), zap.String("pid", pid))
+		}
+		if !ok {
+			_, _ = c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Operation not found. It may have completed or been cancelled.", ShowAlert: true})
+			return nil
 		}
 
 		operationCtx, operation := _app.IndexManager.NewOperation(_app.Ctx, o, _app.DB, _app.Log, bot)
