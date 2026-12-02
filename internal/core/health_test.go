@@ -31,10 +31,11 @@ func TestHealthChecks(t *testing.T) {
 	}
 }
 func TestHTTPHealthUnready(t *testing.T) {
+	daytime := time.Date(2026, 12, 2, 8, 0, 0, 0, botIST)
 	// No running bot during unit tests: report 503, never return false UP.
 	r := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	w := httptest.NewRecorder()
-	HealthHTTP(w, r)
+	serveHealthAt(w, r, daytime)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d", w.Code)
 	}
@@ -43,7 +44,7 @@ func TestHTTPHealthUnready(t *testing.T) {
 	}
 	head := httptest.NewRequest(http.MethodHead, "/", nil)
 	w = httptest.NewRecorder()
-	HealthHTTP(w, head)
+	serveHealthAt(w, head, daytime)
 	if w.Code != 503 {
 		t.Fatalf("HEAD must check same health: %d", w.Code)
 	}
