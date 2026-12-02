@@ -217,6 +217,7 @@ func (core *Core) RefreshConfig() {
 	c, err := core.DB.GetConfig(core.Bot.Id)
 	if err != nil {
 		core.Log.Error("failed to refresh configs", zap.Error(err))
+		return
 	}
 
 	core.Config = c
