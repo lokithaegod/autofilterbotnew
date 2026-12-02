@@ -10,12 +10,14 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"go.uber.org/zap"
 
 	pkgerrors "github.com/pkg/errors"
 )
 
 type appPreview interface {
 	GetConfig() *config.Config
+	GetLog() *zap.Logger
 	BasicMessageValues(ctx *ext.Context, extraValues ...map[string]any) map[string]string
 }
 
@@ -131,7 +133,15 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	}
 
 	if isCheck && callback.Message != nil && callback.Message.GetChat().Id == chatID {
-		_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Join each remaining channel, then tap Try Again.", ShowAlert: true})
+		channelIDs := make([]int64, 0, len(notJoined))
+		for _, channel := range notJoined {
+			channelIDs = append(channelIDs, channel.ID)
+		}
+		app.GetLog().Info("force subscribe: retry blocked by live membership check", zap.Int64s("missing_channel_ids", channelIDs))
+		_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{
+			Text:      "Telegram still reports a missing membership. Send /checkfsub in this chat to see which channel and check your status.",
+			ShowAlert: true,
+		})
 		_, _, err = bot.EditMessageReplyMarkup(&gotgbot.EditMessageReplyMarkupOpts{
 			ChatId: chatID, MessageId: callback.Message.GetMessageId(),
 			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: btns},
