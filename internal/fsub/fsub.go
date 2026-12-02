@@ -3,6 +3,7 @@ package fsub
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/config"
@@ -45,7 +46,14 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	}
 	callback := ctx.CallbackQuery
 	isCheck := callback != nil && strings.HasPrefix(callback.Data, CheckCallbackPrefix)
-	notJoined, err := missingChannels(bot, app.GetConfig().GetFsubChannels(), userID)
+	channels := app.GetConfig().GetFsubChannels()
+	notJoined, err := missingChannels(bot, channels, userID)
+	if isCheck && err == nil && len(notJoined) > 0 {
+		// A direct join can reach the Telegram app before GetChatMember
+		// reflects it. Recheck every channel before sending the file.
+		time.Sleep(time.Second)
+		notJoined, err = missingChannels(bot, channels, userID)
+	}
 	if err != nil {
 		metricsErrors.Add(1)
 		if isCheck {
