@@ -64,15 +64,24 @@ func currentHealth(ctx context.Context) HealthStatus {
 // It returns 503 for a missing bot, failed database check or Bot API failure.
 // This endpoint intentionally exposes no credentials or admin statistics.
 func HealthHTTP(w http.ResponseWriter, r *http.Request) {
+	serveHealthAt(w, r, time.Now())
+}
+
+func serveHealthAt(w http.ResponseWriter, r *http.Request, now time.Time) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if !availabilityHours(now) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("Telegram bot is paused for quiet hours (01:00–07:00 IST)"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	status := currentHealth(ctx)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
 	if !status.Healthy() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte("Telegram bot or database not healthy"))

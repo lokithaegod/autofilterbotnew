@@ -137,13 +137,6 @@ func AvailabilityCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	return err
 }
 
-var availabilityIST = time.FixedZone("IST", 5*60*60+30*60)
-
-func availabilityHours(now time.Time) bool {
-	hour := now.In(availabilityIST).Hour()
-	return hour >= 7 || hour < 1
-}
-
 func runAvailabilityAlerts(ctx context.Context, bot *gotgbot.Bot) {
 	setup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	if err := _app.DB.EnsureAvailabilityIndexes(setup); err != nil {

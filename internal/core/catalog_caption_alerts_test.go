@@ -104,7 +104,7 @@ func TestAvailabilityQuietHoursAndQuery(t *testing.T) {
 	}{
 		{0, 59, true}, {1, 0, false}, {6, 59, false}, {7, 0, true}, {23, 59, true},
 	} {
-		now := time.Date(2026, 11, 28, tt.hour, tt.minute, 0, 0, availabilityIST)
+		now := time.Date(2026, 11, 28, tt.hour, tt.minute, 0, 0, botIST)
 		if got := availabilityHours(now.UTC()); got != tt.want {
 			t.Errorf("%v: got %v, want %v", now, got, tt.want)
 		}

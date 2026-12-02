@@ -71,7 +71,7 @@ func Run(opts RunAppOptions) {
 		logger.Fatal("bot token not provided")
 	}
 
-	polling := &pollingClient{BotClient: &gotgbot.BaseBotClient{}}
+	polling := &pollingClient{BotClient: &gotgbot.BaseBotClient{}, enforceQuietHours: true}
 	bot, err := gotgbot.NewBot(botToken, &gotgbot.BotOpts{BotClient: polling})
 	if err != nil {
 		logger.Fatal("create bot failed", zap.Error(err))
@@ -282,16 +282,32 @@ func containsI64(s []int64, val int64) bool {
 // pollingClient records valid getUpdates replies, including empty polls.
 type pollingClient struct {
 	gotgbot.BotClient
-	lastSuccess atomic.Pointer[time.Time]
+	lastSuccess       atomic.Pointer[time.Time]
+	enforceQuietHours bool
 }
 
 func (c *pollingClient) RequestWithContext(ctx context.Context, token, method string, params map[string]any, opts *gotgbot.RequestOpts) (json.RawMessage, error) {
+	if method != "getUpdates" {
+		return c.BotClient.RequestWithContext(ctx, token, method, params, opts)
+	}
+	if c.enforceQuietHours {
+		if err := waitUntilOnline(ctx, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	result, err := c.BotClient.RequestWithContext(ctx, token, method, params, opts)
-	if method == "getUpdates" && err == nil {
+	if err == nil {
 		var updates []json.RawMessage
 		if json.Unmarshal(result, &updates) == nil && updates != nil {
 			now := time.Now()
 			c.lastSuccess.Store(&now)
+			// Hold an in-flight response that crosses 1 AM. The updater advances the
+			// Telegram offset only after we return the response.
+			if c.enforceQuietHours {
+				if err := waitUntilOnline(ctx, now); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return result, err
