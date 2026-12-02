@@ -31,9 +31,14 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 				status = "member"
 			}
 			fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":100,"first_name":"Tester","is_bot":false}}}`, status)
-		case "sendMessage":
+		case "sendMessage", "editMessageText":
 			replies <- r.FormValue("text") + r.FormValue("reply_markup")
 			fmt.Fprint(w, message)
+		case "copyMessage":
+			replies <- "delivered batch file " + r.FormValue("message_id")
+			fmt.Fprint(w, message)
+		case "deleteMessage":
+			fmt.Fprint(w, `{"ok":true,"result":true}`)
 		case "sendDocument":
 			replies <- r.FormValue("document")
 			fmt.Fprint(w, message)
@@ -131,8 +136,30 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 	}, nil)); err != nil {
 		t.Fatal(err)
 	}
+	expectReply(`"text":"Get Files","callback_data":"fsubretry|fixture_token"`)
 	if allowed, err := fsub.CheckFsub(_app, bot, retryCtx); !allowed || err != nil {
 		t.Fatalf("access after rejoining = %v, error = %v", allowed, err)
+	}
+
+	// Reuse the same download link after leaving. A successful delivery
+	// must never grant permission for a later request.
+	batch := (&BatchURLData{ChatId: -10005, StartMessageId: 42, EndMessageId: 42}).Encode()
+	batchCtx := contextFor(100, "private", "/start "+batch)
+	if err := sendStartPayload(bot, batchCtx, 100, batch); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Fetching Media")
+	expectReply("delivered batch file 42")
+
+	joined.Store(1)
+	if err := sendStartPayload(bot, batchCtx, 100, batch); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Second channel")
+	select {
+	case response := <-replies:
+		t.Fatalf("unexpected response after losing membership: %s", response)
+	default:
 	}
 
 	indexed := model.File{FileType: model.FileTypeDocument, FileId: "fixture-document-id"}
