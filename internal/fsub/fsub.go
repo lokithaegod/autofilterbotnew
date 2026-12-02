@@ -1,94 +1,25 @@
 package fsub
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/config"
-	"github.com/Jisin0/autofilterbot/internal/database/mongo"
 	"github.com/Jisin0/autofilterbot/internal/format"
 	"github.com/Jisin0/autofilterbot/internal/functions"
-	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
-	"go.uber.org/zap"
 
 	pkgerrors "github.com/pkg/errors"
 )
 
-// FsubChannel is a single force sub channel.
-type FsubChannel struct {
-	model.Channel
-}
-
-// IsMember verifies current channel membership with Telegram.
-func IsMember(bot *gotgbot.Bot, chatId, userId int64) (bool, error) {
-	member, err := bot.GetChatMember(chatId, userId, nil)
-	if err != nil {
-		if strings.Contains(err.Error(), "user not found") {
-			return false, nil
-		}
-
-		return false, fmt.Errorf("fsub: failed to get chat member: %w", err)
-	}
-
-	if member == nil {
-		return false, fmt.Errorf("fsub: Telegram returned no membership state")
-	}
-	if recent, exists := recentMembershipUpdates.Load(membershipKey{chatId, userId}); exists && !recent.(membershipUpdate).joined {
-		return false, nil
-	}
-	return isJoined(member), nil
-}
-
-func isJoined(member gotgbot.ChatMember) bool {
-	switch m := member.(type) {
-	case gotgbot.ChatMemberOwner, gotgbot.ChatMemberAdministrator, gotgbot.ChatMemberMember:
-		return true
-	case gotgbot.ChatMemberRestricted:
-		return m.IsMember
-	default:
-		return false
-	}
-}
-
-// GetNotMemberOrRequest requires current verified membership in every channel.
-// Historical join-request records are deliberately ignored: they do not prove
-// the request is still pending and must never bypass ForceSub.
-func GetNotMemberOrRequest(bot *gotgbot.Bot, db *mongo.Client, f []model.Channel, userId int64) ([]model.Channel, error) {
-	_ = db // Kept in the signature to avoid changing existing integrations.
-	var errs []error
-	missing := make([]model.Channel, 0, len(f))
-	for _, channel := range f {
-		metricsMembershipChecks.Add(1)
-		joined, err := IsMember(bot, channel.ID, userId)
-		if err != nil {
-			metricsMembershipErrors.Add(1)
-			errs = append(errs, fmt.Errorf("channel %d: %w", channel.ID, err))
-			continue
-		}
-		if !joined {
-			missing = append(missing, channel)
-		}
-	}
-	return missing, errors.Join(errs...)
-}
-
 type appPreview interface {
-	GetDB() *mongo.Client
 	GetConfig() *config.Config
-	GetLog() *zap.Logger
 	BasicMessageValues(ctx *ext.Context, extraValues ...map[string]any) map[string]string
 }
 
-// CheckFsub checks wether the user has joined or sent a join request to all force subscribe channels.
-// The user is sent a message directing them to join the required channels.
-//
-// Returns boolean indicating whether the user has joined all channels and error indicating an API or Db request error.
-//
-// NOTE: true will be returned incase of an error.
+// CheckFsub enforces current membership and displays any missing channels.
 func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error) {
 	metricsChecks.Add(1)
 	var (
@@ -97,7 +28,7 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 	)
 
 	switch {
-	case ctx.Message != nil:
+	case ctx.Message != nil && ctx.Message.From != nil:
 		userID = ctx.Message.From.Id
 		chatID = ctx.Message.Chat.Id
 	case ctx.CallbackQuery != nil:
@@ -108,9 +39,14 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		chatID = ctx.InlineQuery.From.Id
 	}
 
+	if userID <= 0 {
+		metricsErrors.Add(1)
+		return false, fmt.Errorf("force subscribe: no requesting user")
+	}
+
 	callback := ctx.CallbackQuery
 	isDownloadCallback := callback != nil && strings.HasPrefix(callback.Data, RetryCallbackPrefix)
-	notJoined, err := GetNotMemberOrRequest(bot, app.GetDB(), app.GetConfig().GetFsubChannels(), userID)
+	notJoined, err := missingChannels(bot, app.GetConfig().GetFsubChannels(), userID)
 	if err != nil {
 		metricsErrors.Add(1)
 		if isDownloadCallback {
