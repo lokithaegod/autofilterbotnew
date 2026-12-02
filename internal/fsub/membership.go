@@ -38,10 +38,10 @@ func checkMember(ctx context.Context, bot *gotgbot.Bot, chatId, userId int64) (b
 	if recent, exists := recentMembershipUpdates.Load(membershipKey{chatId, userId}); exists && !recent.(membershipUpdate).joined {
 		return false, nil
 	}
-	return isJoined(member), nil
+	return IsJoined(member), nil
 }
 
-func isJoined(member gotgbot.ChatMember) bool {
+func IsJoined(member gotgbot.ChatMember) bool {
 	switch m := member.(type) {
 	case gotgbot.ChatMemberOwner, gotgbot.ChatMemberAdministrator, gotgbot.ChatMemberMember:
 		return true
