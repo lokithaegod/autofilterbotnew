@@ -17,10 +17,19 @@ const (
 
 // inputMessageSlice generates a slice of message ids upto the next 200 messages to be fetched.
 func (o *Operation) inputMessageSlice() []telegram.InputMessage {
-	o.mu.Lock()
-	defer o.mu.Unlock()
 
 	ids := make([]telegram.InputMessage, 0)
+	if len(o.RetryPosts) > 0 {
+		for _, id := range o.RetryPosts {
+			if id > o.CurrentMessageID {
+				ids = append(ids, &telegram.InputMessageID{ID: int32(id)})
+				if len(ids) == getMessagesLimit {
+					break
+				}
+			}
+		}
+		return ids
+	}
 
 	for i := 1; i <= getMessagesLimit; i++ {
 		id := o.CurrentMessageID + int64(i)

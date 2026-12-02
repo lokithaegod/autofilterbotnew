@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/database"
@@ -24,8 +23,6 @@ const (
 
 // Operation handles and manages the index operation.
 type Operation struct {
-	mu sync.Mutex
-
 	*model.Index
 
 	db  database.Database
@@ -34,25 +31,22 @@ type Operation struct {
 
 	// for accurate calculation of ETA
 
-	saveErrors       bool
 	startTime        time.Time // time at which this intance of operation was started/resumed
 	startMessageID   int64     // msg id at which this intance of operation started/resumed
 	mtprotoChannelID int64
 
-	cancelFunc      context.CancelFunc
-	completedSignal chan byte // notifies goroutines linked to the operation of completion
+	cancelFunc context.CancelFunc
 }
 
 // NewOperation creates a new index operation and context to pass to *Operation.Run.
 func (m *Manager) NewOperation(ctx context.Context, i *model.Index, db database.Database, log *zap.Logger, b *gotgbot.Bot) (context.Context, *Operation) {
 	ctx2, cancel := context.WithCancel(ctx)
 	return ctx2, &Operation{
-		Index:           i,
-		db:              db,
-		log:             log,
-		bot:             b,
-		cancelFunc:      cancel,
-		completedSignal: make(chan byte),
+		Index:      i,
+		db:         db,
+		log:        log,
+		bot:        b,
+		cancelFunc: cancel,
 	}
 }
 
@@ -67,7 +61,9 @@ func (o *Operation) run(ctx context.Context) {
 	// updates the progress msg to a basic start msg, also doubles as a check if the msg exists and can be edited
 	startText := fmt.Sprintf("index from %d at %d to %d ...", o.StartMessageID, o.CurrentMessageID, o.EndMessageID)
 
-	if o.CurrentMessageID <= o.StartMessageID {
+	if len(o.RetryPosts) > 0 {
+		startText = fmt.Sprintf("Retrying %d failed posts from index run %s…", len(o.RetryPosts), o.RetrySource)
+	} else if o.CurrentMessageID <= o.StartMessageID {
 		startText = "Starting " + startText
 	} else {
 		startText = "Resuming " + startText
@@ -75,7 +71,7 @@ func (o *Operation) run(ctx context.Context) {
 
 	progressM, err := o.bot.SendMessage(o.ProgressMessageChatID, startText, &gotgbot.SendMessageOpts{})
 	if err != nil {
-		o.log.Error(err.Error(), zap.String("pid", o.ID), zap.Int64("message_id", progressM.MessageId), zap.Int64("chat_id", o.ProgressMessageChatID))
+		o.log.Error(err.Error(), zap.String("pid", o.ID), zap.Int64("chat_id", o.ProgressMessageChatID))
 		o.bot.SendMessage(o.ProgressMessageChatID, fmt.Sprintf("🛑 Index Stopped: Unable to Update Progress Message: <code>%s</code>", err.Error()), &gotgbot.SendMessageOpts{
 			ParseMode:   gotgbot.ParseModeHTML,
 			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{o.ResumeButton()}}},
@@ -125,6 +121,7 @@ func (o *Operation) run(ctx context.Context) {
 		return
 	}
 
+	defer c.Disconnect()
 	err = c.LoginBot(o.bot.Token)
 	if err != nil {
 		o.log.Error(fmt.Sprintf("index: login bot failed: %v", err), zap.String("pid", o.ID))
@@ -158,48 +155,11 @@ func (o *Operation) run(ctx context.Context) {
 		return
 	}
 
-	msgChan := make(chan indexBatch, 1) // allows to queue one full chunk, may cause inaccuracy in saved value in completed progress
-
-	go o.MessageProcessor(ctx, msgChan)
-
 	updateTicker := time.NewTicker(time.Second * time.Duration(progressUpdateSeconds))
-
+	defer updateTicker.Stop()
 	o.startTime = time.Now()
 	o.startMessageID = o.CurrentMessageID
 	o.mtprotoChannelID = inputChannel.ChannelID
-
-	// updates progress msg and sync db, dettatched from index operation for real time updates
-	// ticker may need to be adjusted in case of msg edit floods
-	go func() {
-		for {
-			select {
-			case <-o.completedSignal: // operation complete
-				return
-			case <-ctx.Done(): // user cancel
-				return
-			case <-updateTicker.C:
-				o.pushToDB()
-
-				progressBuilder := o.buildProgressMessage()
-
-				progressBuilder.WriteString("\n<b>Index in Progress ⚡️</b>")
-
-				_, _, err := progressM.EditText(o.bot, progressBuilder.String(), &gotgbot.EditMessageTextOpts{
-					ParseMode: gotgbot.ParseModeHTML,
-					ReplyMarkup: gotgbot.InlineKeyboardMarkup{
-						InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-							{o.PauseButton(), o.CancelButton()},
-						},
-					},
-					ChatId:    progressM.Chat.Id,
-					MessageId: progressM.MessageId,
-				})
-				if err != nil {
-					o.log.Debug(fmt.Sprintf("index: failed to update progress message: %v", err), zap.String("pid", o.ID), zap.Int64("message_id", progressM.MessageId))
-				}
-			}
-		}
-	}()
 
 	for {
 		select {
@@ -225,68 +185,32 @@ func (o *Operation) run(ctx context.Context) {
 
 			return
 		default:
-			// check if end reached
-			if o.CurrentMessageID >= o.EndMessageID {
-				// Every queued message is processed before a successful checkpoint is recorded.
-                if !o.saveErrors {
-                    if err := o.db.AdvanceIndexCheckpoint(o.ChannelID, o.EndMessageID); err != nil {
-                        o.log.Error("index: failed to advance checkpoint", zap.Error(err))
-                        o.saveErrors = true
-                    }
-                }
-                o.completedSignal <- 1
-
-                b := o.buildProgressMessage()
-				if o.saveErrors { b.WriteString("\n<b>Index scan finished with storage errors. Checkpoint NOT advanced; retry indexing.</b>") } else { b.WriteString("\n<b>Index Operation Completed 🎉</b>") }
-
-				_, _, err := progressM.EditText(o.bot, b.String(), &gotgbot.EditMessageTextOpts{
-					ParseMode: gotgbot.ParseModeHTML,
-				})
-				if err != nil {
-					o.log.Debug("index: failed to update progress to success message", zap.Error(err), zap.String("pid", o.ID))
-				}
-
-				err = o.db.DeleteOperation(o.ID)
-				if err != nil {
-					o.log.Warn(fmt.Sprintf("index: delete operation failed: %v", err), zap.String("pid", o.ID))
-				}
-
+			messageChunk := o.inputMessageSlice()
+			if len(messageChunk) == 0 {
+				o.finish(progressM)
 				return
 			}
 
-			messageChunk := o.inputMessageSlice()
-
 			rawMsgs, err := c.ChannelsGetMessages(inputChannel, messageChunk)
 			if err != nil {
-				s, ok, e := ParseMtProtoFloodwait(err)
-				if e != nil {
-					o.log.Error(
-						fmt.Sprintf("index: parse floodwait error failed: %v", e),
-						zap.String("pid", o.ID),
-						zap.String("api_error", err.Error()),
-						zap.Int64("channel_id", o.ChannelID),
-					)
-
+				seconds, floodWait, parseErr := ParseMtProtoFloodwait(err)
+				if floodWait && parseErr == nil && seconds > 0 {
+					timer := time.NewTimer(time.Duration(seconds) * time.Second)
+					select {
+					case <-ctx.Done():
+					case <-timer.C:
+					}
+					timer.Stop()
 					continue
 				}
 
-				if !ok {
-					o.log.Warn(
-						fmt.Sprintf("index: getmessages failed: %v", err),
-						zap.String("pid", o.ID),
-						zap.Int64("current_msg_id", o.CurrentMessageID),
-						zap.Int64("channel_id", o.ChannelID),
-					)
-					//does not continue(skip incrementing and retry) so process moves onto next batch
-				}
-
-				if s != 0 {
-					time.Sleep(time.Second * time.Duration(s))
-					continue
-				}
-
-				o.log.Error(fmt.Sprintf("index: getmessages failed: %v", err), zap.String("pid", o.ID), zap.Int64("channel_id", o.ChannelID))
-				o.bot.SendMessage(o.ProgressMessageChatID, fmt.Sprintf("🛑 Index Stopped: Unable to Get messages: <code>%s</code>", err.Error()), &gotgbot.SendMessageOpts{
+				o.log.Warn("index: Telegram could not fetch batch", zap.Error(err), zap.String("pid", o.ID))
+				o.pushToDB()
+				first := messageChunk[0].(*telegram.InputMessageID).ID
+				last := messageChunk[len(messageChunk)-1].(*telegram.InputMessageID).ID
+				_, _ = o.bot.SendMessage(o.ProgressMessageChatID, fmt.Sprintf(
+					"🛑 Telegram could not fetch the batch between <a href='%s'>post %d</a> and <a href='%s'>post %d</a>. Resume to retry the pending posts.",
+					o.postLink(int64(first)), first, o.postLink(int64(last)), last), &gotgbot.SendMessageOpts{
 					ParseMode:   gotgbot.ParseModeHTML,
 					ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{o.ResumeButton()}}},
 				})
@@ -307,16 +231,19 @@ func (o *Operation) run(ctx context.Context) {
 
 			}
 
-			done := make(chan struct{})
+			o.processBatch(messageChunk, msgs)
+			o.CurrentMessageID = int64(messageChunk[len(messageChunk)-1].(*telegram.InputMessageID).ID)
+			o.pushToDB()
 			select {
-			case msgChan <- indexBatch{messages: msgs, done: done}:
-			case <-ctx.Done(): return
+			case <-updateTicker.C:
+				progress := o.buildProgressMessage()
+				progress.WriteString("\n<b>Index in Progress ⚡️</b>")
+				_, _, _ = progressM.EditText(o.bot, progress.String(), &gotgbot.EditMessageTextOpts{
+					ParseMode:   gotgbot.ParseModeHTML,
+					ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{o.PauseButton(), o.CancelButton()}}},
+				})
+			default:
 			}
-			select {
-			case <-done:
-			case <-ctx.Done(): return
-			}
-			o.CurrentMessageID = int64(messageChunk[len(messageChunk)-1].(*telegram.InputMessageID).ID) // sets current id to that of last msg in chunk
 		}
 	}
 }
@@ -324,9 +251,10 @@ func (o *Operation) run(ctx context.Context) {
 // pushToDB updates the progress of the operation in the database. Errors are output to logger.
 func (o *Operation) pushToDB() {
 	update := map[string]interface{}{
-		"current": o.CurrentMessageID,
-		"saved":   o.Saved,
-		"failed":  o.Failed,
+		"current":  o.CurrentMessageID,
+		"saved":    o.Saved,
+		"failed":   o.Failed,
+		"outcomes": o.Outcomes,
 	}
 
 	_, err := o.db.UpdateIndexOperation(o.ID, update)

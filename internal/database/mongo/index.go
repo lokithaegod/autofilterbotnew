@@ -45,10 +45,12 @@ func (c *Client) GetIndexOperation(pid string) (*model.Index, error) {
 
 // GetAllIndexOperations fetches all active index operations.
 func (c *Client) GetActiveIndexOperations() ([]*model.Index, error) {
-	cursor, err := c.opsCollection.Find(c.ctx, bson.M{"is_paused": false})
+	cursor, err := c.opsCollection.Find(c.ctx, bson.M{"is_paused": bson.M{"$ne": true}, "report_ready": bson.M{"$ne": true}})
 	if err != nil {
 		return nil, err
 	}
+
+	defer cursor.Close(c.ctx)
 
 	ops := make([]*model.Index, 0)
 	errs := make([]error, 0)
@@ -65,7 +67,7 @@ func (c *Client) GetActiveIndexOperations() ([]*model.Index, error) {
 		ops = append(ops, &i)
 	}
 
-	return ops, errors.Join(errs...)
+	return ops, errors.Join(append(errs, cursor.Err())...)
 }
 
 // DeleteOperation deletes an active operation by id.

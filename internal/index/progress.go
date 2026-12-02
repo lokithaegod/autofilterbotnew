@@ -2,6 +2,7 @@ package index
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -10,7 +11,10 @@ const progressTemplate = `
 %v
 
 <b>Saved :</b>   %v
-<b>Failed :</b>  %v
+<b>Already indexed :</b> %v
+<b>Deleted or empty :</b> %v
+<b>Unsupported :</b> %v
+<b>Errors :</b> %v
 <b>ETA :</b>     %v
 <b>PID :</b> <code>%v</code>
 <b>Last Update :</b> %v
@@ -28,8 +32,11 @@ func (o *Operation) buildProgressMessage() *strings.Builder {
 	msgLink := fmt.Sprintf("https://t.me/c/%d/%d", o.mtprotoChannelID, o.CurrentMessageID)
 
 	// Write to builder
-	fmt.Fprintf(&builder, progressTemplate, progressBar, o.Saved, o.Failed, eta, o.ID, now, msgLink)
+	fmt.Fprintf(&builder, progressTemplate, progressBar, o.Saved, o.Outcomes.Duplicate, o.Outcomes.Empty, o.Outcomes.Unsupported, o.Outcomes.Errors, eta, o.ID, now, msgLink)
 
+	if o.Failed > 0 {
+		fmt.Fprintf(&builder, "\nUnclassified or unreported failures: %d\n", o.Failed)
+	}
 	return &builder
 }
 
@@ -54,7 +61,7 @@ func (o *Operation) calculateRemainingTime() string {
 	completionRate := float64(completed) / float64(elapsedTime)
 
 	// Calculate remaining time in seconds
-	remainingSeconds := float64(total-completed) / completionRate
+	remainingSeconds := float64(max(0, total-completed)) / completionRate
 
 	// Return remaining time as a duration
 	remainingDuration := time.Duration(remainingSeconds) * time.Second
@@ -75,10 +82,14 @@ const (
 // ThankGPT!.
 func (o *Operation) generateProgressBar() string {
 	var (
-		elapsed = o.CurrentMessageID - o.StartMessageID
-		total   = o.EndMessageID - o.StartMessageID
+		elapsed = max(0, o.CurrentMessageID-o.StartMessageID+1)
+		total   = o.EndMessageID - o.StartMessageID + 1
 	)
 
+	if len(o.RetryPosts) > 0 {
+		total = int64(len(o.RetryPosts))
+		elapsed = int64(sort.Search(len(o.RetryPosts), func(i int) bool { return o.RetryPosts[i] > o.CurrentMessageID }))
+	}
 	progress := float64(elapsed) / float64(total)
 	barProgress := int(progress * float64(progressBarLength))
 

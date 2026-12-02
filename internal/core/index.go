@@ -1,7 +1,9 @@
 package core
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Jisin0/autofilterbot/internal/database"
@@ -161,7 +163,7 @@ func CmdIndex(bot *gotgbot.Bot, ctx *ext.Context) error {
 <b>Channel</b>: <code>%d</code>
 <b>Start</b>: <a href='https://t.me/c/%d/%d'>%d</a>
 <b>End</b>: <a href='https://t.me/c/%d/%d'>%d</a>
-<b>Total Messages</b>: %d`, indexModel.ChannelID, plainChannelID, indexModel.StartMessageID, indexModel.StartMessageID, plainChannelID, indexModel.EndMessageID, indexModel.EndMessageID, indexModel.EndMessageID-indexModel.StartMessageID,
+<b>Total Messages</b>: %d`, indexModel.ChannelID, plainChannelID, indexModel.StartMessageID, indexModel.StartMessageID, plainChannelID, indexModel.EndMessageID, indexModel.EndMessageID, indexModel.EndMessageID-indexModel.StartMessageID+1,
 	)
 
 	keyboard := [][]gotgbot.InlineKeyboardButton{{indexModel.CancelButton(), indexModel.ModifyButton(), indexModel.StartButton()}}
@@ -193,6 +195,14 @@ func CbIndex(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	pid := d.Args[0]
+
+	if d.Args[1] == model.IndexCharRetry {
+		return retryIndexErrors(bot, c, pid)
+	}
+	if operation, err := _app.DB.GetIndexOperation(pid); err == nil && operation.ReportReady {
+		_, err = c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "This scan is complete. Use Retry errors on its report.", ShowAlert: true})
+		return err
+	}
 
 	switch d.Args[1] {
 	case model.IndexCharCancel:
@@ -368,4 +378,46 @@ func CbIndex(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	return nil
+}
+
+func retryIndexErrors(bot *gotgbot.Bot, callback *gotgbot.CallbackQuery, pid string) error {
+	report, err := _app.DB.GetIndexOperation(pid)
+	if err != nil || !report.ReportReady || len(report.Outcomes.Issues) == 0 {
+		_, err := callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "No retryable errors were found.", ShowAlert: true})
+		return err
+	}
+	active, err := _app.DB.GetActiveIndexOperations()
+	if err != nil {
+		_, err := callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not check active indexing jobs.", ShowAlert: true})
+		return err
+	}
+	for _, job := range active {
+		if job.ChannelID == report.ChannelID {
+			_, err := callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "This channel already has an active index run.", ShowAlert: true})
+			return err
+		}
+	}
+	posts := make([]int64, 0, len(report.Outcomes.Issues))
+	for _, issue := range report.Outcomes.Issues {
+		posts = append(posts, issue.PostID)
+	}
+	slices.Sort(posts)
+	posts = slices.Compact(posts)
+	hash := sha256.Sum256([]byte(pid))
+	retry := &model.Index{
+		ID: fmt.Sprintf("retry-%x", hash[:6]), ChannelID: report.ChannelID,
+		StartMessageID: report.StartMessageID, EndMessageID: report.EndMessageID,
+		CurrentMessageID: posts[0] - 1, RetryPosts: posts, RetrySource: pid,
+		Failed:                report.Failed + report.Outcomes.Errors - len(posts),
+		ProgressMessageChatID: callback.From.Id,
+	}
+	if err := _app.DB.NewIndexOperation(retry); err != nil {
+		_app.Log.Warn("index retry could not be created", zap.Error(err))
+		_, err := callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Retry already exists or the database is unavailable.", ShowAlert: true})
+		return err
+	}
+	jobCtx, operation := _app.IndexManager.NewOperation(_app.Ctx, retry, _app.DB, _app.Log, bot)
+	_app.IndexManager.RunOperation(jobCtx, operation)
+	_, err = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: fmt.Sprintf("Retrying %d failed posts in private chat.", len(posts)), ShowAlert: true})
+	return err
 }

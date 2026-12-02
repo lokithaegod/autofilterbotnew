@@ -1,10 +1,14 @@
 package index
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // Manager allows for managing active index operations conveniently.
 // Must be initialised using NewManager at app startup.
 type Manager struct {
+	mu         sync.Mutex
 	operations map[string]*Operation
 }
 
@@ -17,6 +21,8 @@ func NewManager() *Manager {
 
 // GetOperation fetches the operation with corresponding pid.
 func (m *Manager) GetOperation(pid string) (*Operation, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	o, ok := m.operations[pid]
 	return o, ok
 }
@@ -24,7 +30,9 @@ func (m *Manager) GetOperation(pid string) (*Operation, bool) {
 // CancelOperation cancels the active operation and deletes from active operations map.
 // NOTE: does not delete from database or set status to paused.
 func (m *Manager) CancelOperation(pid string) bool {
-	o, ok := m.GetOperation(pid)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.operations[pid]
 	if !ok {
 		return false
 	}
@@ -37,11 +45,22 @@ func (m *Manager) CancelOperation(pid string) bool {
 
 // InsertOperation adds an operation to the actove operations map.
 func (m *Manager) InsertOperation(o *Operation) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.operations[o.ID] = o
 }
 
 // RunOperation starts the index operation from the crrent message in the background.
 func (m *Manager) RunOperation(ctx context.Context, o *Operation) {
 	m.InsertOperation(o)
-	go o.run(ctx)
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.operations[o.ID] == o {
+				delete(m.operations, o.ID)
+			}
+		}()
+		o.run(ctx)
+	}()
 }
