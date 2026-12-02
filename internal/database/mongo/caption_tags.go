@@ -32,10 +32,14 @@ func (c *Client) SetMalayalamCaptionTag(uniqueID string, enabled bool) error {
 // FindMalayalamCaptionTags fetches tags for a bounded movie-result page.
 // Missing IDs are explicitly untagged, not automatically compatible.
 func (c *Client) FindMalayalamCaptionTags(uniqueIDs []string)(map[string]bool,error){
- tagged:=make(map[string]bool)
- if len(uniqueIDs)==0{return tagged,nil}
  ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second)
  defer cancel()
+ return c.FindMalayalamCaptionTagsContext(ctx, uniqueIDs)
+}
+
+func (c *Client) FindMalayalamCaptionTagsContext(ctx context.Context, uniqueIDs []string)(map[string]bool,error){
+ tagged:=make(map[string]bool)
+ if len(uniqueIDs)==0{return tagged,nil}
  cursor,err:=c.db.Collection("MalayalamCaptionTags").Find(ctx,
   bson.M{"_id":bson.M{"$in":uniqueIDs},"manually_tagged":true},
   options.Find().SetProjection(bson.M{"_id":1}))

@@ -62,6 +62,7 @@ func sendRandomWelcome(bot *gotgbot.Bot,ctx *ext.Context)error {
  if err!=nil||len(photos)==0{return StaticCommands(bot,ctx)}
  photo:=photos[rand.Intn(len(photos))]
  welcome:=_app.Config.GetStartMessage(bot.Username)
+ addSurpriseButton(welcome, ctx.EffectiveChat.Type)
  welcome.Format(_app.BasicMessageValues(ctx))
  keyboard:=gotgbot.InlineKeyboardMarkup{InlineKeyboard:button.UnwrapKeyboard(welcome.Keyboard)}
  _,err=bot.SendPhoto(ctx.EffectiveChat.Id,gotgbot.InputFileByID(photo),&gotgbot.SendPhotoOpts{
