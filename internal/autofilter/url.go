@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/Jisin0/autofilterbot/internal/functions"
 )
 
 // URLData wraps the data in a start url from autofilter results.
@@ -26,12 +28,12 @@ func (d URLData) Encode() string {
 
 	s := fmt.Sprintf("f|%s|%d|%s", d.FileUniqueId, d.ChatId, hasShortener)
 
-	return base64.StdEncoding.EncodeToString([]byte(s))
+	return base64.RawURLEncoding.EncodeToString([]byte(s))
 }
 
 // URLDataFromBase64String decodes the base64 encoded string and then parses it.
 func URLDataFromBase64String(input string) (*URLData, error) {
-	b, err := base64.StdEncoding.DecodeString(input)
+	b, err := functions.DecodeStartPayload(input)
 	if err != nil {
 		return nil, err
 	}

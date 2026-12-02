@@ -177,7 +177,7 @@ type RetryData struct {
 
 // Encode encodes it to a base64 string.
 func (d *RetryData) Encode() string {
-	return base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("r_%d_%d", d.ChatId, d.MessageId)))
+	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("r_%d_%d", d.ChatId, d.MessageId)))
 }
 
 // RetryDataFromString converts start data into RetryData structure.

@@ -58,7 +58,7 @@ func FsubAdminDashboard(bot *gotgbot.Bot, ctx *ext.Context) error {
   fmt.Sprintf("Membership-gate attempts: %d | Passed: %d | Blocked: %d | Errors: %d",stats.Checks,stats.Passed,stats.Blocked,stats.Errors),
   fmt.Sprintf("Telegram membership checks: %d | API errors: %d",stats.MembershipChecks,stats.MembershipErrors),
   fmt.Sprintf("Join prompts: %d | Retry actions: %d | Join requests observed: %d",stats.JoinPrompts,stats.Retries,stats.JoinRequests),
-  "Counters reset when the bot restarts; no user identities are stored.",
+  "These anonymous counters reset when the bot restarts.",
   "Use /checkfsub to recheck channel permissions.")
  text:=strings.Join(lines,"\n")
  if len(text)>3900{text=string([]rune(text)[:3900])+"\n…"}

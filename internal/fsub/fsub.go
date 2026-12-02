@@ -9,6 +9,7 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/config"
 	"github.com/Jisin0/autofilterbot/internal/database/mongo"
 	"github.com/Jisin0/autofilterbot/internal/format"
+	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -22,12 +23,7 @@ type FsubChannel struct {
 	model.Channel
 }
 
-// IsJoined reports wether the user is a member of the channel.
-//
-// - bot: bot client to make api requests.
-// - userId: id of user to check for.
-//
-// NOTE: If some error other than "user not found" occurs during api call function returns true and error.
+// IsMember verifies current channel membership with Telegram.
 func IsMember(bot *gotgbot.Bot, chatId, userId int64) (bool, error) {
 	member, err := bot.GetChatMember(chatId, userId, nil)
 	if err != nil {
@@ -35,19 +31,26 @@ func IsMember(bot *gotgbot.Bot, chatId, userId int64) (bool, error) {
 			return false, nil
 		}
 
-		// if other error returns true with error
 		return false, fmt.Errorf("fsub: failed to get chat member: %w", err)
 	}
 
-	switch m := member.(type) {
-	case nil:
+	if member == nil {
 		return false, fmt.Errorf("fsub: Telegram returned no membership state")
-	case gotgbot.ChatMemberLeft, gotgbot.ChatMemberBanned:
+	}
+	if recent, exists := recentMembershipUpdates.Load(membershipKey{chatId, userId}); exists && !recent.(membershipUpdate).joined {
 		return false, nil
+	}
+	return isJoined(member), nil
+}
+
+func isJoined(member gotgbot.ChatMember) bool {
+	switch m := member.(type) {
+	case gotgbot.ChatMemberOwner, gotgbot.ChatMemberAdministrator, gotgbot.ChatMemberMember:
+		return true
 	case gotgbot.ChatMemberRestricted:
-		return m.IsMember, nil
+		return m.IsMember
 	default:
-		return true, nil
+		return false
 	}
 }
 
@@ -206,7 +209,7 @@ func RetryDeepLink(username string, args []string) string {
 	if len(args) < 2 || args[1] == "" {
 		return fmt.Sprintf("https://t.me/%s?start", username)
 	}
-	raw := strings.TrimPrefix(args[1], "Retry_")
+	raw := functions.NormalizeStartPayload(strings.TrimPrefix(args[1], "Retry_"))
 	if len(raw)+len("Retry_") <= 64 {
 		return fmt.Sprintf("https://t.me/%s?start=Retry_%s", username, raw)
 	}

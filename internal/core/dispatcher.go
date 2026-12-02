@@ -129,6 +129,8 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(exthandlers.NewAllUpdates(EditedMovieCaption), miscHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewAllUpdates(LogUpdate), miscHandlerGroup)
 
+	d.AddHandlerToGroup(handlers.NewChatMember(nil, HandleForceSubMembershipUpdate), joinRequestGroup)
+
 	return d
 }
 
