@@ -99,6 +99,10 @@ func TestTelegramMembershipDeliveryAndAdminGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectReply("https://t.me/fixture")
+	if err := CheckFsubAdmin(bot, contextFor(100, "private", "/checkfsub")); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Join required for Channel 1")
 	joined.Store(true)
 	if err := retryForceSubscribe(bot, callback); err != nil {
 		t.Fatal(err)
