@@ -146,32 +146,32 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 
 	text := format.KeyValueFormat(app.GetConfig().GetFsubText(), app.BasicMessageValues(ctx))
 	if pendingApproval {
-		text += "\n\nA join request must be approved by the channel admin before Retry can send your file."
+		text += "\n\nA join request must be approved by the channel admin before Get Files can send your file."
 	}
 
-	retryButton := gotgbot.InlineKeyboardButton{Text: "ʀᴇᴛʀʏ 🔃"}
+	downloadButton := gotgbot.InlineKeyboardButton{Text: getFilesLabel}
 
 	switch {
 	case ctx.Message != nil:
 		// Retain the original deep-link payload if one was supplied. Never index
 		// Args()[1] on /start without an argument.
 		args := ctx.Args()
-		retryButton.CallbackData = RetryCallbackData(args)
-		if ctx.Message.Chat.Type != "private" || retryButton.CallbackData == "" {
-			retryButton.CallbackData = ""
-			retryButton.Url = RetryDeepLink(bot.Username, args)
+		downloadButton.CallbackData = RetryCallbackData(args)
+		if ctx.Message.Chat.Type != "private" || downloadButton.CallbackData == "" {
+			downloadButton.CallbackData = ""
+			downloadButton.Url = RetryDeepLink(bot.Username, args)
 		}
 	case ctx.CallbackQuery != nil:
-		retryButton.CallbackData = ctx.CallbackQuery.Data
+		downloadButton.CallbackData = ctx.CallbackQuery.Data
 	case ctx.InlineQuery != nil:
-		retryButton.SwitchInlineQueryCurrentChat = &ctx.InlineQuery.Query
+		downloadButton.SwitchInlineQueryCurrentChat = &ctx.InlineQuery.Query
 	}
 
 	metricsJoinPrompts.Add(1)
 	btns = append(btns,
 		[]gotgbot.InlineKeyboardButton{
 			button.Close(userID),
-			retryButton,
+			downloadButton,
 		})
 
 	if ctx.InlineQuery != nil {
@@ -192,18 +192,32 @@ func CheckFsub(app appPreview, bot *gotgbot.Bot, ctx *ext.Context) (bool, error)
 		return false, pkgerrors.Wrap(err, "fsub: failed to answer inline query: ")
 	}
 
+	markup := gotgbot.InlineKeyboardMarkup{InlineKeyboard: btns}
+	if c := ctx.CallbackQuery; c != nil && c.Message != nil &&
+		c.Message.GetChat().Type == "private" && c.Message.GetChat().Id == userID &&
+		strings.HasPrefix(downloadButton.CallbackData, RetryCallbackPrefix) {
+		messageID := c.Message.GetMessageId()
+		_, _, err := bot.EditMessageText(text, &gotgbot.EditMessageTextOpts{
+			ChatId: userID, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: markup,
+		})
+		if err == nil || strings.Contains(err.Error(), "message is not modified") {
+			rememberDownloadPrompt(userID, messageID, downloadButton)
+			return false, nil
+		}
+	}
+
 	prompt, err := bot.SendMessage(chatID,
 		text,
 		&gotgbot.SendMessageOpts{
 			ParseMode:   gotgbot.ParseModeHTML,
-			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: btns},
+			ReplyMarkup: markup,
 		},
 	)
 
 	if err == nil && prompt != nil && chatID == userID &&
 		((ctx.Message != nil && ctx.Message.Chat.Type == "private" && len(ctx.Args()) > 1) ||
-			strings.HasPrefix(retryButton.CallbackData, RetryCallbackPrefix)) {
-		rememberDownloadPrompt(userID, prompt.MessageId, retryButton)
+			strings.HasPrefix(downloadButton.CallbackData, RetryCallbackPrefix)) {
+		rememberDownloadPrompt(userID, prompt.MessageId, downloadButton)
 	}
 	return false, pkgerrors.Wrap(err, "fsub: send fsub message failed: ")
 }
