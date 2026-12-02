@@ -1,6 +1,7 @@
 package core
 
 import (
+ "github.com/Jisin0/autofilterbot/internal/fsub"
 	"fmt"
 	"runtime/debug"
 	"strings"
@@ -119,6 +120,8 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("card"), MovieCardCallback), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("browse"), BrowseCallback), callbackQueryGroup)
  d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("surprise|"), SurpriseMovieCallback), callbackQueryGroup)
+
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(fsub.CheckCallbackPrefix), retryForceSubscribe), callbackQueryGroup)
 
 	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(env.Int64s("FILE_CHANNELS")), NewFile), miscHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, MarkForwardedMalayalam), miscHandlerGroup)
