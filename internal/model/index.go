@@ -5,6 +5,19 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
+type IndexIssue struct {
+	PostID int64  `bson:"post"`
+	Reason string `bson:"reason"`
+}
+
+type IndexOutcomes struct {
+	Duplicate   int          `bson:"duplicate"`
+	Empty       int          `bson:"empty"`
+	Unsupported int          `bson:"unsupported"`
+	Errors      int          `bson:"errors"`
+	Issues      []IndexIssue `bson:"issues,omitempty"`
+}
+
 // Index is data about an index operation.
 type Index struct {
 	// Unique id of operation.
@@ -20,7 +33,11 @@ type Index struct {
 	// Number of files successfully saved.
 	Saved int `json:"saved,omitempty" bson:"saved,omitempty"`
 	// Messages failed to save.
-	Failed int `json:"failed,omitempty" bson:"failed,omitempty"`
+	Failed      int           `json:"failed,omitempty" bson:"failed,omitempty"`
+	Outcomes    IndexOutcomes `bson:"outcomes,omitempty"`
+	RetryPosts  []int64       `bson:"retry_posts,omitempty"`
+	RetrySource string        `bson:"retry_source,omitempty"`
+	ReportReady bool          `bson:"report_ready,omitempty"`
 	// Indicates whether the operation is paused.
 	IsPaused bool `json:"is_paused,omitempty" bson:"is_paused,omitempty"`
 
@@ -35,6 +52,7 @@ const (
 	IndexCharPause  = "p"
 	IndexCharCancel = "c"
 	IndexCharModify = "m"
+	IndexCharRetry  = "r"
 )
 
 // PauseButton returns a keyboard button that can be used to pase the operation.
