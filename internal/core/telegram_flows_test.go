@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Jisin0/autofilterbot/internal/app"
@@ -17,10 +18,25 @@ import (
 )
 
 func TestTelegramDeliveryWithoutSubscriptionAndAdminGuards(t *testing.T) {
+	var membership atomic.Int32
 	const message = `{"ok":true,"result":{"message_id":1,"chat":{"id":100,"type":"private"},"date":1}}`
 	replies := make(chan string, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch path.Base(r.URL.Path) {
+		case "getChatMember":
+			if r.FormValue("chat_id") != "-10001" || r.FormValue("user_id") != "100" {
+				t.Error("membership check used the wrong channel or user")
+			}
+			switch membership.Load() {
+			case 1:
+				fmt.Fprint(w, `{"ok":true,"result":{"status":"member","user":{"id":100,"first_name":"Tester"}}}`)
+			case 2:
+				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`)
+			default:
+				fmt.Fprint(w, `{"ok":true,"result":{"status":"left","user":{"id":100,"first_name":"Tester"}}}`)
+			}
+		case "createChatInviteLink":
+			fmt.Fprint(w, `{"ok":true,"result":{"invite_link":"https://t.me/+fixture","creates_join_request":false}}`)
 		case "sendMessage", "editMessageReplyMarkup":
 			replies <- r.FormValue("text") + r.FormValue("reply_markup")
 			fmt.Fprint(w, message)
@@ -86,6 +102,28 @@ func TestTelegramDeliveryWithoutSubscriptionAndAdminGuards(t *testing.T) {
 		Data:    legacyDownloadPrefix + batch,
 		Message: &gotgbot.Message{MessageId: 1, Chat: gotgbot.Chat{Id: 100, Type: "private"}},
 	}}, nil)
+	if err := resumeLegacyDownload(bot, callback); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Fetching Media")
+	expectReply("copied 42")
+
+	_app.downloadSubscription.channelID = -10001
+	privateRequest := contextFor(100, "private", "/start "+batch)
+	if err := sendStartPayload(bot, privateRequest, 100, batch); err != nil {
+		t.Fatal(err)
+	}
+	expectReply(`"text":"Join Channel","url":"https://t.me/+fixture"`)
+	if err := resumeLegacyDownload(bot, callback); err != nil {
+		t.Fatal(err)
+	}
+	expectReply(`"text":"Try Again","callback_data":"checksub|` + batch)
+	membership.Store(2)
+	if err := sendStartPayload(bot, privateRequest, 100, batch); err != nil {
+		t.Fatal(err)
+	}
+	expectReply("Telegram could not verify your membership")
+	membership.Store(1)
 	if err := resumeLegacyDownload(bot, callback); err != nil {
 		t.Fatal(err)
 	}

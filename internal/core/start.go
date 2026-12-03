@@ -17,6 +17,7 @@ const (
 	legacyDownloadPrefix = "checksub|"
 	DataPrefixFile       = 'f'
 	DataPrefixBatch      = 'b'
+	DataPrefixResultPage = 'a'
 	DataPrefixRetry      = 'r'
 )
 
@@ -49,13 +50,15 @@ func resumeLegacyDownload(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	token := strings.TrimPrefix(callback.Data, legacyDownloadPrefix)
 	data, err := functions.DecodeStartPayload(token)
-	if err != nil || len(data) == 0 || (data[0] != DataPrefixFile && data[0] != DataPrefixBatch) {
+	if err != nil || len(data) == 0 || (data[0] != DataPrefixFile && data[0] != DataPrefixBatch && data[0] != DataPrefixResultPage) {
 		_, err := callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{
 			Text: "This download button is invalid. Open the file again from a fresh search.", ShowAlert: true,
 		})
 		return err
 	}
-	_, _ = callback.Answer(bot, nil)
+	if _app.downloadSubscription.channelID == 0 && data[0] != DataPrefixResultPage {
+		_, _ = callback.Answer(bot, nil)
+	}
 	return sendStartPayload(bot, ctx, callback.From.Id, token)
 }
 
@@ -73,7 +76,14 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 		_app.Log.Warn("start: decoded an empty deep-link payload")
 		return nil
 	}
+	if (data[0] == DataPrefixFile || data[0] == DataPrefixBatch) &&
+		!_app.downloadSubscription.allowDownload(bot, ctx, payload) {
+		return nil
+	}
+
 	switch data[0] {
+	case DataPrefixResultPage:
+		return sendResultPage(bot, ctx, data[1:], payload)
 	case DataPrefixFile:
 		d, err := autofilter.URLDataFromString(data)
 		if err != nil {
