@@ -16,7 +16,7 @@ import (
 
 var forwardingFiles atomic.Bool
 
-// ForwardFiles forwards an explicit range of channel posts to a destination.
+// ForwardFiles copies an explicit range of channel posts to a destination.
 func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 	m := ctx.Message
 	if m == nil || m.Chat.Type != "private" || !_app.AuthAdmin(ctx) {
@@ -29,7 +29,7 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	args := strings.Fields(m.Text)
 	if len(args) != 3 && len(args) != 4 {
-		return reply("Usage: /forwardfiles <destination @username or -100 ID> <first post link> [last post link]\nTo forward the entire channel through its latest post, use: /forwardfiles <destination> all <latest post link>\nForwardable text posts are included.")
+		return reply("Usage: /forwardfiles <destination @username or -100 ID> <first post link> [last post link]\nTo copy the entire channel through its latest post, use: /forwardfiles <destination> all <latest post link>\nCopyable text posts are included.")
 	}
 
 	var destination *gotgbot.ChatFullInfo
@@ -78,16 +78,17 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return reply("The last post must be at or after the first post.")
 	}
 	if !forwardingFiles.CompareAndSwap(false, true) {
-		return reply("A channel forward is already running. Try again when it finishes.")
+		return reply("A channel copy is already running. Try again when it finishes.")
 	}
-	if err := reply(fmt.Sprintf("Forwarding post IDs %d through %d to %s.", start, end, destination.Title)); err != nil {
+	if err := reply(fmt.Sprintf("Copying post IDs %d through %d to %s.", start, end, destination.Title)); err != nil {
 		forwardingFiles.Store(false)
 		return err
 	}
 
 	go func() {
 		defer forwardingFiles.Store(false)
-		const batchSize = 100
+		const batchSize = 5
+		opts := &gotgbot.CopyMessagesOpts{DisableNotification: true, RequestOpts: &gotgbot.RequestOpts{Timeout: 60 * time.Second}}
 		var sent int64
 		for next := start; next <= end; next += batchSize {
 			last := min(next+batchSize-1, end)
@@ -96,9 +97,10 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 				ids = append(ids, id)
 			}
 
-			var forwarded []gotgbot.MessageId
+			var copied []gotgbot.MessageId
+			var err error
 			for {
-				forwarded, err = bot.ForwardMessagesWithContext(_app.Ctx, destination.Id, source.Id, ids, nil)
+				copied, err = bot.CopyMessagesWithContext(_app.Ctx, destination.Id, source.Id, ids, opts)
 				wait, limited := functions.AsFloodWait(err)
 				if !limited {
 					break
@@ -114,15 +116,15 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 			if err != nil {
 				var telegramErr *gotgbot.TelegramError
 				if !errors.As(err, &telegramErr) || telegramErr.Code != 400 ||
-					!strings.Contains(strings.ToLower(err.Error()), "message to forward not found") {
-					_ = reply(fmt.Sprintf("Stopped after forwarding %d posts. Telegram could not confirm post IDs %d–%d. Check the destination before resuming to avoid duplicates.\n%s", sent, next, last, err))
+					!strings.Contains(strings.ToLower(telegramErr.Description), "message to copy not found") {
+					_ = reply(fmt.Sprintf("Stopped after copying %d posts. Telegram could not confirm post IDs %d–%d. Check the destination before resuming to avoid duplicates.", sent, next, last))
 					return
 				}
 			}
-			sent += int64(len(forwarded))
+			sent += int64(len(copied))
 		}
 		total := end - start + 1
-		_ = reply(fmt.Sprintf("Forwarded %d posts to %s. Skipped %d unavailable or non-forwardable post IDs.", sent, destination.Title, total-sent))
+		_ = reply(fmt.Sprintf("Copied %d posts to %s. Skipped %d unavailable or non-copyable post IDs.", sent, destination.Title, total-sent))
 	}()
 	return nil
 }
