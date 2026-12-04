@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -115,7 +116,7 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 			}
 			if err != nil {
 				if !emptyCopyBatch(err) {
-					_ = reply(fmt.Sprintf("Stopped after copying %d posts. Telegram could not confirm post IDs %d–%d. Check the destination before resuming to avoid duplicates.", sent, next, last))
+					_ = reply(fmt.Sprintf("Stopped after copying %d posts. Telegram could not confirm post IDs %d–%d. Check the destination before resuming to avoid duplicates. Reason: %s", sent, next, last, copyFailureReason(err)))
 					return
 				}
 			}
@@ -136,11 +137,22 @@ func emptyCopyBatch(err error) bool {
 	}
 	description := strings.TrimPrefix(strings.ToLower(telegramErr.Description), "bad request: ")
 	switch description {
-	case "message to copy not found", "message to forward not found", "messages can't be forwarded":
+	case "message to copy not found", "message to forward not found", "messages can't be forwarded", "there are no messages to forward":
 		return true
 	default:
 		return false
 	}
+}
+
+func copyFailureReason(err error) string {
+	var telegramErr *gotgbot.TelegramError
+	if errors.As(err, &telegramErr) {
+		return fmt.Sprintf("Telegram API error %d: %s", telegramErr.Code, telegramErr.Description)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "Telegram request timed out"
+	}
+	return "Telegram request failed before confirmation"
 }
 
 func forwardingPostLink(raw string) (*functions.MessageLink, error) {
