@@ -174,7 +174,7 @@ func muxAndUploadSubtitle(bot *gotgbot.Bot, chatID int64, job subtitleJob, subti
 	if strings.EqualFold(filepath.Ext(job.name), ".mkv") {
 		args = append(args, "-map", "0:s?", "-map", "0:t?")
 	}
-	args = append(args, "-c", "copy", "-disposition:s:0", "default", output)
+	args = append(args, "-c", "copy", "-disposition:s", "-default", "-disposition:s:0", "+default", output)
 	if err := exec.CommandContext(ctx, "ffmpeg", args...).Run(); err != nil {
 		return "FFmpeg could not add the subtitles. Check the movie and subtitle files and available disk space."
 	}
