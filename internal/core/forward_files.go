@@ -29,7 +29,7 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	args := strings.Fields(m.Text)
 	if len(args) != 3 && len(args) != 4 {
-		return reply("Usage: /forwardfiles <destination @username or -100 ID> <first post link> [last post link]\nThe selected range includes all forwardable posts, including text.")
+		return reply("Usage: /forwardfiles <destination @username or -100 ID> <first post link> [last post link]\nTo forward the entire channel through its latest post, use: /forwardfiles <destination> all <latest post link>\nForwardable text posts are included.")
 	}
 
 	var destination *gotgbot.ChatFullInfo
@@ -43,7 +43,12 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return reply("I couldn't resolve the destination channel. Check its @username or -100 ID and make sure the bot has permission to post there.")
 	}
 
-	first, err := forwardingPostLink(args[2])
+	wholeChannel := len(args) == 4 && args[2] == "all"
+	firstLink := args[2]
+	if wholeChannel {
+		firstLink = args[3]
+	}
+	first, err := forwardingPostLink(firstLink)
 	if err != nil {
 		return reply("Use a valid Telegram link to the first source post.")
 	}
@@ -55,8 +60,10 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return reply("Choose a destination channel different from the source.")
 	}
 
-	end := first.MessageId
-	if len(args) == 4 {
+	start, end := first.MessageId, first.MessageId
+	if wholeChannel {
+		start = 1
+	} else if len(args) == 4 {
 		last, err := forwardingPostLink(args[3])
 		if err != nil {
 			return reply("Use a valid Telegram link to the last source post.")
@@ -67,33 +74,57 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		end = last.MessageId
 	}
-	if end < first.MessageId || end-first.MessageId >= 100 {
-		return reply("Choose an ascending range of up to 100 post IDs.")
+	if end < start {
+		return reply("The last post must be at or after the first post.")
 	}
 	if !forwardingFiles.CompareAndSwap(false, true) {
 		return reply("A channel forward is already running. Try again when it finishes.")
 	}
-	defer forwardingFiles.Store(false)
+	if err := reply(fmt.Sprintf("Forwarding post IDs %d through %d to %s.", start, end, destination.Title)); err != nil {
+		forwardingFiles.Store(false)
+		return err
+	}
 
-	ids := make([]int64, 0, end-first.MessageId+1)
-	for id := first.MessageId; id <= end; id++ {
-		ids = append(ids, id)
-	}
-	forwarded, err := bot.ForwardMessagesWithContext(_app.Ctx, destination.Id, source.Id, ids, nil)
-	if wait, ok := functions.AsFloodWait(err); ok && wait.Duration <= 15 {
-		timer := time.NewTimer(time.Duration(wait.Duration) * time.Second)
-		defer timer.Stop()
-		select {
-		case <-_app.Ctx.Done():
-			return _app.Ctx.Err()
-		case <-timer.C:
-			forwarded, err = bot.ForwardMessagesWithContext(_app.Ctx, destination.Id, source.Id, ids, nil)
+	go func() {
+		defer forwardingFiles.Store(false)
+		const batchSize = 100
+		var sent int64
+		for next := start; next <= end; next += batchSize {
+			last := min(next+batchSize-1, end)
+			ids := make([]int64, 0, last-next+1)
+			for id := next; id <= last; id++ {
+				ids = append(ids, id)
+			}
+
+			var forwarded []gotgbot.MessageId
+			for {
+				forwarded, err = bot.ForwardMessagesWithContext(_app.Ctx, destination.Id, source.Id, ids, nil)
+				wait, limited := functions.AsFloodWait(err)
+				if !limited {
+					break
+				}
+				timer := time.NewTimer(time.Duration(wait.Duration) * time.Second)
+				select {
+				case <-_app.Ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+			if err != nil {
+				var telegramErr *gotgbot.TelegramError
+				if !errors.As(err, &telegramErr) || telegramErr.Code != 400 ||
+					!strings.Contains(strings.ToLower(err.Error()), "message to forward not found") {
+					_ = reply(fmt.Sprintf("Stopped after forwarding %d posts. Telegram could not confirm post IDs %d–%d. Check the destination before resuming to avoid duplicates.\n%s", sent, next, last, err))
+					return
+				}
+			}
+			sent += int64(len(forwarded))
 		}
-	}
-	if err != nil {
-		return reply(fmt.Sprintf("Telegram couldn't confirm the forward. Check the destination before retrying.\n%s", err))
-	}
-	return reply(fmt.Sprintf("Forwarded %d of %d selected post IDs to %s. Skipped %d unavailable or non-forwardable posts.", len(forwarded), len(ids), destination.Title, len(ids)-len(forwarded)))
+		total := end - start + 1
+		_ = reply(fmt.Sprintf("Forwarded %d posts to %s. Skipped %d unavailable or non-forwardable post IDs.", sent, destination.Title, total-sent))
+	}()
+	return nil
 }
 
 func forwardingPostLink(raw string) (*functions.MessageLink, error) {
