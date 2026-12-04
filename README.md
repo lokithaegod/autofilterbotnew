@@ -51,6 +51,10 @@ The variables below can be configured by setting them as environment variables, 
 - `APP_ID`    : Telegram MTProto App ID from my.telegram.org.
 - `APP_HASH`    : Telegram MTProto App Hash from my.telegram.org.
 
+## Owner-only subtitle muxing
+
+See [movie subtitle setup](docs/subtitle-muxing.md) for the optional `/softmux` command.
+
 ## Deploy
 Deploy your bot to any server or vps of choice. The project comes with a plethera of pre-built platform-specific configurations.
 
