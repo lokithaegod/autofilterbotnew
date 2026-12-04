@@ -114,9 +114,7 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 				}
 			}
 			if err != nil {
-				var telegramErr *gotgbot.TelegramError
-				if !errors.As(err, &telegramErr) || telegramErr.Code != 400 ||
-					!strings.Contains(strings.ToLower(telegramErr.Description), "message to copy not found") {
+				if !emptyCopyBatch(err) {
 					_ = reply(fmt.Sprintf("Stopped after copying %d posts. Telegram could not confirm post IDs %d–%d. Check the destination before resuming to avoid duplicates.", sent, next, last))
 					return
 				}
@@ -127,6 +125,22 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_ = reply(fmt.Sprintf("Copied %d posts to %s. Skipped %d unavailable or non-copyable post IDs.", sent, destination.Title, total-sent))
 	}()
 	return nil
+}
+
+// Telegram implements copyMessages through its internal forwarding API.
+// It can return a forwarding error even though the bot requested a copy.
+func emptyCopyBatch(err error) bool {
+	var telegramErr *gotgbot.TelegramError
+	if !errors.As(err, &telegramErr) || telegramErr.Code != 400 {
+		return false
+	}
+	description := strings.TrimPrefix(strings.ToLower(telegramErr.Description), "bad request: ")
+	switch description {
+	case "message to copy not found", "message to forward not found", "messages can't be forwarded":
+		return true
+	default:
+		return false
+	}
 }
 
 func forwardingPostLink(raw string) (*functions.MessageLink, error) {
