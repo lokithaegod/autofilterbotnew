@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"runtime/debug"
 	"strings"
 
@@ -17,7 +18,8 @@ import (
 )
 
 const (
-	autofilterHandlerGroup = iota + 1
+	subtitleHandlerGroup = iota
+	autofilterHandlerGroup
 	commandHandlerGroup
 	callbackQueryGroup
 	miscHandlerGroup
@@ -48,6 +50,11 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 			log.Error("panic recovered", logFields...)
 		},
 	})
+
+	if muxer := newSubtitleMuxer(os.Getenv("SUBTITLE_OWNER_ID")); muxer != nil {
+		d.AddHandlerToGroup(handlers.NewCommand("softmux", muxer.start), subtitleHandlerGroup)
+		d.AddHandlerToGroup(handlers.NewMessage(muxer.isSubtitleReply, muxer.receive), subtitleHandlerGroup)
+	}
 
 	d.AddHandlerToGroup(handlers.NewMessage(message.Supergroup, Autofilter), autofilterHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, PrivateLastFile), autofilterHandlerGroup)

@@ -76,7 +76,9 @@ func Run(opts RunAppOptions) {
 		logger.Fatal("bot token not provided")
 	}
 
-	polling := &pollingClient{BotClient: &gotgbot.BaseBotClient{}}
+	polling := &pollingClient{BotClient: &gotgbot.BaseBotClient{
+		DefaultRequestOpts: &gotgbot.RequestOpts{APIURL: os.Getenv("TELEGRAM_BOT_API_URL")},
+	}}
 	bot, err := gotgbot.NewBot(botToken, &gotgbot.BotOpts{BotClient: polling})
 	if err != nil {
 		logger.Fatal("create bot failed", zap.Error(err))
