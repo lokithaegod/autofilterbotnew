@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
 import getpass
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -113,6 +114,56 @@ async def softmux(video, subtitles, output):
             await process.wait()
 
 
+async def inspect_media(*args):
+    process = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(15):
+            output, _ = await process.communicate()
+        if process.returncode:
+            raise RuntimeError(f"{args[0]} could not read the media.")
+        return output
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+async def save_thumbnail(bot, image, destination):
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        work = Path(directory)
+        source = await bot.download_media(image, file=str(work / "image"))
+        if not source:
+            raise RuntimeError("Could not download the image.")
+        output = work / "thumbnail.jpg"
+        for size in (320, 240, 160):
+            await inspect_media(
+                "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", source,
+                "-frames:v", "1", "-vf", f"scale={size}:{size}:force_original_aspect_ratio=decrease",
+                "-q:v", "8", "-threads", "1", str(output),
+            )
+            if 0 < output.stat().st_size < 20_000:
+                output.replace(destination)
+                return
+    raise RuntimeError("Could not make a small enough JPEG thumbnail.")
+
+
+async def video_attribute(path):
+    data = await inspect_media(
+        "ffprobe", "-v", "error", "-select_streams", "V:0",
+        "-show_entries", "stream=width,height:format=duration", "-of", "json", str(path),
+    )
+    video = json.loads(data)
+    stream = video["streams"][0]
+    duration = video.get("format", {}).get("duration", "0")
+    return types.DocumentAttributeVideo(
+        duration=float(duration) if duration != "N/A" else 0,
+        w=stream["width"], h=stream["height"],
+    )
+
+
 async def main():
     if shutil.which("ffmpeg") is None:
         raise SystemExit("Install FFmpeg first with pkg install ffmpeg.")
@@ -120,10 +171,12 @@ async def main():
     api_hash = getpass.getpass("Telegram API hash: ").strip()
     token = getpass.getpass("BotFather token for the separate mux bot: ").strip()
     owner = int(input("Your numeric Telegram user ID (ADMINS in your autofilter bot): ").strip())
-    if api_id <= 0 or owner <= 0 or not api_hash or not token:
+    bot_id, separator, secret = token.partition(":")
+    if api_id <= 0 or owner <= 0 or not api_hash or not (bot_id.isascii() and bot_id.isdecimal() and separator and secret):
         raise SystemExit("Enter a valid API ID, API hash, bot token and Telegram user ID.")
 
     bot = TelegramClient(MemorySession(), api_id, api_hash)
+    thumbnail = Path.home() / ".config" / "phone-softmux" / bot_id / "thumbnail.jpg"
     pending = None
     prompting = asyncio.Lock()
     active = None
@@ -159,10 +212,18 @@ async def main():
                         retry_file = (retained, filename)
                     await progress.show("Uploading the finished MKV…")
                 retained, upload_name = retry_file
+                attributes = [types.DocumentAttributeFilename(upload_name)]
+                thumb = None
+                if thumbnail.is_file():
+                    try:
+                        attributes.append(await video_attribute(retained))
+                        thumb = str(thumbnail)
+                    except (OSError, TimeoutError, ValueError, RuntimeError, KeyError, IndexError) as exc:
+                        print(f"Could not prepare the thumbnail: {type(exc).__name__}", flush=True)
                 async with progress.transfer("Uploading the finished MKV…", retained.stat().st_size) as update:
                     await bot.send_file(
                         event.chat_id, str(retained), force_document=True, reply_to=event.id,
-                        attributes=[types.DocumentAttributeFilename(upload_name)],
+                        attributes=attributes, thumb=thumb,
                         progress_callback=update,
                     )
                     retry_file = None
@@ -213,8 +274,31 @@ async def main():
                 pending = None
                 active = asyncio.create_task(run_job(event))
             return
+        if command in ("/setthumb", "/clearthumb"):
+            if running or prompting.locked():
+                await event.reply("Wait for the current job to finish before changing the thumbnail.")
+                return
+            async with prompting:
+                if command == "/clearthumb":
+                    thumbnail.unlink(missing_ok=True)
+                    await event.reply("Saved thumbnail removed.")
+                    return
+                image = await event.get_reply_message()
+                mime = (image.file.mime_type or "") if image and image.file else ""
+                if not mime.startswith("image/"):
+                    await event.reply("Send an image here, then reply to that image with /setthumb.")
+                    return
+                try:
+                    async with asyncio.timeout(60):
+                        await save_thumbnail(bot, image, thumbnail)
+                except (errors.RPCError, OSError, TimeoutError, RuntimeError) as exc:
+                    print(f"Thumbnail save failed: {type(exc).__name__}", flush=True)
+                    await event.reply("Could not save that image as a thumbnail. Try a JPEG or PNG.")
+                    return
+                await event.reply("Thumbnail saved for future MKV uploads. Use /clearthumb to remove it.")
+            return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to stop a job or /retry to upload a saved MKV.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to stop a job or /retry to upload a saved MKV. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it.")
             return
 
         if command == "/softmux":

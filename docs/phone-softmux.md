@@ -26,3 +26,7 @@ Keep Termux running during a job. Android can stop long-running background tasks
 The bot edits its Telegram status message about every five seconds during transfers with the progress bar, transferred size, recent transfer speed, and estimated time remaining. If no bytes arrived since the previous update, it shows 0 KB/s and waits for data. It also shows a status while FFmpeg adds the subtitles. If you already installed the script, finish any active job, stop it with Ctrl+C, then rerun the curl and python commands above to update it.
 
 Send `/cancel` to stop a job or cancel a subtitle request. If the MKV was already created, you can send `/retry` to start the upload again without downloading or muxing the movie again. The bot keeps one finished MKV for retry while the script runs. The bot removes the downloaded movie and subtitle after muxing. Five minutes after a successful upload, it removes the bot's local MKV copy. The Telegram message and file stay in the chat. A failed or cancelled upload can be retried until a new movie job starts or the script exits. Stopping the script also clears its temporary files.
+
+## Set a default upload thumbnail
+
+Send a photo to the bot and reply to it with `/setthumb`. The bot saves a small JPEG on the phone for future MKV uploads, including retries, and keeps it across restarts. Reply to another photo with `/setthumb` to replace it or send `/clearthumb` to remove it. This applies to new Telegram uploads.
