@@ -1,6 +1,7 @@
 """Owner-only Telegram softmux bot for Android Termux."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import timedelta
 import getpass
 from pathlib import Path
@@ -16,6 +17,7 @@ from telethon.sessions import MemorySession
 MAX_UPLOAD = 2_000_000_000
 STORAGE_BUFFER = 64_000_000
 CLEANUP_DELAY = 5 * 60
+PROGRESS_INTERVAL = 5
 VIDEO_TYPES = {".mp4", ".mkv"}
 SUBTITLE_TYPES = {".srt", ".ass"}
 
@@ -51,31 +53,43 @@ class JobProgress:
             # A failed status edit should never stop a movie transfer.
             pass
 
-    def transfer(self, label):
-        started = time.monotonic()
-        next_update = started
+    @asynccontextmanager
+    async def transfer(self, label, total=0):
+        current = 0
 
-        async def update(current, total):
-            nonlocal next_update
-            if total <= 0:
-                return
-            current = min(max(0, current), total)
-            now = time.monotonic()
-            if current < total and now < next_update:
-                return
-            next_update = now + 5
-            percent = int(current * 100 // total)
-            filled = percent // 10
-            bar = "█" * filled + "░" * (10 - filled)
-            amount = f"{current / 1_000_000:.1f} / {total / 1_000_000:.1f} MB"
-            elapsed = now - started
-            if elapsed >= 1 and current > 0 and current < total:
-                speed = current / elapsed
-                remaining = timedelta(seconds=round((total - current) / speed))
-                amount += f" · {speed / 1_000:.0f} KB/s · ETA {remaining}"
-            await self.show(f"{label}\n{bar} {percent}%\n{amount}")
+        def update(transferred, size):
+            nonlocal current, total
+            current = transferred
+            total = size or total
 
-        return update
+        async def report():
+            previous_time = time.monotonic()
+            previous_bytes = 0
+            while True:
+                await asyncio.sleep(PROGRESS_INTERVAL)
+                now = time.monotonic()
+                transferred = current
+                speed = max(0, transferred - previous_bytes) / (now - previous_time)
+                previous_bytes, previous_time = transferred, now
+                status = f"{transferred / 1_000_000:.1f} MB · {speed / 1_000:.0f} KB/s (recent)"
+                if total > 0:
+                    percent = min(100, int(transferred * 100 / total))
+                    filled = percent // 10
+                    bar = "█" * filled + "░" * (10 - filled)
+                    status = f"{bar} {percent}%\n{transferred / 1_000_000:.1f} / {total / 1_000_000:.1f} MB · {speed / 1_000:.0f} KB/s (recent)"
+                    if speed > 0 and transferred < total:
+                        remaining = timedelta(seconds=round((total - transferred) / speed))
+                        status += f" · ETA {remaining}"
+                if speed == 0 and (not total or transferred < total):
+                    status += "\nWaiting for data…"
+                await self.show(f"{label}\n{status}")
+
+        reporter = asyncio.create_task(report())
+        try:
+            yield update
+        finally:
+            reporter.cancel()
+            await asyncio.gather(reporter, return_exceptions=True)
 
 
 async def softmux(video, subtitles, output):
@@ -128,11 +142,9 @@ async def main():
                         work = Path(directory)
                         video = work / ("movie" + extension(movie))
                         subtitles = work / ("subtitles" + subtitle_type)
-                        if not await bot.download_media(
-                            movie, file=str(video),
-                            progress_callback=progress.transfer("Downloading the movie…"),
-                        ):
-                            raise RuntimeError("Could not download the movie.")
+                        async with progress.transfer("Downloading the movie…", movie.file.size or 0) as update:
+                            if not await bot.download_media(movie, file=str(video), progress_callback=update):
+                                raise RuntimeError("Could not download the movie.")
                         await progress.show("Downloading the subtitles…")
                         if not await bot.download_media(event.message, file=str(subtitles)):
                             raise RuntimeError("Could not download the subtitles.")
@@ -147,13 +159,14 @@ async def main():
                         retry_file = (retained, filename)
                     await progress.show("Uploading the finished MKV…")
                 retained, upload_name = retry_file
-                await bot.send_file(
-                    event.chat_id, str(retained), force_document=True, reply_to=event.id,
-                    attributes=[types.DocumentAttributeFilename(upload_name)],
-                    progress_callback=progress.transfer("Uploading the finished MKV…"),
-                )
-                retry_file = None
-                asyncio.get_running_loop().call_later(CLEANUP_DELAY, retained.unlink, True)
+                async with progress.transfer("Uploading the finished MKV…", retained.stat().st_size) as update:
+                    await bot.send_file(
+                        event.chat_id, str(retained), force_document=True, reply_to=event.id,
+                        attributes=[types.DocumentAttributeFilename(upload_name)],
+                        progress_callback=update,
+                    )
+                    retry_file = None
+                    asyncio.get_running_loop().call_later(CLEANUP_DELAY, retained.unlink, True)
         except asyncio.CancelledError:
             if progress is not None:
                 detail = " Use /retry to upload the finished MKV again." if retry_file else ""
