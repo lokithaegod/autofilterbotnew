@@ -2,6 +2,8 @@ package model
 
 import (
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
@@ -42,17 +44,37 @@ type SendFileOpts struct {
 	Keyboard [][]gotgbot.InlineKeyboardButton
 }
 
-// Send sends the file to chatId with given caption, markup and html parse mode.
+const cineBuddySubtitleCredit = "Subtitle : Malayalam Subtitles ✅\nMuxed By @Cine_budd_y"
+
+func (f *File) deliveryCaption(caption string) string {
+	if f.Caption == nil || !strings.Contains(strings.ReplaceAll(*f.Caption, "\r\n", "\n"), cineBuddySubtitleCredit) ||
+		strings.Contains(caption, cineBuddySubtitleCredit) {
+		return caption
+	}
+	if caption == "" {
+		return cineBuddySubtitleCredit
+	}
+	withCredit := cineBuddySubtitleCredit + "\n\n" + caption
+	// Telegram rejects oversized captions. Keep the full credit if a custom
+	// delivery template leaves insufficient room.
+	if utf8.RuneCountInString(withCredit) > 1024 {
+		return cineBuddySubtitleCredit
+	}
+	return withCredit
+}
+
+// Send sends the file to chatId with its delivery caption and keyboard.
 func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbot.Message, error) {
+	caption := ""
+	if opts != nil {
+		caption = opts.Caption
+	}
+	caption = f.deliveryCaption(caption)
 	switch f.FileType {
 	case FileTypeDocument:
-		sendOpts := &gotgbot.SendDocumentOpts{ParseMode: gotgbot.ParseModeHTML}
+		sendOpts := &gotgbot.SendDocumentOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
-			if opts.Caption != "" {
-				sendOpts.Caption = opts.Caption
-			}
-
 			if len(opts.Keyboard) != 0 {
 				sendOpts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: opts.Keyboard}
 			}
@@ -60,13 +82,9 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 
 		return bot.SendDocument(chatId, gotgbot.InputFileByID(f.FileId), sendOpts)
 	case FileTypeVideo:
-		sendOpts := &gotgbot.SendVideoOpts{ParseMode: gotgbot.ParseModeHTML}
+		sendOpts := &gotgbot.SendVideoOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
-			if opts.Caption != "" {
-				sendOpts.Caption = opts.Caption
-			}
-
 			if len(opts.Keyboard) != 0 {
 				sendOpts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: opts.Keyboard}
 			}
@@ -74,13 +92,9 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 
 		return bot.SendVideo(chatId, gotgbot.InputFileByID(f.FileId), sendOpts)
 	case FileTypeAudio:
-		sendOpts := &gotgbot.SendAudioOpts{ParseMode: gotgbot.ParseModeHTML}
+		sendOpts := &gotgbot.SendAudioOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
-			if opts.Caption != "" {
-				sendOpts.Caption = opts.Caption
-			}
-
 			if len(opts.Keyboard) != 0 {
 				sendOpts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: opts.Keyboard}
 			}
@@ -88,13 +102,9 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 
 		return bot.SendAudio(chatId, gotgbot.InputFileByID(f.FileId), sendOpts)
 	case FileTypeVoice:
-		sendOpts := &gotgbot.SendVoiceOpts{ParseMode: gotgbot.ParseModeHTML}
+		sendOpts := &gotgbot.SendVoiceOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
-			if opts.Caption != "" {
-				sendOpts.Caption = opts.Caption
-			}
-
 			if len(opts.Keyboard) != 0 {
 				sendOpts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: opts.Keyboard}
 			}
