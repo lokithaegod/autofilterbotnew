@@ -108,58 +108,21 @@ async def main():
 
     bot = TelegramClient(MemorySession(), api_id, api_hash)
     pending = None
-    busy = asyncio.Lock()
+    prompting = asyncio.Lock()
+    active = None
+    retry_filename = None
+    session_files = tempfile.TemporaryDirectory(prefix="softmux-")
+    retained = Path(session_files.name) / "movie-subtitled.mkv"
 
-    @bot.on(events.NewMessage(incoming=True, from_users=owner))
-    async def handle(event):
-        nonlocal pending
-        if not event.is_private:
-            return
-        command, _, custom = event.raw_text.strip().partition(" ")
-        command = command.split("@", 1)[0]
-        if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name.")
-            return
-
-        if command == "/softmux":
-            if busy.locked():
-                await event.reply("A movie is already being processed.")
-                return
-            async with busy:
-                movie = await event.get_reply_message()
-                if extension(movie) not in VIDEO_TYPES:
-                    await event.reply("Reply to an MP4 or MKV movie with /softmux.")
-                    return
-                if (movie.file.size or 0) >= MAX_UPLOAD:
-                    await event.reply("Choose a movie under 2,000 MB so the MKV can fit Telegram’s upload limit.")
-                    return
-                prompt = await event.reply(
-                    "Reply to this message with your .srt or .ass subtitle file within 10 minutes.",
-                    buttons=types.ReplyKeyboardForceReply(single_use=True),
-                )
-                pending = (movie, prompt.id, time.monotonic() + 600, output_filename(movie.file.name, custom.strip()))
-            return
-
-        if pending is None or event.reply_to_msg_id != pending[1]:
-            return
-        if busy.locked():
-            return
-        if time.monotonic() > pending[2]:
-            pending = None
-            await event.reply("This request expired. Reply to the movie with /softmux again.")
-            return
-        subtitle_type = extension(event.message)
-        if subtitle_type not in SUBTITLE_TYPES:
-            await event.reply("Please send an .srt or .ass document.")
-            return
-
-        movie, _, _, filename = pending
-        pending = None
-        async with busy:
-            progress = JobProgress(await event.reply("Downloading the movie…"))
-            try:
-                async with asyncio.timeout(90 * 60):
-                    with tempfile.TemporaryDirectory(prefix="softmux-") as directory:
+    async def run_job(event, movie=None, subtitle_type="", filename=""):
+        nonlocal retry_filename
+        progress = None
+        try:
+            async with asyncio.timeout(90 * 60):
+                label = "Downloading the movie…" if movie is not None else "Uploading the finished MKV…"
+                progress = JobProgress(await event.reply(label))
+                if movie is not None:
+                    with tempfile.TemporaryDirectory(dir=session_files.name) as directory:
                         work = Path(directory)
                         video = work / ("movie" + extension(movie))
                         subtitles = work / ("subtitles" + subtitle_type)
@@ -177,18 +140,103 @@ async def main():
                         if output.stat().st_size > MAX_UPLOAD:
                             await progress.show("The finished MKV exceeds 2,000 MB.")
                             return
-                        await progress.show("Uploading the finished MKV…")
-                        await bot.send_file(
-                            event.chat_id, str(output), force_document=True, reply_to=event.id,
-                            attributes=[types.DocumentAttributeFilename(filename)],
-                            progress_callback=progress.transfer("Uploading the finished MKV…"),
-                        )
-                await progress.show("Done. The finished MKV is in this chat.")
-            except Exception as exc:
-                print(f"Movie job failed: {type(exc).__name__}", flush=True)
-                await progress.show(
-                    "The job failed. Check your phone’s free space and connection, then try a smaller movie."
+                        output.replace(retained)
+                        retry_filename = filename
+                    await progress.show("Uploading the finished MKV…")
+                await bot.send_file(
+                    event.chat_id, str(retained), force_document=True, reply_to=event.id,
+                    attributes=[types.DocumentAttributeFilename(retry_filename)],
+                    progress_callback=progress.transfer("Uploading the finished MKV…"),
                 )
+                retry_filename = None
+                retained.unlink(missing_ok=True)
+        except asyncio.CancelledError:
+            if progress is not None:
+                detail = " Use /retry to upload the finished MKV again." if retry_filename else ""
+                await progress.show("Job cancelled." + detail)
+            return
+        except Exception as exc:
+            print(f"Movie job failed: {type(exc).__name__}", flush=True)
+            if progress is not None:
+                detail = (
+                    "Upload failed. Use /retry to upload the finished MKV again."
+                    if retry_filename else
+                    "The job failed. Check Termux, your phone’s free space and connection, then try again."
+                )
+                await progress.show(detail)
+            return
+        await progress.show("Done. The finished MKV is in this chat.")
+
+    @bot.on(events.NewMessage(incoming=True, from_users=owner))
+    async def handle(event):
+        nonlocal active, pending, retry_filename
+        if not event.is_private:
+            return
+        command, _, custom = event.raw_text.strip().partition(" ")
+        command = command.split("@", 1)[0]
+        running = active is not None and not active.done()
+        if command == "/cancel":
+            if running:
+                if not active.cancelling():
+                    active.cancel()
+                detail = " The finished MKV is available with /retry." if retry_filename else ""
+                await event.reply("Stopping the current job." + detail)
+            elif pending is not None:
+                pending = None
+                await event.reply("Subtitle request cancelled.")
+            else:
+                await event.reply("No job is running.")
+            return
+        if command == "/retry":
+            if running or prompting.locked():
+                await event.reply("A movie job is already in progress.")
+            elif retry_filename is None:
+                await event.reply("There is no finished MKV waiting to upload.")
+            else:
+                pending = None
+                active = asyncio.create_task(run_job(event))
+            return
+        if command in ("/start", "/help"):
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to stop a job or /retry to upload a saved MKV.")
+            return
+
+        if command == "/softmux":
+            if running or prompting.locked():
+                await event.reply("A movie is already being processed.")
+                return
+            async with prompting:
+                movie = await event.get_reply_message()
+                if extension(movie) not in VIDEO_TYPES:
+                    await event.reply("Reply to an MP4 or MKV movie with /softmux.")
+                    return
+                if (movie.file.size or 0) >= MAX_UPLOAD:
+                    await event.reply("Choose a movie under 2,000 MB so the MKV can fit Telegram’s upload limit.")
+                    return
+                prompt = await event.reply(
+                    "Reply to this message with your .srt or .ass subtitle file within 10 minutes.",
+                    buttons=types.ReplyKeyboardForceReply(single_use=True),
+                )
+                pending = (movie, prompt.id, time.monotonic() + 600, output_filename(movie.file.name, custom.strip()))
+            return
+
+        if pending is None or event.reply_to_msg_id != pending[1]:
+            return
+        if running or prompting.locked():
+            return
+        if time.monotonic() > pending[2]:
+            pending = None
+            await event.reply("This request expired. Reply to the movie with /softmux again.")
+            return
+        subtitle_type = extension(event.message)
+        if subtitle_type not in SUBTITLE_TYPES:
+            await event.reply("Please send an .srt or .ass document.")
+            return
+
+        movie, _, _, filename = pending
+        pending = None
+        retained.unlink(missing_ok=True)
+        retry_filename = None
+        active = asyncio.create_task(run_job(event, movie, subtitle_type, filename))
 
     try:
         await bot.start(bot_token=token)
@@ -196,6 +244,11 @@ async def main():
         print(f"Ready. Open @{account.username} in Telegram.", flush=True)
         await bot.run_until_disconnected()
     finally:
+        if active is not None and not active.done():
+            if not active.cancelling():
+                active.cancel()
+            await asyncio.gather(active, return_exceptions=True)
+        session_files.cleanup()
         await bot.disconnect()
 
 
