@@ -14,7 +14,7 @@ import tempfile
 import time
 from uuid import uuid4
 
-from telethon import TelegramClient, errors, events, types
+from telethon import TelegramClient, errors, events, functions, types
 from telethon.sessions import MemorySession
 
 
@@ -24,6 +24,32 @@ CLEANUP_DELAY = 5 * 60
 PROGRESS_INTERVAL = 5
 VIDEO_TYPES = {".mp4", ".mkv"}
 SUBTITLE_TYPES = {".srt", ".ass"}
+
+
+BOT_COMMANDS = (
+    ("softmux", "Add subtitles. Reply to a movie. Add a name to rename the MKV."),
+    ("retry", "Continue a saved download or retry uploading the finished MKV."),
+    ("cancel", "Stop the current job and keep its progress."),
+    ("discard", "Delete the saved job from the phone."),
+    ("setthumb", "Reply to a photo to save it as the default thumbnail."),
+    ("clearthumb", "Remove the default thumbnail."),
+    ("commands", "Show all commands."),
+    ("help", "Show how to use the bot."),
+    ("start", "Get started with the bot."),
+)
+
+
+async def register_commands(bot, event):
+    try:
+        async with asyncio.timeout(5):
+            await bot(functions.bots.SetBotCommandsRequest(
+                scope=types.BotCommandScopePeer(peer=await event.get_input_chat()),
+                lang_code="",
+                commands=[types.BotCommand(command=name, description=description)
+                          for name, description in BOT_COMMANDS],
+            ))
+    except (errors.RPCError, OSError, TimeoutError, ValueError) as exc:
+        print(f"Could not set the Telegram command menu: {type(exc).__name__}", flush=True)
 
 
 def extension(message):
@@ -411,8 +437,19 @@ async def main(setup=False):
                     return
                 await event.reply("Thumbnail saved for future MKV uploads. Use /clearthumb to remove it.")
             return
+        if command == "/commands":
+            await event.reply(
+                "Submuxbot commands\n\n" + "\n".join(
+                    f"/{name} — {description}" for name, description in BOT_COMMANDS
+                ),
+                parse_mode=None,
+            )
+            await register_commands(bot, event)
+            return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
+            if command == "/start":
+                await register_commands(bot, event)
             return
 
         if command == "/softmux":

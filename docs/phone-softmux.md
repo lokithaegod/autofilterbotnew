@@ -38,3 +38,5 @@ Send a photo to the bot and reply to it with `/setthumb`. The bot saves a small 
 ## Upload caption
 
 Every finished MKV sent by the bot includes its actual filename, the Malayalam subtitles label, and a **CLICK HERE** link to [What is Muxed Subtitles](https://t.me/Cine_budd_y/722). The same caption is used when you retry an upload.
+
+Send `/commands` in your private chat with the bot to see every supported command and register them in Telegram’s command menu. You can then tap **Menu** or type `/` to select a command.
