@@ -44,23 +44,37 @@ type SendFileOpts struct {
 	Keyboard [][]gotgbot.InlineKeyboardButton
 }
 
-const cineBuddySubtitleCredit = "Subtitle : Malayalam Subtitles ✅\nMuxed By @Cine_budd_y"
+const (
+	malayalamSubtitleLine = "Subtitle : Malayalam Subtitles ✅"
+	cineBuddyMuxCredit    = malayalamSubtitleLine + "\nMuxed By @Cine_budd_y"
+	muxedSubtitleLabel    = malayalamSubtitleLine + "\nWhat is Muxed Subtitles : CLICK HERE 📝"
+	muxedSubtitleCaption  = malayalamSubtitleLine + "\nWhat is Muxed Subtitles : " +
+		`<a href="https://t.me/Cine_budd_y/722">CLICK HERE</a> 📝`
+)
 
 func (f *File) deliveryCaption(caption string) string {
-	if f.Caption == nil || !strings.Contains(strings.ReplaceAll(*f.Caption, "\r\n", "\n"), cineBuddySubtitleCredit) ||
-		strings.Contains(caption, cineBuddySubtitleCredit) {
+	if f.Caption == nil {
 		return caption
 	}
-	if caption == "" {
-		return cineBuddySubtitleCredit
+	source := strings.ReplaceAll(*f.Caption, "\r\n", "\n")
+	if !strings.Contains(source, cineBuddyMuxCredit) && !strings.Contains(source, muxedSubtitleLabel) {
+		return caption
 	}
-	withCredit := cineBuddySubtitleCredit + "\n\n" + caption
-	// Telegram rejects oversized captions. Keep the full credit if a custom
-	// delivery template leaves insufficient room.
-	if utf8.RuneCountInString(withCredit) > 1024 {
-		return cineBuddySubtitleCredit
+
+	caption = strings.ReplaceAll(caption, cineBuddyMuxCredit, muxedSubtitleCaption)
+	caption = strings.ReplaceAll(caption, muxedSubtitleLabel, muxedSubtitleCaption)
+	withLink := caption
+	if !strings.Contains(caption, muxedSubtitleCaption) {
+		withLink = muxedSubtitleCaption
+		if caption != "" {
+			withLink += "\n\n" + caption
+		}
 	}
-	return withCredit
+	// Keep the complete linked caption if a long custom template would exceed Telegram's limit.
+	if utf8.RuneCountInString(withLink) > 1024 {
+		return muxedSubtitleCaption
+	}
+	return withLink
 }
 
 // Send sends the file to chatId with its delivery caption and keyboard.
