@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 import fcntl
 import getpass
+from html import escape
 import json
 from pathlib import Path
 import shutil
@@ -42,6 +43,14 @@ def output_filename(original, custom=""):
     if suffix.lower() in VIDEO_TYPES:
         name = name[:-len(suffix)].rstrip(" .")
     return (name or "movie") + ".mkv"
+
+
+def upload_caption(filename):
+    return (
+        f"{escape(filename)}\n\n"
+        "Subtitle : Malayalam Subtitles ✅\n"
+        'What is Muxed Subtitles : <a href="https://t.me/Cine_budd_y/722">CLICK HERE</a> 📝'
+    )
 
 
 class JobProgress:
@@ -319,6 +328,7 @@ async def main(setup=False):
                     await bot.send_file(
                         event.chat_id, str(retained), force_document=True, reply_to=event.id,
                         attributes=attributes, thumb=thumb,
+                        caption=upload_caption(upload_name), parse_mode="html",
                         progress_callback=update,
                     )
                     expires = int(time.time()) + CLEANUP_DELAY + 1

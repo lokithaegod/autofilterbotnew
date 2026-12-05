@@ -34,3 +34,7 @@ Send `/discard` to remove the saved job from the phone. Starting a new movie job
 ## Set a default upload thumbnail
 
 Send a photo to the bot and reply to it with `/setthumb`. The bot saves a small JPEG on the phone for future MKV uploads, including retries, and keeps it across restarts. Reply to another photo with `/setthumb` to replace it or send `/clearthumb` to remove it. This applies to new Telegram uploads.
+
+## Upload caption
+
+Every finished MKV sent by the bot includes its actual filename, the Malayalam subtitles label, and a **CLICK HERE** link to [What is Muxed Subtitles](https://t.me/Cine_budd_y/722). The same caption is used when you retry an upload.
