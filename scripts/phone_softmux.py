@@ -7,12 +7,15 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
+from uuid import uuid4
 
 from telethon import TelegramClient, errors, events, types
 from telethon.sessions import MemorySession
 
 
 MAX_UPLOAD = 2_000_000_000
+STORAGE_BUFFER = 64_000_000
+CLEANUP_DELAY = 5 * 60
 VIDEO_TYPES = {".mp4", ".mkv"}
 SUBTITLE_TYPES = {".srt", ".ass"}
 
@@ -110,12 +113,11 @@ async def main():
     pending = None
     prompting = asyncio.Lock()
     active = None
-    retry_filename = None
+    retry_file = None
     session_files = tempfile.TemporaryDirectory(prefix="softmux-")
-    retained = Path(session_files.name) / "movie-subtitled.mkv"
 
     async def run_job(event, movie=None, subtitle_type="", filename=""):
-        nonlocal retry_filename
+        nonlocal retry_file
         progress = None
         try:
             async with asyncio.timeout(90 * 60):
@@ -140,19 +142,21 @@ async def main():
                         if output.stat().st_size > MAX_UPLOAD:
                             await progress.show("The finished MKV exceeds 2,000 MB.")
                             return
+                        retained = Path(session_files.name) / f"{uuid4().hex}.mkv"
                         output.replace(retained)
-                        retry_filename = filename
+                        retry_file = (retained, filename)
                     await progress.show("Uploading the finished MKV…")
+                retained, upload_name = retry_file
                 await bot.send_file(
                     event.chat_id, str(retained), force_document=True, reply_to=event.id,
-                    attributes=[types.DocumentAttributeFilename(retry_filename)],
+                    attributes=[types.DocumentAttributeFilename(upload_name)],
                     progress_callback=progress.transfer("Uploading the finished MKV…"),
                 )
-                retry_filename = None
-                retained.unlink(missing_ok=True)
+                retry_file = None
+                asyncio.get_running_loop().call_later(CLEANUP_DELAY, retained.unlink, True)
         except asyncio.CancelledError:
             if progress is not None:
-                detail = " Use /retry to upload the finished MKV again." if retry_filename else ""
+                detail = " Use /retry to upload the finished MKV again." if retry_file else ""
                 await progress.show("Job cancelled." + detail)
             return
         except Exception as exc:
@@ -160,16 +164,16 @@ async def main():
             if progress is not None:
                 detail = (
                     "Upload failed. Use /retry to upload the finished MKV again."
-                    if retry_filename else
+                    if retry_file else
                     "The job failed. Check Termux, your phone’s free space and connection, then try again."
                 )
                 await progress.show(detail)
             return
-        await progress.show("Done. The finished MKV is in this chat.")
+        await progress.show("Done. The MKV is in this chat. The phone’s temporary copy will be removed in 5 minutes.")
 
     @bot.on(events.NewMessage(incoming=True, from_users=owner))
     async def handle(event):
-        nonlocal active, pending, retry_filename
+        nonlocal active, pending, retry_file
         if not event.is_private:
             return
         command, _, custom = event.raw_text.strip().partition(" ")
@@ -179,7 +183,7 @@ async def main():
             if running:
                 if not active.cancelling():
                     active.cancel()
-                detail = " The finished MKV is available with /retry." if retry_filename else ""
+                detail = " The finished MKV is available with /retry." if retry_file else ""
                 await event.reply("Stopping the current job." + detail)
             elif pending is not None:
                 pending = None
@@ -190,7 +194,7 @@ async def main():
         if command == "/retry":
             if running or prompting.locked():
                 await event.reply("A movie job is already in progress.")
-            elif retry_filename is None:
+            elif retry_file is None:
                 await event.reply("There is no finished MKV waiting to upload.")
             else:
                 pending = None
@@ -233,9 +237,18 @@ async def main():
             return
 
         movie, _, _, filename = pending
+        required = 2 * (movie.file.size or 0) + (event.message.file.size or 0) + STORAGE_BUFFER
+        available = shutil.disk_usage(session_files.name).free
+        if available < required:
+            await event.reply(
+                f"Not enough free space on the phone. About {required / 1_000_000:.0f} MB required "
+                f"and {available / 1_000_000:.0f} MB available. Free some space and reply with the subtitle again."
+            )
+            return
         pending = None
-        retained.unlink(missing_ok=True)
-        retry_filename = None
+        if retry_file is not None:
+            retry_file[0].unlink(missing_ok=True)
+            retry_file = None
         active = asyncio.create_task(run_job(event, movie, subtitle_type, filename))
 
     try:
