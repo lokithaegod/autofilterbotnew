@@ -1,0 +1,24 @@
+# Run a personal subtitle bot on Android
+
+The phone receives the movie and subtitle through Telegram, runs FFmpeg, and sends the finished MKV back in the same chat. Use a separate bot token for this script. Your autofilter bot can continue running with its own token.
+
+## Set up
+
+1. Install [Termux](https://f-droid.org/packages/com.termux/).
+2. In Telegram, use [BotFather](https://t.me/BotFather) and its `/newbot` command to create your personal mux bot.
+3. Get your Telegram API ID and hash at [my.telegram.org](https://my.telegram.org/apps). Use your own numeric Telegram user ID for access. This may already be listed in the `ADMINS` setting of your autofilter bot.
+4. Run the following in Termux.
+
+   ```sh
+   pkg update
+   pkg install python python-pip ffmpeg curl
+   pip install 'telethon==1.45.0'
+   curl -fL https://raw.githubusercontent.com/lokithaegod/autofilterbotnew/phone-softmux/scripts/phone_softmux.py -o phone_softmux.py
+   termux-wake-lock
+   python phone_softmux.py
+   ```
+
+5. Enter the credentials in Termux when prompted. The script keeps its Telegram session in memory and prompts again after a restart.
+6. In Telegram, open the new bot's private chat. Send or forward an MP4 or MKV movie to it, reply to the movie with `/softmux`, then reply to the bot's prompt with an SRT or ASS document. Test with a short clip first.
+
+Keep Termux running during a job. Android can stop long-running background tasks, so switch back to Termux after sending a movie and subtitle. Each job can use about twice the movie's size in phone storage and downloads and uploads the full file. The finished MKV must fit the bot's 2,000 MB upload limit. For MKV input, existing subtitle tracks and attachments are preserved. The new subtitle becomes the default.
