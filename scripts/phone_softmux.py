@@ -84,7 +84,7 @@ async def softmux(video, subtitles, output):
         args += ["-map", "0:s?", "-map", "0:t?"]
     args += [
         "-c", "copy", "-disposition:s", "-default", "-disposition:s:0",
-        "+default", str(output),
+        "+default", "-metadata:s:s:0", "title=Cine-buddy_malayalam Subtitles", str(output),
     ]
     process = await asyncio.create_subprocess_exec(*args)
     try:
