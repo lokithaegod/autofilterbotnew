@@ -1,6 +1,7 @@
 """Owner-only Telegram softmux bot for Android Termux."""
 
 import asyncio
+from datetime import timedelta
 import getpass
 from pathlib import Path
 import shutil
@@ -23,6 +24,18 @@ def extension(message):
     return suffix or (".mp4" if message.video else "")
 
 
+def output_filename(original, custom=""):
+    name = custom or original or "movie"
+    name = "".join(
+        "_" if character in '/\\:*?"<>|' else character
+        for character in name if character.isprintable()
+    ).strip(" .")
+    suffix = Path(name).suffix
+    if suffix.lower() in VIDEO_TYPES:
+        name = name[:-len(suffix)].rstrip(" .")
+    return (name or "movie") + ".mkv"
+
+
 class JobProgress:
     def __init__(self, message):
         self.message = message
@@ -36,25 +49,28 @@ class JobProgress:
             pass
 
     def transfer(self, label):
-        next_update = 0.0
-        previous_percent = -1
+        started = time.monotonic()
+        next_update = started
 
         async def update(current, total):
-            nonlocal next_update, previous_percent
-            if not total:
+            nonlocal next_update
+            if total <= 0:
                 return
-            percent = min(100, current * 100 // total)
+            current = min(max(0, current), total)
             now = time.monotonic()
-            if percent == previous_percent or (percent < 100 and now < next_update):
+            if current < total and now < next_update:
                 return
             next_update = now + 5
-            previous_percent = percent
+            percent = int(current * 100 // total)
             filled = percent // 10
             bar = "█" * filled + "░" * (10 - filled)
-            await self.show(
-                f"{label}\n{bar} {percent}%\n"
-                f"{current / 1_000_000:.1f} / {total / 1_000_000:.1f} MB"
-            )
+            amount = f"{current / 1_000_000:.1f} / {total / 1_000_000:.1f} MB"
+            elapsed = now - started
+            if elapsed >= 1 and current > 0 and current < total:
+                speed = current / elapsed
+                remaining = timedelta(seconds=round((total - current) / speed))
+                amount += f" · {speed / 1_000:.0f} KB/s · ETA {remaining}"
+            await self.show(f"{label}\n{bar} {percent}%\n{amount}")
 
         return update
 
@@ -99,9 +115,10 @@ async def main():
         nonlocal pending
         if not event.is_private:
             return
-        command = event.raw_text.split("@", 1)[0].strip()
+        command, _, custom = event.raw_text.strip().partition(" ")
+        command = command.split("@", 1)[0]
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name.")
             return
 
         if command == "/softmux":
@@ -120,7 +137,7 @@ async def main():
                     "Reply to this message with your .srt or .ass subtitle file within 10 minutes.",
                     buttons=types.ReplyKeyboardForceReply(single_use=True),
                 )
-                pending = (movie, prompt.id, time.monotonic() + 600)
+                pending = (movie, prompt.id, time.monotonic() + 600, output_filename(movie.file.name, custom.strip()))
             return
 
         if pending is None or event.reply_to_msg_id != pending[1]:
@@ -136,7 +153,7 @@ async def main():
             await event.reply("Please send an .srt or .ass document.")
             return
 
-        movie = pending[0]
+        movie, _, _, filename = pending
         pending = None
         async with busy:
             progress = JobProgress(await event.reply("Downloading the movie…"))
@@ -163,6 +180,7 @@ async def main():
                         await progress.show("Uploading the finished MKV…")
                         await bot.send_file(
                             event.chat_id, str(output), force_document=True, reply_to=event.id,
+                            attributes=[types.DocumentAttributeFilename(filename)],
                             progress_callback=progress.transfer("Uploading the finished MKV…"),
                         )
                 await progress.show("Done. The finished MKV is in this chat.")
