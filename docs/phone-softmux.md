@@ -18,7 +18,7 @@ The phone receives the movie and subtitle through Telegram, runs FFmpeg, and sen
    python phone_softmux.py
    ```
 
-5. Enter the credentials in Termux when prompted. The script keeps its Telegram session in memory and prompts again after a restart.
+5. Enter the credentials in Termux when prompted. Answer `y` at the **Remember this login** prompt to save your details in Termux's private home directory after sign-in succeeds. Next time run `python phone_softmux.py` without entering them again. To replace your saved details, run `python phone_softmux.py --setup` and answer `y` with the new details.
 6. In Telegram, open the new bot's private chat. Send or forward an MP4 or MKV movie to it, reply to the movie with `/softmux`, then reply to the bot's prompt with an SRT or ASS document. Test with a short clip first. The output keeps the source filename with an MKV extension. Reply to the movie with `/softmux Old (2021) Malayalam` to receive `Old (2021) Malayalam.mkv` instead.
 
 Keep Termux running during a job. Android can stop long-running background tasks, so switch back to Termux after sending a movie and subtitle. Before downloading, the bot checks that the phone has space for the original movie, the subtitle, a similarly sized output, and a 64 MB buffer. The finished MKV must fit the bot's 2,000 MB upload limit. For MKV input, existing subtitle tracks and attachments are preserved. The new subtitle becomes the default and appears as `Cine-buddy_malayalam Subtitles` in the player’s subtitle menu.

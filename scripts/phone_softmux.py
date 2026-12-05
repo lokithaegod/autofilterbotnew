@@ -1,5 +1,6 @@
 """Owner-only Telegram softmux bot for Android Termux."""
 
+import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -164,19 +165,52 @@ async def video_attribute(path):
     )
 
 
-async def main():
+def read_settings(path, setup):
+    if not setup:
+        try:
+            with path.open(encoding="utf-8") as file:
+                return json.load(file), False
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            raise SystemExit("Could not read the saved login. Run python phone_softmux.py --setup.") from None
+
+    settings = {
+        "api_id": input("Telegram API ID (my.telegram.org): ").strip(),
+        "api_hash": getpass.getpass("Telegram API hash: ").strip(),
+        "token": getpass.getpass("BotFather token for the separate mux bot: ").strip(),
+        "owner": input("Your numeric Telegram user ID (ADMINS in your autofilter bot): ").strip(),
+    }
+    remember = input("Remember this login in Termux on this phone? [y/N] ").strip().lower() in ("y", "yes")
+    return settings, remember
+
+
+def save_settings(path, settings):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
+            json.dump(settings, file)
+        Path(file.name).replace(path)
+
+
+async def main(setup=False):
     if shutil.which("ffmpeg") is None:
         raise SystemExit("Install FFmpeg first with pkg install ffmpeg.")
-    api_id = int(input("Telegram API ID (my.telegram.org): ").strip())
-    api_hash = getpass.getpass("Telegram API hash: ").strip()
-    token = getpass.getpass("BotFather token for the separate mux bot: ").strip()
-    owner = int(input("Your numeric Telegram user ID (ADMINS in your autofilter bot): ").strip())
+    settings_path = Path.home() / ".config" / "phone-softmux" / "login.json"
+    settings, remember = read_settings(settings_path, setup)
+    try:
+        api_id = int(settings["api_id"])
+        owner = int(settings["owner"])
+        api_hash = settings["api_hash"].strip()
+        token = settings["token"].strip()
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise SystemExit("Enter a numeric API ID and Telegram user ID. Run python phone_softmux.py --setup to try again.") from None
     bot_id, separator, secret = token.partition(":")
     if api_id <= 0 or owner <= 0 or not api_hash or not (bot_id.isascii() and bot_id.isdecimal() and separator and secret):
         raise SystemExit("Enter a valid API ID, API hash, bot token and Telegram user ID.")
 
     bot = TelegramClient(MemorySession(), api_id, api_hash)
-    thumbnail = Path.home() / ".config" / "phone-softmux" / bot_id / "thumbnail.jpg"
+    thumbnail = settings_path.parent / bot_id / "thumbnail.jpg"
     pending = None
     prompting = asyncio.Lock()
     active = None
@@ -351,6 +385,12 @@ async def main():
     try:
         await bot.start(bot_token=token)
         account = await bot.get_me()
+        if remember:
+            try:
+                save_settings(settings_path, settings)
+                print("Login saved on this phone.", flush=True)
+            except OSError:
+                print("Could not save the login. The bot can still run for this session.", flush=True)
         print(f"Ready. Open @{account.username} in Telegram.", flush=True)
         await bot.run_until_disconnected()
     finally:
@@ -363,4 +403,9 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--setup", action="store_true", help="enter login details again")
+    try:
+        asyncio.run(main(setup=parser.parse_args().setup))
+    except KeyboardInterrupt:
+        print("\nBot stopped.")
