@@ -175,6 +175,15 @@ func goatFileSearchFilter(year string) bson.D {
 }
 
 func fileSearchFilter(query string) bson.D {
+	if strings.EqualFold(strings.TrimSpace(query), "old") {
+		// Match the release title at the start of the filename, after any uploader tags.
+		const pattern = `(?i)^[^a-z0-9@\[]*(?:(?:\[[^\]]+\]|@[a-z0-9_]+)[ ._-]+)*old[ ._()\[\]-]+2021(?:[^a-z0-9]|$)`
+		match := bson.D{{Key: "$regex", Value: pattern}}
+		return bson.D{{Key: "$or", Value: bson.A{
+			bson.D{{Key: "original_file_name", Value: match}},
+			bson.D{{Key: "original_file_name", Value: bson.D{{Key: "$in", Value: bson.A{nil, ""}}}}, {Key: "file_name", Value: match}},
+		}}}
+	}
 	original := bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern(query)}}}}
 	title, _, season := functions.SplitSeasonQuery(query)
 	if season != "" && strings.EqualFold(title, "fringe") {
