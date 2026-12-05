@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import time
 
-from telethon import TelegramClient, events, types
+from telethon import TelegramClient, errors, events, types
 from telethon.sessions import MemorySession
 
 
@@ -21,6 +21,42 @@ def extension(message):
         return ""
     suffix = Path(message.file.name or "").suffix.lower()
     return suffix or (".mp4" if message.video else "")
+
+
+class JobProgress:
+    def __init__(self, message):
+        self.message = message
+
+    async def show(self, text):
+        try:
+            async with asyncio.timeout(3):
+                await self.message.edit(text)
+        except (errors.RPCError, OSError, TimeoutError):
+            # A failed status edit should never stop a movie transfer.
+            pass
+
+    def transfer(self, label):
+        next_update = 0.0
+        previous_percent = -1
+
+        async def update(current, total):
+            nonlocal next_update, previous_percent
+            if not total:
+                return
+            percent = min(100, current * 100 // total)
+            now = time.monotonic()
+            if percent == previous_percent or (percent < 100 and now < next_update):
+                return
+            next_update = now + 5
+            previous_percent = percent
+            filled = percent // 10
+            bar = "█" * filled + "░" * (10 - filled)
+            await self.show(
+                f"{label}\n{bar} {percent}%\n"
+                f"{current / 1_000_000:.1f} / {total / 1_000_000:.1f} MB"
+            )
+
+        return update
 
 
 async def softmux(video, subtitles, output):
@@ -103,27 +139,38 @@ async def main():
         movie = pending[0]
         pending = None
         async with busy:
+            progress = JobProgress(await event.reply("Downloading the movie…"))
             try:
                 async with asyncio.timeout(90 * 60):
-                    await event.reply("Downloading the movie and subtitles to the phone…")
                     with tempfile.TemporaryDirectory(prefix="softmux-") as directory:
                         work = Path(directory)
                         video = work / ("movie" + extension(movie))
                         subtitles = work / ("subtitles" + subtitle_type)
-                        if not await bot.download_media(movie, file=str(video)):
+                        if not await bot.download_media(
+                            movie, file=str(video),
+                            progress_callback=progress.transfer("Downloading the movie…"),
+                        ):
                             raise RuntimeError("Could not download the movie.")
+                        await progress.show("Downloading the subtitles…")
                         if not await bot.download_media(event.message, file=str(subtitles)):
                             raise RuntimeError("Could not download the subtitles.")
+                        await progress.show("Adding subtitles…")
                         output = work / "movie-subtitled.mkv"
                         await softmux(video, subtitles, output)
                         if output.stat().st_size > MAX_UPLOAD:
-                            await event.reply("The finished MKV exceeds 2,000 MB.")
+                            await progress.show("The finished MKV exceeds 2,000 MB.")
                             return
-                        await event.reply("Uploading the finished MKV…")
-                        await bot.send_file(event.chat_id, str(output), force_document=True, reply_to=event.id)
+                        await progress.show("Uploading the finished MKV…")
+                        await bot.send_file(
+                            event.chat_id, str(output), force_document=True, reply_to=event.id,
+                            progress_callback=progress.transfer("Uploading the finished MKV…"),
+                        )
+                await progress.show("Done. The finished MKV is in this chat.")
             except Exception as exc:
                 print(f"Movie job failed: {type(exc).__name__}", flush=True)
-                await event.reply("The job failed. Check your phone’s free space and connection, then try a smaller movie.")
+                await progress.show(
+                    "The job failed. Check your phone’s free space and connection, then try a smaller movie."
+                )
 
     try:
         await bot.start(bot_token=token)
