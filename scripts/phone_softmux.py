@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
+import fcntl
 import getpass
 import json
 from pathlib import Path
@@ -56,8 +57,8 @@ class JobProgress:
             pass
 
     @asynccontextmanager
-    async def transfer(self, label, total=0):
-        current = 0
+    async def transfer(self, label, total=0, offset=0):
+        current = offset
 
         def update(transferred, size):
             nonlocal current, total
@@ -66,7 +67,7 @@ class JobProgress:
 
         async def report():
             previous_time = time.monotonic()
-            previous_bytes = 0
+            previous_bytes = offset
             while True:
                 await asyncio.sleep(PROGRESS_INTERVAL)
                 now = time.monotonic()
@@ -92,6 +93,37 @@ class JobProgress:
         finally:
             reporter.cancel()
             await asyncio.gather(reporter, return_exceptions=True)
+
+
+def stored_size(path):
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+async def download_input(bot, peer, saved, path, progress, label):
+    size = saved["size"]
+    offset = stored_size(path)
+    if offset == size:
+        return
+    if offset > size:
+        raise OSError("Saved input is larger than expected. Discard this job.")
+    message = await bot.get_messages(peer, ids=saved["message_id"])
+    if not message or not message.document or message.document.id != saved["document_id"]:
+        raise RuntimeError("Telegram source message is missing or changed.")
+    if offset:
+        await progress.show(f"{label} Resuming from {offset / 1_000_000:.1f} MB.")
+    async with progress.transfer(label, size, offset) as update:
+        async with bot.iter_download(message.document, offset=offset, file_size=size) as download:
+            with path.open("ab", buffering=0) as file:
+                async for chunk in download:
+                    if offset + len(chunk) > size or file.write(chunk) != len(chunk):
+                        raise OSError("Could not save the downloaded data.")
+                    offset += len(chunk)
+                    update(offset, size)
+    if offset != size:
+        raise OSError("Download ended before the expected file size.")
 
 
 async def softmux(video, subtitles, output):
@@ -185,11 +217,11 @@ def read_settings(path, setup):
     return settings, remember
 
 
-def save_settings(path, settings):
+def save_json(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
-            json.dump(settings, file)
+            json.dump(data, file)
         Path(file.name).replace(path)
 
 
@@ -211,41 +243,70 @@ async def main(setup=False):
 
     bot = TelegramClient(MemorySession(), api_id, api_hash)
     thumbnail = settings_path.parent / bot_id / "thumbnail.jpg"
+    storage = settings_path.parent / bot_id / str(owner)
+    storage.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = (storage / "worker.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise SystemExit("This bot is already running in another Termux session.") from None
+
+    work = storage / "current"
+    checkpoint = work / "job.json"
+    retained = work / "finished.mkv"
     pending = None
     prompting = asyncio.Lock()
     active = None
-    retry_file = None
-    session_files = tempfile.TemporaryDirectory(prefix="softmux-")
 
-    async def run_job(event, movie=None, subtitle_type="", filename=""):
-        nonlocal retry_file
+    def cleanup_sent(path):
+        expires = int(path.name.split("-", 2)[1])
+        delay = expires - time.time()
+        if delay <= 0:
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            asyncio.get_running_loop().call_later(delay, cleanup_sent, path)
+
+    async def run_job(event):
         progress = None
         try:
             async with asyncio.timeout(90 * 60):
-                label = "Downloading the movie…" if movie is not None else "Uploading the finished MKV…"
+                job = json.loads(checkpoint.read_text(encoding="utf-8"))
+                label = "Uploading the finished MKV…" if retained.is_file() else "Preparing saved movie job…"
                 progress = JobProgress(await event.reply(label))
-                if movie is not None:
-                    with tempfile.TemporaryDirectory(dir=session_files.name) as directory:
-                        work = Path(directory)
-                        video = work / ("movie" + extension(movie))
-                        subtitles = work / ("subtitles" + subtitle_type)
-                        async with progress.transfer("Downloading the movie…", movie.file.size or 0) as update:
-                            if not await bot.download_media(movie, file=str(video), progress_callback=update):
-                                raise RuntimeError("Could not download the movie.")
-                        await progress.show("Downloading the subtitles…")
-                        if not await bot.download_media(event.message, file=str(subtitles)):
-                            raise RuntimeError("Could not download the subtitles.")
-                        await progress.show("Adding subtitles…")
-                        output = work / "movie-subtitled.mkv"
+                video = work / ("movie" + job["movie"]["extension"])
+                subtitles = work / ("subtitles" + job["subtitle"]["extension"])
+                output = work / "muxing.mkv"
+                output.unlink(missing_ok=True)
+                if not retained.is_file():
+                    source_size = job["movie"]["size"]
+                    required = (
+                        source_size + max(0, source_size - stored_size(video))
+                        + max(0, job["subtitle"]["size"] - stored_size(subtitles)) + STORAGE_BUFFER
+                    )
+                    if shutil.disk_usage(storage).free < required:
+                        await progress.show(
+                            f"Not enough free storage. Free space and send /retry. About {required / 1_000_000:.0f} MB is needed."
+                        )
+                        return
+                    peer = await event.get_input_chat()
+                    await progress.show("Downloading the movie…")
+                    await download_input(bot, peer, job["movie"], video, progress, "Downloading the movie…")
+                    await progress.show("Downloading the subtitles…")
+                    await download_input(bot, peer, job["subtitle"], subtitles, progress, "Downloading the subtitles…")
+                    await progress.show("Adding subtitles…")
+                    try:
                         await softmux(video, subtitles, output)
                         if output.stat().st_size > MAX_UPLOAD:
-                            await progress.show("The finished MKV exceeds 2,000 MB.")
+                            await progress.show("The finished MKV exceeds 2,000 MB. Use /discard to clear this job.")
                             return
-                        retained = Path(session_files.name) / f"{uuid4().hex}.mkv"
                         output.replace(retained)
-                        retry_file = (retained, filename)
-                    await progress.show("Uploading the finished MKV…")
-                retained, upload_name = retry_file
+                    finally:
+                        output.unlink(missing_ok=True)
+                video.unlink(missing_ok=True)
+                subtitles.unlink(missing_ok=True)
+                await progress.show("Uploading the finished MKV…")
+                upload_name = job["filename"]
                 attributes = [types.DocumentAttributeFilename(upload_name)]
                 thumb = None
                 if thumbnail.is_file():
@@ -260,28 +321,29 @@ async def main(setup=False):
                         attributes=attributes, thumb=thumb,
                         progress_callback=update,
                     )
-                    retry_file = None
-                    asyncio.get_running_loop().call_later(CLEANUP_DELAY, retained.unlink, True)
+                    expires = int(time.time()) + CLEANUP_DELAY + 1
+                    sent = storage / f"sent-{expires}-{uuid4().hex}"
+                    work.rename(sent)
+                    cleanup_sent(sent)
         except asyncio.CancelledError:
             if progress is not None:
-                detail = " Use /retry to upload the finished MKV again." if retry_file else ""
-                await progress.show("Job cancelled." + detail)
+                await progress.show("Job stopped. Send /retry to continue from the saved files.")
             return
         except Exception as exc:
             print(f"Movie job failed: {type(exc).__name__}", flush=True)
+            detail = (
+                "Upload failed. Send /retry to upload the saved MKV again."
+                if retained.is_file() else
+                "Job interrupted. Send /retry to continue from the saved files. Keep the original Telegram messages."
+            )
             if progress is not None:
-                detail = (
-                    "Upload failed. Use /retry to upload the finished MKV again."
-                    if retry_file else
-                    "The job failed. Check Termux, your phone’s free space and connection, then try again."
-                )
                 await progress.show(detail)
             return
         await progress.show("Done. The MKV is in this chat. The phone’s temporary copy will be removed in 5 minutes.")
 
     @bot.on(events.NewMessage(incoming=True, from_users=owner))
     async def handle(event):
-        nonlocal active, pending, retry_file
+        nonlocal active, pending
         if not event.is_private:
             return
         command, _, custom = event.raw_text.strip().partition(" ")
@@ -291,8 +353,7 @@ async def main(setup=False):
             if running:
                 if not active.cancelling():
                     active.cancel()
-                detail = " The finished MKV is available with /retry." if retry_file else ""
-                await event.reply("Stopping the current job." + detail)
+                await event.reply("Stopping the job. You can continue with /retry.")
             elif pending is not None:
                 pending = None
                 await event.reply("Subtitle request cancelled.")
@@ -302,11 +363,20 @@ async def main(setup=False):
         if command == "/retry":
             if running or prompting.locked():
                 await event.reply("A movie job is already in progress.")
-            elif retry_file is None:
-                await event.reply("There is no finished MKV waiting to upload.")
+            elif not checkpoint.is_file():
+                await event.reply("There is no saved job to retry.")
             else:
                 pending = None
                 active = asyncio.create_task(run_job(event))
+            return
+        if command == "/discard":
+            if running or prompting.locked():
+                await event.reply("Stop the current job with /cancel first.")
+            else:
+                pending = None
+                if work.exists():
+                    shutil.rmtree(work)
+                await event.reply("Saved job cleared from this phone.")
             return
         if command in ("/setthumb", "/clearthumb"):
             if running or prompting.locked():
@@ -332,7 +402,7 @@ async def main(setup=False):
                 await event.reply("Thumbnail saved for future MKV uploads. Use /clearthumb to remove it.")
             return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to stop a job or /retry to upload a saved MKV. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it.")
             return
 
         if command == "/softmux":
@@ -368,8 +438,12 @@ async def main(setup=False):
             return
 
         movie, _, _, filename = pending
-        required = 2 * (movie.file.size or 0) + (event.message.file.size or 0) + STORAGE_BUFFER
-        available = shutil.disk_usage(session_files.name).free
+        subtitle = event.message
+        if not movie.document or not subtitle.document or not movie.file.size or not subtitle.file.size:
+            await event.reply("Telegram did not provide file sizes for both files. Please send them as documents.")
+            return
+        required = 2 * movie.file.size + subtitle.file.size + STORAGE_BUFFER
+        available = shutil.disk_usage(storage).free
         if available < required:
             await event.reply(
                 f"Not enough free space on the phone. About {required / 1_000_000:.0f} MB required "
@@ -377,17 +451,27 @@ async def main(setup=False):
             )
             return
         pending = None
-        if retry_file is not None:
-            retry_file[0].unlink(missing_ok=True)
-            retry_file = None
-        active = asyncio.create_task(run_job(event, movie, subtitle_type, filename))
+        if work.exists():
+            shutil.rmtree(work)
+        job = {"filename": filename}
+        for key, message, suffix in (
+            ("movie", movie, extension(movie)), ("subtitle", subtitle, subtitle_type)
+        ):
+            job[key] = {
+                "message_id": message.id, "document_id": message.document.id,
+                "extension": suffix, "size": message.file.size,
+            }
+        save_json(checkpoint, job)
+        active = asyncio.create_task(run_job(event))
 
     try:
+        for completed in storage.glob("sent-[0-9]*-*"):
+            cleanup_sent(completed)
         await bot.start(bot_token=token)
         account = await bot.get_me()
         if remember:
             try:
-                save_settings(settings_path, settings)
+                save_json(settings_path, settings)
                 print("Login saved on this phone.", flush=True)
             except OSError:
                 print("Could not save the login. The bot can still run for this session.", flush=True)
@@ -398,8 +482,10 @@ async def main(setup=False):
             if not active.cancelling():
                 active.cancel()
             await asyncio.gather(active, return_exceptions=True)
-        session_files.cleanup()
-        await bot.disconnect()
+        try:
+            await bot.disconnect()
+        finally:
+            lock.close()
 
 
 if __name__ == "__main__":
