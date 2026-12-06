@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import codecs
 from contextlib import asynccontextmanager
 from datetime import timedelta
 import fcntl
@@ -161,30 +162,44 @@ async def download_input(bot, peer, saved, path, progress, label):
         raise OSError("Download ended before the expected file size.")
 
 
-async def softmux(video, subtitles, output):
-    args = [
-        "ffmpeg", "-nostdin", "-v", "error", "-i", str(video), "-i", str(subtitles),
-        "-map", "0:v", "-map", "0:a?", "-map", "1:s:0",
-    ]
-    if video.suffix == ".mkv":
-        args += ["-map", "0:s?", "-map", "0:t?"]
-    args += ["-c", "copy"]
-    if subtitles.suffix.lower() == ".srt":
-        args += ["-c:s:0", "srt"]
-    args += [
-        "-disposition:s", "-default", "-disposition:s:0", "+default",
-        "-metadata:s:s:0", "title=Cine-buddy_malayalam Subtitles",
-        "-metadata:s:s:0", "language=mal", str(output),
-    ]
-    process = await asyncio.create_subprocess_exec(*args)
-    try:
-        if await process.wait():
-            raise RuntimeError("FFmpeg failed to mux the movie.")
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
+def normalize_srt(source, destination):
+    data = source.read_bytes()
+    encoding = "utf-8-sig"
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encoding = "utf-32"
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    destination.write_bytes(data.decode(encoding).encode("utf-8"))
 
+
+async def softmux(video, subtitles, output):
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        subtitle_input = subtitles
+        if subtitles.suffix.lower() == ".srt":
+            subtitle_input = Path(directory) / "subtitle.srt"
+            normalize_srt(subtitles, subtitle_input)
+        args = [
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(video), "-i", str(subtitle_input),
+            "-map", "0:v", "-map", "0:a?", "-map", "1:s:0",
+        ]
+        if video.suffix == ".mkv":
+            args += ["-map", "0:s?", "-map", "0:t?"]
+        args += ["-c", "copy"]
+        if subtitles.suffix.lower() == ".srt":
+            args += ["-c:s:0", "srt"]
+        args += [
+            "-disposition:s", "-default", "-disposition:s:0", "+default",
+            "-metadata:s:s:0", "title=Cine-buddy_malayalam Subtitles",
+            "-metadata:s:s:0", "language=mal", str(output),
+        ]
+        process = await asyncio.create_subprocess_exec(*args)
+        try:
+            if await process.wait():
+                raise RuntimeError("FFmpeg failed to mux the movie.")
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
 
 async def inspect_media(*args):
     process = await asyncio.create_subprocess_exec(
