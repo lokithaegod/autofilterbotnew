@@ -164,13 +164,17 @@ async def download_input(bot, peer, saved, path, progress, label):
 async def softmux(video, subtitles, output):
     args = [
         "ffmpeg", "-nostdin", "-v", "error", "-i", str(video), "-i", str(subtitles),
-        "-map", "1:s:0", "-map", "0:v", "-map", "0:a?",
+        "-map", "0:v", "-map", "0:a?", "-map", "1:s:0",
     ]
     if video.suffix == ".mkv":
         args += ["-map", "0:s?", "-map", "0:t?"]
+    args += ["-c", "copy"]
+    if subtitles.suffix.lower() == ".srt":
+        args += ["-c:s:0", "srt"]
     args += [
-        "-c", "copy", "-disposition:s", "-default", "-disposition:s:0",
-        "+default", "-metadata:s:s:0", "title=Cine-buddy_malayalam Subtitles", str(output),
+        "-disposition:s", "-default", "-disposition:s:0", "+default",
+        "-metadata:s:s:0", "title=Cine-buddy_malayalam Subtitles",
+        "-metadata:s:s:0", "language=mal", str(output),
     ]
     process = await asyncio.create_subprocess_exec(*args)
     try:
