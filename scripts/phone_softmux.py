@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 import codecs
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import timedelta
 import fcntl
 import getpass
@@ -23,6 +23,7 @@ MAX_UPLOAD = 2_000_000_000
 STORAGE_BUFFER = 64_000_000
 CLEANUP_DELAY = 5 * 60
 PROGRESS_INTERVAL = 5
+DOWNLOAD_CHUNK_SIZE = 512 * 1024
 VIDEO_TYPES = {".mp4", ".mkv"}
 SUBTITLE_TYPES = {".srt", ".ass"}
 
@@ -138,7 +139,7 @@ def stored_size(path):
         return 0
 
 
-async def download_input(bot, peer, saved, path, progress, label):
+async def download_input(bot, peer, saved, path, progress, label, parallel=False):
     size = saved["size"]
     offset = stored_size(path)
     if offset == size:
@@ -150,16 +151,32 @@ async def download_input(bot, peer, saved, path, progress, label):
         raise RuntimeError("Telegram source message is missing or changed.")
     if offset:
         await progress.show(f"{label} Resuming from {offset / 1_000_000:.1f} MB.")
-    async with progress.transfer(label, size, offset) as update:
-        async with bot.iter_download(message.document, offset=offset, file_size=size) as download:
-            with path.open("ab", buffering=0) as file:
-                async for chunk in download:
-                    if offset + len(chunk) > size or file.write(chunk) != len(chunk):
-                        raise OSError("Could not save the downloaded data.")
+    chunk_size = DOWNLOAD_CHUNK_SIZE
+    chunks = (size - offset + chunk_size - 1) // chunk_size
+    lanes = 2 if parallel and offset % chunk_size == 0 and chunks > 1 else 1
+    async with progress.transfer(label, size, offset) as update, AsyncExitStack() as stack:
+        downloads = []
+        for lane in range(lanes):
+            download = bot.iter_download(
+                message.document,
+                offset=offset + lane * chunk_size,
+                request_size=chunk_size,
+                stride=lanes * chunk_size,
+                limit=(chunks - lane + lanes - 1) // lanes,
+                file_size=size,
+            )
+            downloads.append(aiter(await stack.enter_async_context(download)))
+        with path.open("ab", buffering=0) as file:
+            for index in range(0, chunks, lanes):
+                async with asyncio.TaskGroup() as group:
+                    tasks = [group.create_task(anext(download))
+                             for download in downloads[:min(lanes, chunks - index)]]
+                for task in tasks:
+                    chunk = task.result()
+                    if len(chunk) != min(chunk_size, size - offset) or file.write(chunk) != len(chunk):
+                        raise OSError("Could not save the expected chunk of downloaded data.")
                     offset += len(chunk)
                     update(offset, size)
-    if offset != size:
-        raise OSError("Download ended before the expected file size.")
 
 
 def normalize_srt(source, destination):
@@ -345,7 +362,7 @@ async def main(setup=False):
                         return
                     peer = await event.get_input_chat()
                     await progress.show("Downloading the movie…")
-                    await download_input(bot, peer, job["movie"], video, progress, "Downloading the movie…")
+                    await download_input(bot, peer, job["movie"], video, progress, "Downloading the movie…", parallel=True)
                     await progress.show("Downloading the subtitles…")
                     await download_input(bot, peer, job["subtitle"], subtitles, progress, "Downloading the subtitles…")
                     await progress.show("Adding subtitles…")
