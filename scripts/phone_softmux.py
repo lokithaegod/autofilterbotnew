@@ -10,6 +10,7 @@ import getpass
 from html import escape
 import json
 from pathlib import Path
+from secrets import randbits
 import shutil
 import tempfile
 import time
@@ -23,7 +24,10 @@ MAX_UPLOAD = 2_000_000_000
 STORAGE_BUFFER = 64_000_000
 CLEANUP_DELAY = 5 * 60
 PROGRESS_INTERVAL = 5
-DOWNLOAD_CHUNK_SIZE = 512 * 1024
+TRANSFER_CHUNK_SIZE = 512 * 1024
+MOVIE_DOWNLOAD_STREAMS = 4
+LARGE_UPLOAD_STREAMS = 2
+LARGE_UPLOAD_THRESHOLD = 10 * 1024 * 1024
 VIDEO_TYPES = {".mp4", ".mkv"}
 SUBTITLE_TYPES = {".srt", ".ass"}
 
@@ -139,7 +143,7 @@ def stored_size(path):
         return 0
 
 
-async def download_input(bot, peer, saved, path, progress, label, parallel=False):
+async def download_input(bot, peer, saved, path, progress, label, streams=1):
     size = saved["size"]
     offset = stored_size(path)
     if offset == size:
@@ -151,9 +155,9 @@ async def download_input(bot, peer, saved, path, progress, label, parallel=False
         raise RuntimeError("Telegram source message is missing or changed.")
     if offset:
         await progress.show(f"{label} Resuming from {offset / 1_000_000:.1f} MB.")
-    chunk_size = DOWNLOAD_CHUNK_SIZE
+    chunk_size = TRANSFER_CHUNK_SIZE
     chunks = (size - offset + chunk_size - 1) // chunk_size
-    lanes = 2 if parallel and offset % chunk_size == 0 and chunks > 1 else 1
+    lanes = min(streams, chunks) if offset % chunk_size == 0 else 1
     async with progress.transfer(label, size, offset) as update, AsyncExitStack() as stack:
         downloads = []
         for lane in range(lanes):
@@ -177,6 +181,31 @@ async def download_input(bot, peer, saved, path, progress, label, parallel=False
                         raise OSError("Could not save the expected chunk of downloaded data.")
                     offset += len(chunk)
                     update(offset, size)
+
+
+async def upload_movie_parts(bot, path, filename, size, update):
+    part_size = TRANSFER_CHUNK_SIZE
+    count = (size + part_size - 1) // part_size
+    file_id = randbits(63)
+    uploaded = 0
+
+    async def send_part(index, data):
+        nonlocal uploaded
+        if not await bot(functions.upload.SaveBigFilePartRequest(file_id, index, count, data)):
+            raise OSError(f"Telegram did not accept upload part {index + 1}.")
+        uploaded += len(data)
+        update(uploaded, size)
+
+    with path.open("rb") as file:
+        for start in range(0, count, LARGE_UPLOAD_STREAMS):
+            async with asyncio.TaskGroup() as group:
+                for index in range(start, min(start + LARGE_UPLOAD_STREAMS, count)):
+                    expected = min(part_size, size - index * part_size)
+                    data = file.read(expected)
+                    if len(data) != expected:
+                        raise OSError("The finished MKV changed during upload.")
+                    group.create_task(send_part(index, data))
+    return types.InputFileBig(file_id, count, filename)
 
 
 def normalize_srt(source, destination):
@@ -296,7 +325,7 @@ def save_json(path, data):
         Path(file.name).replace(path)
 
 
-async def main(setup=False):
+async def main(setup=False, single_stream=False):
     if shutil.which("ffmpeg") is None:
         raise SystemExit("Install FFmpeg first with pkg install ffmpeg.")
     settings_path = Path.home() / ".config" / "phone-softmux" / "login.json"
@@ -362,7 +391,10 @@ async def main(setup=False):
                         return
                     peer = await event.get_input_chat()
                     await progress.show("Downloading the movie…")
-                    await download_input(bot, peer, job["movie"], video, progress, "Downloading the movie…", parallel=True)
+                    await download_input(
+                        bot, peer, job["movie"], video, progress, "Downloading the movie…",
+                        streams=1 if single_stream else MOVIE_DOWNLOAD_STREAMS,
+                    )
                     await progress.show("Downloading the subtitles…")
                     await download_input(bot, peer, job["subtitle"], subtitles, progress, "Downloading the subtitles…")
                     await progress.show("Adding subtitles…")
@@ -386,12 +418,19 @@ async def main(setup=False):
                         thumb = str(thumbnail)
                     except (OSError, TimeoutError, ValueError, RuntimeError, KeyError, IndexError) as exc:
                         print(f"Could not prepare the thumbnail: {type(exc).__name__}", flush=True)
-                async with progress.transfer("Uploading the finished MKV…", retained.stat().st_size) as update:
+                size = retained.stat().st_size
+                async with progress.transfer("Uploading the finished MKV…", size) as update:
+                    file = str(retained)
+                    callback = update
+                    if size > LARGE_UPLOAD_THRESHOLD and not single_stream:
+                        file = await upload_movie_parts(bot, retained, upload_name, size, update)
+                        callback = None
                     await bot.send_file(
-                        event.chat_id, str(retained), force_document=True, reply_to=event.id,
+                        event.chat_id, file, force_document=True, reply_to=event.id,
+                        mime_type="video/x-matroska",
                         attributes=attributes, thumb=thumb,
                         caption=upload_caption(upload_name), parse_mode="html",
-                        progress_callback=update,
+                        progress_callback=callback,
                     )
                     expires = int(time.time()) + CLEANUP_DELAY + 1
                     sent = storage / f"sent-{expires}-{uuid4().hex}"
@@ -574,7 +613,9 @@ async def main(setup=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup", action="store_true", help="enter login details again")
+    parser.add_argument("--single-stream", action="store_true", help="transfer one chunk at a time")
+    args = parser.parse_args()
     try:
-        asyncio.run(main(setup=parser.parse_args().setup))
+        asyncio.run(main(setup=args.setup, single_stream=args.single_stream))
     except KeyboardInterrupt:
         print("\nBot stopped.")
