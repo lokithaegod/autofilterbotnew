@@ -31,6 +31,7 @@ func addSurpriseButton(welcome *message.Message, chatType string) {
 }
 
 type surpriseMovie struct {
+	fileID string
 	title suggestedTitle
 	key   string
 	video bool
@@ -63,6 +64,9 @@ func surpriseMovies(files autofilter.Files, tags map[string]bool, malayalamOnly 
 				key:   fmt.Sprintf("%x", hash[:6]),
 				title: suggestedTitle{Label: title + " (" + year + ")", Query: title + " " + year},
 			})
+		}
+		if isVideo && !movies[i].video {
+			movies[i].fileID = file.UniqueId
 		}
 		movies[i].video = movies[i].video || isVideo
 		movies[i].subs = movies[i].subs || isSubbed
