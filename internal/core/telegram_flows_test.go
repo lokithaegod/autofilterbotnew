@@ -24,11 +24,16 @@ func TestTelegramDeliveryWithoutSubscriptionAndAdminGuards(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch path.Base(r.URL.Path) {
 		case "getChatMember":
-			if r.FormValue("chat_id") != "-10001" || r.FormValue("user_id") != "100" {
+			channel := r.FormValue("chat_id")
+			if (channel != "-10001" && channel != "-10002") || r.FormValue("user_id") != "100" {
 				t.Error("membership check used the wrong channel or user")
 			}
+			if channel == "-10002" && membership.Load() == 3 {
+				fmt.Fprint(w, `{"ok":true,"result":{"status":"left","user":{"id":100,"first_name":"Tester"}}}`)
+				return
+			}
 			switch membership.Load() {
-			case 1:
+			case 1, 3:
 				fmt.Fprint(w, `{"ok":true,"result":{"status":"member","user":{"id":100,"first_name":"Tester"}}}`)
 			case 2:
 				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`)
@@ -108,7 +113,7 @@ func TestTelegramDeliveryWithoutSubscriptionAndAdminGuards(t *testing.T) {
 	expectReply("Fetching Media")
 	expectReply("copied 42")
 
-	_app.downloadSubscription.channelID = -10001
+	_app.downloadSubscription = downloadSubscription{{channelID: -10001}}
 	privateRequest := contextFor(100, "private", "/start "+batch)
 	if err := sendStartPayload(bot, privateRequest, 100, batch); err != nil {
 		t.Fatal(err)
@@ -123,6 +128,16 @@ func TestTelegramDeliveryWithoutSubscriptionAndAdminGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectReply("Telegram could not verify your membership")
+	_app.downloadSubscription, err = parseAuthChannels("-10001, -10002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	membership.Store(3)
+	if err := sendStartPayload(bot, privateRequest, 100, batch); err != nil {
+		t.Fatal(err)
+	}
+	expectReply(`"text":"Join Channel 2","url":"https://t.me/+fixture"`)
+
 	membership.Store(1)
 	if err := resumeLegacyDownload(bot, callback); err != nil {
 		t.Fatal(err)

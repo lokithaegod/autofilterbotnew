@@ -62,7 +62,7 @@ func Run(opts RunAppOptions) {
 
 	log.Initialize(logLevel, opts.DisableConsoleLogs)
 	logger := log.Logger()
-	authChannel, err := parseAuthChannel(os.Getenv("AUTH_CHANNEL"))
+	authChannels, err := parseAuthChannels(os.Getenv("AUTH_CHANNEL"))
 	if err != nil {
 		logger.Fatal("invalid download subscription configuration", zap.Error(err))
 	}
@@ -147,7 +147,7 @@ func Run(opts RunAppOptions) {
 			Admins:       env.Int64s("ADMINS"),
 			IndexManager: index.NewManager(),
 		},
-		downloadSubscription: downloadSubscription{channelID: authChannel},
+		downloadSubscription: authChannels,
 		Ctx:                  ctx,
 		polling:              polling,
 	}
