@@ -25,6 +25,7 @@ STORAGE_BUFFER = 64_000_000
 CLEANUP_DELAY = 5 * 60
 PROGRESS_INTERVAL = 5
 TRANSFER_CHUNK_SIZE = 512 * 1024
+DOWNLOAD_STALL_TIMEOUT = 45
 MOVIE_DOWNLOAD_STREAMS = 4
 LARGE_UPLOAD_STREAMS = 2
 LARGE_UPLOAD_THRESHOLD = 10 * 1024 * 1024
@@ -155,14 +156,26 @@ async def download_input(bot, peer, saved, path, progress, label, streams=1):
         raise RuntimeError("Telegram source message is missing or changed.")
     if offset:
         await progress.show(f"{label} Resuming from {offset / 1_000_000:.1f} MB.")
+    async with progress.transfer(label, size, offset) as update:
+        try:
+            await download_to_file(bot, message.document, path, size, offset, streams, update)
+        except TimeoutError:
+            if streams == 1 or offset % TRANSFER_CHUNK_SIZE or size - offset <= TRANSFER_CHUNK_SIZE:
+                raise
+            offset = stored_size(path)
+            await progress.show(f"Parallel download stalled. Continuing from {offset / 1_000_000:.1f} MB with one stream…")
+            await download_to_file(bot, message.document, path, size, offset, 1, update)
+
+
+async def download_to_file(bot, document, path, size, offset, streams, update):
     chunk_size = TRANSFER_CHUNK_SIZE
     chunks = (size - offset + chunk_size - 1) // chunk_size
     lanes = min(streams, chunks) if offset % chunk_size == 0 else 1
-    async with progress.transfer(label, size, offset) as update, AsyncExitStack() as stack:
+    async with AsyncExitStack() as stack:
         downloads = []
         for lane in range(lanes):
             download = bot.iter_download(
-                message.document,
+                document,
                 offset=offset + lane * chunk_size,
                 request_size=chunk_size,
                 stride=lanes * chunk_size,
@@ -172,9 +185,10 @@ async def download_input(bot, peer, saved, path, progress, label, streams=1):
             downloads.append(aiter(await stack.enter_async_context(download)))
         with path.open("ab", buffering=0) as file:
             for index in range(0, chunks, lanes):
-                async with asyncio.TaskGroup() as group:
-                    tasks = [group.create_task(anext(download))
-                             for download in downloads[:min(lanes, chunks - index)]]
+                async with asyncio.timeout(DOWNLOAD_STALL_TIMEOUT):
+                    async with asyncio.TaskGroup() as group:
+                        tasks = [group.create_task(anext(download))
+                                 for download in downloads[:min(lanes, chunks - index)]]
                 for task in tasks:
                     chunk = task.result()
                     if len(chunk) != min(chunk_size, size - offset) or file.write(chunk) != len(chunk):
@@ -439,6 +453,10 @@ async def main(setup=False, single_stream=False):
         except asyncio.CancelledError:
             if progress is not None:
                 await progress.show("Job stopped. Send /retry to continue from the saved files.")
+            return
+        except TimeoutError:
+            if progress is not None:
+                await progress.show("The transfer timed out. Send /retry to continue from the saved files.")
             return
         except Exception as exc:
             print(f"Movie job failed: {type(exc).__name__}", flush=True)
