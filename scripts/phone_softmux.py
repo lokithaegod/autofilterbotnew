@@ -299,10 +299,13 @@ async def hardmux(video, subtitles, output, font, options):
             normalize_srt(subtitles, subtitle)
         else:
             shutil.copyfile(subtitles, subtitle)
-        style = ["FontName=Noto Sans Malayalam"]
-        for option, field in (("--size", "FontSize"), ("--bottom", "MarginV")):
-            if option in options:
-                style.append(f"{field}={options[option]}")
+        style = [
+            "FontName=Noto Sans Malayalam", "Bold=-1", "Alignment=2",
+            "PrimaryColour=&H00FFFFFF", "OutlineColour=&H00000000", "BackColour=&H70000000",
+            "BorderStyle=1", "Outline=1.1", "Shadow=0.6",
+            f"FontSize={options.get('--size', 20)}",
+            f"MarginV={options.get('--bottom', 36)}",
+        ]
         subtitle_filter = f"subtitles={subtitle.name}:fontsdir=fonts:force_style='{','.join(style)}'"
         await run_mux([
             "ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
