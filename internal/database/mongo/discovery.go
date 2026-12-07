@@ -25,10 +25,12 @@ type CatalogFilter struct {
  MaxSize int64
  Category string
  MediaOnly bool
+ Since int64
 }
 
 func (c *Client) CatalogCursor(ctx context.Context, f CatalogFilter, limit int64) (database.Cursor,error) {
  terms:=bson.A{visibleFiles()}
+ if f.Since > 0 {terms=append(terms,bson.M{"time":bson.M{"$gte":f.Since}})}
  if f.Query!="" || f.Year!="" {
   if f.Query!="" {
    terms=append(terms,movieSearchFilter(f.Query,f.Year))

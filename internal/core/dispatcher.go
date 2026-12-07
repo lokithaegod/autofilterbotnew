@@ -70,6 +70,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("notify|"),AvailabilityCallback),callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("find", AdvancedFind), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("browse", BrowseFiles), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCommand("thisweek", ThisWeek), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("movie", MovieInfo), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("banuser", SetBan), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("unbanuser", SetBan), commandHandlerGroup)

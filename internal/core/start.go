@@ -38,6 +38,12 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return sendRandomWelcome(bot, ctx)
 	}
 
+	if split[1] == "thisweek" {
+		return ThisWeek(bot, ctx)
+	}
+	if strings.HasPrefix(split[1], weeklyTitlePrefix) {
+		return openWeeklyTitle(bot, ctx, strings.TrimPrefix(split[1], weeklyTitlePrefix))
+	}
 	return sendStartPayload(bot, ctx, m.Chat.Id, split[1])
 }
 
