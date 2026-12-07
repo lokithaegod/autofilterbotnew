@@ -614,7 +614,7 @@ async def main(setup=False, single_stream=False):
             await register_commands(bot, event)
             return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. Use /hardmux to burn subtitles into the picture. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
             if command == "/start":
                 await register_commands(bot, event)
             return
@@ -640,26 +640,25 @@ async def main(setup=False, single_stream=False):
                     await event.reply(str(exc), parse_mode=None)
                     return
                 prompt = await event.reply(
-                    "Reply to this message with your .srt or .ass subtitle file within 10 minutes.",
-                    buttons=types.ReplyKeyboardForceReply(single_use=True),
+                    "Send your .srt or .ass subtitle document here within 10 minutes.",
                 )
                 pending = (movie, prompt.id, time.monotonic() + 600, output_filename(movie.file.name, title), command[1:], options)
             return
 
-        if pending is None or event.reply_to_msg_id != pending[1]:
+        if pending is None or event.reply_to_msg_id not in (None, pending[1]):
             return
         if running or prompting.locked():
             return
-        if time.monotonic() > pending[2]:
-            pending = None
-            await event.reply("This request expired. Reply to the movie with /softmux again.")
-            return
         subtitle_type = extension(event.message)
         if subtitle_type not in SUBTITLE_TYPES:
-            await event.reply("Please send an .srt or .ass document.")
+            if event.reply_to_msg_id == pending[1]:
+                await event.reply("Please send an .srt or .ass document.")
             return
-
-        movie, _, _, filename, mode, options = pending
+        movie, _, expires, filename, mode, options = pending
+        if time.monotonic() > expires:
+            pending = None
+            await event.reply(f"This request expired. Reply to the movie with /{mode} again.")
+            return
         subtitle = event.message
         if not movie.document or not subtitle.document or not movie.file.size or not subtitle.file.size:
             await event.reply("Telegram did not provide file sizes for both files. Please send them as documents.")
@@ -669,7 +668,7 @@ async def main(setup=False, single_stream=False):
         if available < required:
             await event.reply(
                 f"Not enough free space on the phone. About {required / 1_000_000:.0f} MB required "
-                f"and {available / 1_000_000:.0f} MB available. Free some space and reply with the subtitle again."
+                f"and {available / 1_000_000:.0f} MB available. Free some space and send the subtitle again."
             )
             return
         pending = None

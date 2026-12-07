@@ -19,7 +19,7 @@ The phone receives the movie and subtitle through Telegram, runs FFmpeg, and sen
    ```
 
 5. Enter the credentials in Termux when prompted. Answer `y` at the **Remember this login** prompt to save your details in Termux's private home directory after sign-in succeeds. Next time run `python phone_softmux.py` without entering them again. To replace your saved details, run `python phone_softmux.py --setup` and answer `y` with the new details.
-6. In Telegram, open the new bot's private chat. Send or forward an MP4 or MKV movie to it, reply to the movie with `/softmux`, then reply to the bot's prompt with an SRT or ASS document. Test with a short clip first. The output keeps the source filename with an MKV extension. Reply to the movie with `/softmux Old (2021) Malayalam` to receive `Old (2021) Malayalam.mkv` instead.
+6. In Telegram, open the new bot's private chat. Send or forward an MP4 or MKV movie to it, reply to the movie with `/softmux`, then send the SRT or ASS document in the same chat. Test with a short clip first. The output keeps the source filename with an MKV extension. Reply to the movie with `/softmux Old (2021) Malayalam` to receive `Old (2021) Malayalam.mkv` instead.
 
 Keep Termux running during a job. Android can stop long-running background tasks, so switch back to Termux after sending a movie and subtitle. Before downloading, the bot checks that the phone has space for the original movie, the subtitle, a similarly sized output, and a 64 MB buffer. The finished MKV must fit the bot's 2,000 MB upload limit. For MKV input, existing subtitle tracks and attachments are preserved. The new subtitle is tagged Malayalam, becomes the default, and appears as `Cine-buddy_malayalam Subtitles` in the player’s subtitle menu.
 
@@ -45,7 +45,7 @@ Send `/commands` in your private chat with the bot to see every supported comman
 
 ## Burn subtitles into the picture
 
-Reply to a movie with `/hardmux` or `/hardmux Your movie name`, then reply to the bot’s prompt with your SRT or ASS. The bot re-encodes the video to H.264 in an MKV and copies the audio. Subtitles are permanently visible. Try a short clip with an SRT timed for that clip before hardmuxing a full movie. Download resume and upload retry work as before. If encoding is interrupted, `/retry` reuses the inputs and starts encoding again.
+Reply to a movie with `/hardmux` or `/hardmux Your movie name`, then send your SRT or ASS document in the same chat. The bot re-encodes the video to H.264 in an MKV and copies the audio. Subtitles are permanently visible. Try a short clip with an SRT timed for that clip before hardmuxing a full movie. Download resume and upload retry work as before. If encoding is interrupted, `/retry` reuses the inputs and starts encoding again.
 
 If the bot reports no Malayalam font, put the [Noto Sans Malayalam Regular font](https://github.com/notofonts/malayalam) at `~/.config/phone-softmux/NotoSansMalayalam-Regular.ttf` in Termux.
 
