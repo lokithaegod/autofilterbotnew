@@ -34,7 +34,8 @@ SUBTITLE_TYPES = {".srt", ".ass"}
 
 
 BOT_COMMANDS = (
-    ("softmux", "Add subtitles. Reply to a movie. Add a name to rename the MKV."),
+    ("softmux", "Add switchable subtitles. Reply to the movie."),
+    ("hardmux", "Burn subtitles into the picture. Reply to the movie."),
     ("retry", "Continue a saved download or retry uploading the finished MKV."),
     ("cancel", "Stop the current job and keep its progress."),
     ("discard", "Delete the saved job from the phone."),
@@ -252,14 +253,76 @@ async def softmux(video, subtitles, output):
             "-metadata:s:s:0", "title=Cine-buddy_malayalam Subtitles",
             "-metadata:s:s:0", "language=mal", str(output),
         ]
-        process = await asyncio.create_subprocess_exec(*args)
+        await run_mux(args)
+
+
+def malayalam_font():
+    configured = Path.home() / ".config/phone-softmux/NotoSansMalayalam-Regular.ttf"
+    if configured.is_file():
+        return configured
+    for directory in (Path("/system/fonts"), Path("/product/fonts"), Path("/usr/share/fonts/truetype/noto")):
+        for font in sorted(directory.glob("NotoSansMalayalam*.ttf")):
+            if "Bold" not in font.name:
+                return font
+    return None
+
+
+def hardmux_options(arguments):
+    values = {}
+    limits = {"--size": (10, 60), "--bottom": (0, 100), "--crf": (18, 30)}
+    title = arguments.strip()
+    while title.startswith("--"):
+        parts = title.split(maxsplit=2)
+        flag = parts[0]
+        if flag not in limits or len(parts) < 2:
+            raise ValueError("Use /hardmux [--size 10–60] [--bottom 0–100] [--crf 18–30] [Movie Name].")
+        minimum, maximum = limits[flag]
         try:
-            if await process.wait():
-                raise RuntimeError("FFmpeg failed to mux the movie.")
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
+            value = int(parts[1])
+        except ValueError:
+            value = minimum - 1
+        if not minimum <= value <= maximum:
+            raise ValueError(f"{flag} must be a whole number from {minimum} to {maximum}.")
+        values[flag] = value
+        title = parts[2] if len(parts) == 3 else ""
+    return title, values
+
+
+async def hardmux(video, subtitles, output, font, options):
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        work = Path(directory)
+        font_dir = work / "fonts"
+        font_dir.mkdir()
+        shutil.copyfile(font, font_dir / "Malayalam.ttf")
+        subtitle = work / ("subtitle" + subtitles.suffix)
+        if subtitle.suffix == ".srt":
+            normalize_srt(subtitles, subtitle)
+        else:
+            shutil.copyfile(subtitles, subtitle)
+        style = ["FontName=Noto Sans Malayalam"]
+        for option, field in (("--size", "FontSize"), ("--bottom", "MarginV")):
+            if option in options:
+                style.append(f"{field}={options[option]}")
+        subtitle_filter = f"subtitles={subtitle.name}:fontsdir=fonts:force_style='{','.join(style)}'"
+        await run_mux([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
+            "-map", "0:V:0", "-map", "0:a?", "-vf", subtitle_filter,
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", str(options.get("--crf", 23)), "-pix_fmt", "yuv420p",
+            "-c:a", "copy", str(output),
+        ], cwd=work)
+
+
+async def run_mux(args, cwd=None):
+    process = await asyncio.create_subprocess_exec(*args, cwd=cwd)
+    try:
+        if await process.wait():
+            raise RuntimeError("FFmpeg failed to mux the movie.")
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
 
 async def inspect_media(*args):
     process = await asyncio.create_subprocess_exec(
@@ -384,8 +447,9 @@ async def main(setup=False, single_stream=False):
     async def run_job(event):
         progress = None
         try:
-            async with asyncio.timeout(90 * 60):
-                job = json.loads(checkpoint.read_text(encoding="utf-8"))
+            job = json.loads(checkpoint.read_text(encoding="utf-8"))
+            burn = job.get("mode") == "hardmux"
+            async with asyncio.timeout((360 if burn else 90) * 60):
                 label = "Uploading the finished MKV…" if retained.is_file() else "Preparing saved movie job…"
                 progress = JobProgress(await event.reply(label))
                 video = work / ("movie" + job["movie"]["extension"])
@@ -393,6 +457,10 @@ async def main(setup=False, single_stream=False):
                 output = work / "muxing.mkv"
                 output.unlink(missing_ok=True)
                 if not retained.is_file():
+                    font = malayalam_font() if burn else None
+                    if burn and font is None:
+                        await progress.show("No Malayalam font found. Install the font described in the setup guide, then send /retry.")
+                        return
                     source_size = job["movie"]["size"]
                     required = (
                         source_size + max(0, source_size - stored_size(video))
@@ -411,9 +479,12 @@ async def main(setup=False, single_stream=False):
                     )
                     await progress.show("Downloading the subtitles…")
                     await download_input(bot, peer, job["subtitle"], subtitles, progress, "Downloading the subtitles…")
-                    await progress.show("Adding subtitles…")
+                    await progress.show("Burning subtitles into the video. This can take a while…" if burn else "Adding subtitles…")
                     try:
-                        await softmux(video, subtitles, output)
+                        if burn:
+                            await hardmux(video, subtitles, output, font, job.get("options", {}))
+                        else:
+                            await softmux(video, subtitles, output)
                         if output.stat().st_size > MAX_UPLOAD:
                             await progress.show("The finished MKV exceeds 2,000 MB. Use /discard to clear this job.")
                             return
@@ -540,28 +611,36 @@ async def main(setup=False, single_stream=False):
             await register_commands(bot, event)
             return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then reply to my prompt with an SRT or ASS file. Use /hardmux to burn subtitles into the picture. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
             if command == "/start":
                 await register_commands(bot, event)
             return
 
-        if command == "/softmux":
+        if command in ("/softmux", "/hardmux"):
             if running or prompting.locked():
                 await event.reply("A movie is already being processed.")
                 return
             async with prompting:
                 movie = await event.get_reply_message()
                 if extension(movie) not in VIDEO_TYPES:
-                    await event.reply("Reply to an MP4 or MKV movie with /softmux.")
+                    await event.reply(f"Reply to an MP4 or MKV movie with {command}.")
                     return
                 if (movie.file.size or 0) >= MAX_UPLOAD:
                     await event.reply("Choose a movie under 2,000 MB so the MKV can fit Telegram’s upload limit.")
+                    return
+                if command == "/hardmux" and malayalam_font() is None:
+                    await event.reply("No Malayalam font found. Install the font described in the setup guide first.")
+                    return
+                try:
+                    title, options = hardmux_options(custom) if command == "/hardmux" else (custom.strip(), {})
+                except ValueError as exc:
+                    await event.reply(str(exc), parse_mode=None)
                     return
                 prompt = await event.reply(
                     "Reply to this message with your .srt or .ass subtitle file within 10 minutes.",
                     buttons=types.ReplyKeyboardForceReply(single_use=True),
                 )
-                pending = (movie, prompt.id, time.monotonic() + 600, output_filename(movie.file.name, custom.strip()))
+                pending = (movie, prompt.id, time.monotonic() + 600, output_filename(movie.file.name, title), command[1:], options)
             return
 
         if pending is None or event.reply_to_msg_id != pending[1]:
@@ -577,7 +656,7 @@ async def main(setup=False, single_stream=False):
             await event.reply("Please send an .srt or .ass document.")
             return
 
-        movie, _, _, filename = pending
+        movie, _, _, filename, mode, options = pending
         subtitle = event.message
         if not movie.document or not subtitle.document or not movie.file.size or not subtitle.file.size:
             await event.reply("Telegram did not provide file sizes for both files. Please send them as documents.")
@@ -593,7 +672,7 @@ async def main(setup=False, single_stream=False):
         pending = None
         if work.exists():
             shutil.rmtree(work)
-        job = {"filename": filename}
+        job = {"filename": filename, "mode": mode, "options": options}
         for key, message, suffix in (
             ("movie", movie, extension(movie)), ("subtitle", subtitle, subtitle_type)
         ):

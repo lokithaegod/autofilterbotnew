@@ -42,3 +42,11 @@ Send a photo to the bot and reply to it with `/setthumb`. The bot saves a small 
 Every finished MKV sent by the bot includes its actual filename, the Malayalam subtitles label, and a **CLICK HERE** link to [What is Muxed Subtitles](https://t.me/Cine_budd_y/722). The same caption is used when you retry an upload.
 
 Send `/commands` in your private chat with the bot to see every supported command and register them in Telegram’s command menu. You can then tap **Menu** or type `/` to select a command.
+
+## Burn subtitles into the picture
+
+Reply to a movie with `/hardmux` or `/hardmux Your movie name`, then reply to the bot’s prompt with your SRT or ASS. The bot re-encodes the video to H.264 in an MKV and copies the audio. Subtitles are permanently visible. Try a short clip with an SRT timed for that clip before hardmuxing a full movie. Download resume and upload retry work as before. If encoding is interrupted, `/retry` reuses the inputs and starts encoding again.
+
+If the bot reports no Malayalam font, put the [Noto Sans Malayalam Regular font](https://github.com/notofonts/malayalam) at `~/.config/phone-softmux/NotoSansMalayalam-Regular.ttf` in Termux.
+
+To adjust a hardmux job, put options before the output name. For example, `/hardmux --size 28 --bottom 35 --crf 21 My Movie`. `--size` controls subtitle font size (10–60), `--bottom` controls the lower margin (0–100), and `--crf` controls H.264 quality (18–30, default 23). Lower CRF means higher quality and usually a larger file. Font size and margins use subtitle renderer units.
