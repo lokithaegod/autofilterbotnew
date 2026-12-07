@@ -14,25 +14,35 @@ import (
 	"go.uber.org/zap"
 )
 
-type downloadSubscription struct {
+type downloadSubscription []*subscriptionChannel
+
+type subscriptionChannel struct {
 	channelID int64
 	inviteMu  sync.Mutex
 	inviteURL string
 }
 
-func parseAuthChannel(value string) (int64, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return 0, nil
+func parseAuthChannels(value string) (downloadSubscription, error) {
+	var channels downloadSubscription
+	seen := make(map[int64]bool)
+	for _, field := range strings.Split(strings.TrimSpace(value), ",") {
+		field = strings.TrimSpace(field)
+		if field == "" && strings.TrimSpace(value) == "" {
+			return nil, nil
+		}
+		id, err := strconv.ParseInt(field, 10, 64)
+		if err != nil || !strings.HasPrefix(field, "-100") || len(field) <= 4 {
+			return nil, fmt.Errorf("AUTH_CHANNEL must contain comma-separated Telegram channel IDs starting with -100")
+		}
+		if !seen[id] {
+			channels = append(channels, &subscriptionChannel{channelID: id})
+			seen[id] = true
+		}
 	}
-	id, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || !strings.HasPrefix(value, "-100") || len(value) <= 4 {
-		return 0, fmt.Errorf("AUTH_CHANNEL must be a numeric Telegram channel ID starting with -100")
-	}
-	return id, nil
+	return channels, nil
 }
 
-func (s *downloadSubscription) isSubscribed(bot *gotgbot.Bot, userID int64) (bool, error) {
+func (s *subscriptionChannel) isSubscribed(bot *gotgbot.Bot, userID int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	member, err := bot.GetChatMemberWithContext(ctx, s.channelID, userID, nil)
@@ -52,7 +62,7 @@ func (s *downloadSubscription) isSubscribed(bot *gotgbot.Bot, userID int64) (boo
 	}
 }
 
-func (s *downloadSubscription) invite(bot *gotgbot.Bot) (string, error) {
+func (s *subscriptionChannel) invite(bot *gotgbot.Bot) (string, error) {
 	s.inviteMu.Lock()
 	defer s.inviteMu.Unlock()
 	if s.inviteURL != "" {
@@ -71,8 +81,8 @@ func (s *downloadSubscription) invite(bot *gotgbot.Bot) (string, error) {
 	return s.inviteURL, nil
 }
 
-func (s *downloadSubscription) allowDownload(bot *gotgbot.Bot, ctx *ext.Context, token string) bool {
-	if s.channelID == 0 {
+func (s downloadSubscription) allowDownload(bot *gotgbot.Bot, ctx *ext.Context, token string) bool {
+	if len(s) == 0 {
 		return true
 	}
 	if ctx.EffectiveUser == nil || ctx.EffectiveChat == nil {
@@ -82,18 +92,24 @@ func (s *downloadSubscription) allowDownload(bot *gotgbot.Bot, ctx *ext.Context,
 	callback := ctx.CallbackQuery
 	inPrivate := ctx.EffectiveChat.Type == "private"
 	retry := callback != nil && strings.HasPrefix(callback.Data, legacyDownloadPrefix)
-	joined, err := s.isSubscribed(bot, ctx.EffectiveUser.Id)
-	if err != nil {
-		_app.Log.Warn("download subscription: membership lookup failed", zap.Int64("channel_id", s.channelID), zap.Error(err))
-		text := "Telegram could not verify your membership. Please try again."
-		if callback != nil {
-			_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: text, ShowAlert: true})
-		} else {
-			_, _ = bot.SendMessage(ctx.EffectiveChat.Id, text, nil)
+	var missing []int
+	for i, channel := range s {
+		joined, err := channel.isSubscribed(bot, ctx.EffectiveUser.Id)
+		if err != nil {
+			_app.Log.Warn("download subscription: membership lookup failed", zap.Int64("channel_id", channel.channelID), zap.Error(err))
+			text := "Telegram could not verify your membership. Please try again."
+			if callback != nil {
+				_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: text, ShowAlert: true})
+			} else {
+				_, _ = bot.SendMessage(ctx.EffectiveChat.Id, text, nil)
+			}
+			return false
 		}
-		return false
+		if !joined {
+			missing = append(missing, i)
+		}
 	}
-	if joined {
+	if len(missing) == 0 {
 		if retry {
 			_, _ = callback.Answer(bot, nil)
 		}
@@ -112,14 +128,23 @@ func (s *downloadSubscription) allowDownload(bot *gotgbot.Bot, ctx *ext.Context,
 		return false
 	}
 	if retry {
-		_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Join the required channel, then tap Try Again.", ShowAlert: true})
+		_, _ = callback.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Join the remaining required channels, then tap Try Again.", ShowAlert: true})
 		// Older prompts may contain expired invites. Refresh their buttons below.
 	}
-	invite, err := s.invite(bot)
-	if err != nil {
-		_app.Log.Warn("download subscription: could not create invite", zap.Int64("channel_id", s.channelID), zap.Error(err))
-		_, _ = bot.SendMessage(ctx.EffectiveChat.Id, "The join link is unavailable right now. Please try again later.", nil)
-		return false
+	rows := make([][]gotgbot.InlineKeyboardButton, 0, len(missing)+1)
+	for _, i := range missing {
+		channel := s[i]
+		invite, err := channel.invite(bot)
+		if err != nil {
+			_app.Log.Warn("download subscription: could not create invite", zap.Int64("channel_id", channel.channelID), zap.Error(err))
+			_, _ = bot.SendMessage(ctx.EffectiveChat.Id, "The join link is unavailable right now. Please try again later.", nil)
+			return false
+		}
+		label := "Join Channel"
+		if len(s) > 1 {
+			label = fmt.Sprintf("Join Channel %d", i+1)
+		}
+		rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: label, Url: invite}})
 	}
 
 	retryButton := gotgbot.InlineKeyboardButton{Text: "Try Again", Url: deepLink}
@@ -128,16 +153,13 @@ func (s *downloadSubscription) allowDownload(bot *gotgbot.Bot, ctx *ext.Context,
 		retryButton.Url = ""
 		retryButton.CallbackData = legacyDownloadPrefix + token
 	}
-	markup := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-		{{Text: "Join Channel", Url: invite}},
-		{retryButton},
-	}}
+	markup := gotgbot.InlineKeyboardMarkup{InlineKeyboard: append(rows, []gotgbot.InlineKeyboardButton{retryButton})}
 	if retry && callback.Message != nil {
 		_, _, err := callback.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup: markup})
 		if err == nil || strings.Contains(err.Error(), "message is not modified") {
 			return false
 		}
 	}
-	_, _ = bot.SendMessage(ctx.EffectiveChat.Id, "Join the required channel, then tap Try Again to receive your files.", &gotgbot.SendMessageOpts{ReplyMarkup: markup})
+	_, _ = bot.SendMessage(ctx.EffectiveChat.Id, "Join the remaining required channels, then tap Try Again to receive your files.", &gotgbot.SendMessageOpts{ReplyMarkup: markup})
 	return false
 }

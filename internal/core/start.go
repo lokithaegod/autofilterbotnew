@@ -56,7 +56,7 @@ func resumeLegacyDownload(bot *gotgbot.Bot, ctx *ext.Context) error {
 		})
 		return err
 	}
-	if _app.downloadSubscription.channelID == 0 && data[0] != DataPrefixResultPage {
+	if len(_app.downloadSubscription) == 0 && data[0] != DataPrefixResultPage {
 		_, _ = callback.Answer(bot, nil)
 	}
 	return sendStartPayload(bot, ctx, callback.From.Id, token)
