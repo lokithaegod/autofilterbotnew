@@ -23,6 +23,7 @@ from telethon import TelegramClient, errors, events, functions, types
 from telethon.sessions import MemorySession
 
 
+SYNC_PREVIEW_SECONDS = 45
 MAX_UPLOAD = 2_000_000_000
 STORAGE_BUFFER = 64_000_000
 CLEANUP_DELAY = 5 * 60
@@ -416,17 +417,17 @@ async def make_sync_preview(video, subtitles, font, options, progress, *, burn=T
     with tempfile.TemporaryDirectory(dir=subtitles.parent) as directory:
         folder = Path(directory)
         preview_srt = folder / "preview.srt"
-        if not retime_srt(subtitles, preview_srt, options.get("--delay", 0), start, 15):
-            raise ValueError("There are no subtitle lines in those 15 seconds.")
+        if not retime_srt(subtitles, preview_srt, options.get("--delay", 0), start, SYNC_PREVIEW_SECONDS):
+            raise ValueError(f"There are no subtitle lines in those {SYNC_PREVIEW_SECONDS} seconds.")
         clip = folder / "clip.mp4"
         update = None
         if progress is not None:
-            length = min(15, duration - start) if duration is not None else 15
+            length = min(SYNC_PREVIEW_SECONDS, duration - start) if duration is not None else SYNC_PREVIEW_SECONDS
             update = progress.encoding(length, "Creating the sync preview…")
             await update(0)
         await run_mux([
             "ffmpeg", "-nostdin", "-v", "error", "-ss", str(start), "-i", str(video),
-            "-t", "15", "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
+            "-t", str(SYNC_PREVIEW_SECONDS), "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-c:a", "aac", str(clip),
         ], update=update)
@@ -878,7 +879,7 @@ async def main(setup=False, single_stream=False):
                             mux_subtitles = edited
                         if "--preview" in options:
                             try:
-                                await progress.show("Preparing the 15-second sync preview…")
+                                await progress.show(f"Preparing the {SYNC_PREVIEW_SECONDS}-second sync preview…")
                                 if options["--preview"] == "auto":
                                     options["--preview"] = automatic_preview_start(
                                         mux_subtitles, await video_duration(video),
