@@ -6,13 +6,32 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/amarnathcjd/gogram/telegram"
 )
 
-// LookupChannelParticipant queries Telegram directly for a one-off diagnostic.
-func LookupChannelParticipant(ctx context.Context, botToken string, channelID, userID int64) (string, error) {
+var participantSession struct {
+	sync.Mutex
+	client     *telegram.Client
+	retryAfter time.Time
+}
+
+func participantClient(ctx context.Context, botToken string) (*telegram.Client, error) {
+	participantSession.Lock()
+	defer participantSession.Unlock()
+	if client := participantSession.client; client != nil && client.IsConnected() {
+		return client, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if time.Now().Before(participantSession.retryAfter) {
+		return nil, fmt.Errorf("direct Telegram login is cooling down")
+	}
+	participantSession.retryAfter = time.Now().Add(time.Minute)
+
 	appID, appHash := DefaultAppID, DefaultAppHash
 	if id, err := strconv.ParseInt(os.Getenv("APP_ID"), 10, 32); err == nil && os.Getenv("APP_HASH") != "" {
 		appID, appHash = int(id), os.Getenv("APP_HASH")
@@ -22,14 +41,28 @@ func LookupChannelParticipant(ctx context.Context, botToken string, channelID, u
 		MemorySession: true, LogLevel: telegram.LogError, DisableCache: true,
 	})
 	if err != nil {
-		return "", fmt.Errorf("could not initialize the direct Telegram client")
+		return nil, fmt.Errorf("could not initialize the direct Telegram client")
 	}
-	defer client.Disconnect()
 	if err := indexLogin.login(ctx, time.Now, func() error { return client.LoginBot(botToken) }); err != nil {
+		_ = client.Disconnect()
 		if cooldown, ok := err.(loginCooldown); ok {
-			return "", cooldown
+			participantSession.retryAfter = cooldown.until
+			return nil, cooldown
 		}
-		return "", fmt.Errorf("direct Telegram login failed")
+		return nil, fmt.Errorf("direct Telegram login failed")
+	}
+	if old := participantSession.client; old != nil {
+		_ = old.Disconnect()
+	}
+	participantSession.client = client
+	return client, nil
+}
+
+// LookupChannelParticipant reads current membership using a shared authenticated session.
+func LookupChannelParticipant(ctx context.Context, botToken string, channelID, userID int64) (string, error) {
+	client, err := participantClient(ctx, botToken)
+	if err != nil {
+		return "", err
 	}
 	channel, err := getChat(client, channelID)
 	if err != nil {
@@ -43,12 +76,19 @@ func LookupChannelParticipant(ctx context.Context, botToken string, channelID, u
 	if !ok || user.ID != userID {
 		return "", fmt.Errorf("direct Telegram client could not resolve the account")
 	}
-	result, err := client.ChannelsGetParticipant(channel, &telegram.InputPeerUser{UserID: userID, AccessHash: user.AccessHash})
+	response, err := client.MakeRequestCtx(ctx, &telegram.ChannelsGetParticipantParams{
+		Channel:     channel,
+		Participant: &telegram.InputPeerUser{UserID: userID, AccessHash: user.AccessHash},
+	})
 	if err != nil {
 		if strings.Contains(err.Error(), "USER_NOT_PARTICIPANT") {
 			return "left", nil
 		}
 		return "", fmt.Errorf("direct Telegram membership lookup failed")
+	}
+	result, ok := response.(*telegram.ChannelsChannelParticipant)
+	if !ok || result == nil {
+		return "", fmt.Errorf("direct Telegram returned an invalid membership response")
 	}
 	switch member := result.Participant.(type) {
 	case *telegram.ChannelParticipantObj, *telegram.ChannelParticipantSelf, *telegram.ChannelParticipantAdmin, *telegram.ChannelParticipantCreator:
@@ -56,7 +96,10 @@ func LookupChannelParticipant(ctx context.Context, botToken string, channelID, u
 	case *telegram.ChannelParticipantLeft:
 		return "left", nil
 	case *telegram.ChannelParticipantBanned:
-		return fmt.Sprintf("restricted (left: %t)", member.Left), nil
+		if !member.Left && member.BannedRights != nil && !member.BannedRights.ViewMessages {
+			return "restricted (is_member: true)", nil
+		}
+		return "kicked", nil
 	default:
 		return "", fmt.Errorf("direct Telegram returned an unrecognized membership status")
 	}
