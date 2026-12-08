@@ -384,6 +384,29 @@ def retime_srt(source, destination, delay, start=0, length=None):
     return bool(cues)
 
 
+def automatic_preview_start(subtitles, duration):
+    starts = []
+    text = subtitles.read_text(encoding="utf-8")
+    for block in re.split(r"\n[ \t]*\n", text.strip()):
+        lines = block.splitlines()
+        if len(lines) < 3:
+            continue
+        cue = re.match(r"([0-9]+:[0-9]{2}:[0-9]{2})[,.][0-9]{3} --> ", lines[1])
+        if not cue:
+            continue
+        seconds = sync_timestamp(cue[1])
+        if duration is not None and seconds >= duration:
+            continue
+        dialogue = "JOIN CINEBUDDY" not in lines[2:] and any(
+            re.search(r"[\u0d00-\u0d7f]", line) for line in lines[2:]
+        )
+        starts.append((not dialogue, seconds < 60, seconds))
+    if not starts:
+        raise ValueError("No subtitle cues were found within the video.")
+    seconds = min(starts)[2]
+    return max(0, seconds - 2)
+
+
 @asynccontextmanager
 async def make_sync_preview(video, subtitles, font, options, progress):
     start = options["--preview"]
@@ -847,6 +870,11 @@ async def main(setup=False, single_stream=False):
                         if "--preview" in options:
                             try:
                                 await progress.show("Preparing the 15-second sync preview…")
+                                if options["--preview"] == "auto":
+                                    options["--preview"] = automatic_preview_start(
+                                        mux_subtitles, await video_duration(video),
+                                    )
+                                    save_json(checkpoint, job)
                                 async with make_sync_preview(video, mux_subtitles, font, options, progress) as preview:
                                     await bot.send_file(
                                         event.chat_id, str(preview), reply_to=event.id, supports_streaming=True,
@@ -1147,6 +1175,8 @@ async def main(setup=False, single_stream=False):
         pending = None
         if work.exists():
             shutil.rmtree(work)
+        if mode == "hardmux" and subtitle_type == ".srt":
+            options.setdefault("--preview", "auto")
         job = {
             "filename": filename, "mode": mode, "options": options,
             "movie": movie, "subtitle": telegram_input(subtitle, subtitle_type),
