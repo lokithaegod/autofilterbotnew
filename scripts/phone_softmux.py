@@ -15,6 +15,7 @@ from pathlib import Path
 from secrets import randbits
 import shutil
 import tempfile
+from threading import Event
 import time
 from uuid import uuid4
 
@@ -135,7 +136,7 @@ class JobProgress:
 
     def encoding(self, duration):
         started = time.monotonic()
-        last_update = started
+        last_update = started - PROGRESS_INTERVAL
 
         async def update(encoded):
             nonlocal last_update
@@ -357,7 +358,7 @@ def hardmux_options(arguments):
     return title, values
 
 
-def render_rachana_srt(subtitle, font_path, width, height, options):
+def render_rachana_srt(subtitle, font_path, width, height, options, report, stopped):
     from PIL import Image, ImageDraw, ImageFont, features
 
     if not features.check("raqm"):
@@ -393,7 +394,10 @@ def render_rachana_srt(subtitle, font_path, width, height, options):
     Image.new("RGBA", (width, band)).save(subtitle.parent / "blank.png")
     entries = ["ffconcat version 1.0"]
     times = sorted(events)
+    report(0, len(times))
     for index, start in enumerate(times):
+        if stopped.is_set():
+            return None
         for key, lines in events[start]:
             if lines is None:
                 active.pop(key, None)
@@ -427,6 +431,7 @@ def render_rachana_srt(subtitle, font_path, width, height, options):
         entries.extend((f"file {name}", "option framerate 1000"))
         if index + 1 < len(times):
             entries.append(f"duration {(times[index + 1] - start) / 1000:.3f}")
+        report(index + 1, len(times))
     (subtitle.parent / "overlay.ffconcat").write_text("\n".join(entries) + "\n", encoding="utf-8")
     return height - margin - band
 
@@ -459,12 +464,34 @@ async def hardmux(video, subtitles, output, font, options, progress=None):
                 "ffprobe", "-v", "error", "-select_streams", "V:0",
                 "-show_entries", "stream=width,height", "-of", "json", str(video),
             ))["streams"][0]
+            current = (0, 0)
+            stopped = Event()
+
+            def report(completed, total):
+                nonlocal current
+                current = (completed, total)
+
+            if progress is not None:
+                await progress.show("Preparing Malayalam subtitles…\n░░░░░░░░░░ 0%")
             worker = asyncio.create_task(asyncio.to_thread(
                 render_rachana_srt, subtitle, font, dimensions["width"], dimensions["height"], options,
+                report, stopped,
             ))
             try:
+                if progress is not None:
+                    while not worker.done():
+                        done, _ = await asyncio.wait((worker,), timeout=PROGRESS_INTERVAL)
+                        if done:
+                            break
+                        completed, total = current
+                        percent = min(99, completed * 100 // total) if total else 0
+                        filled = percent // 10
+                        await progress.show(
+                            f"Preparing Malayalam subtitles…\n{'█' * filled}{'░' * (10 - filled)} {percent}%"
+                        )
                 y = await asyncio.shield(worker)
             except asyncio.CancelledError:
+                stopped.set()
                 await asyncio.gather(worker, return_exceptions=True)
                 raise
             render_args = [
@@ -475,6 +502,7 @@ async def hardmux(video, subtitles, output, font, options, progress=None):
         if progress is not None:
             duration = await video_duration(video)
             update = progress.encoding(duration)
+            await update(0)
         await run_mux([
             "ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
             *render_args, "-map", "0:a?",
