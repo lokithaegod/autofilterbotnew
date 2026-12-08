@@ -41,6 +41,8 @@ BOT_COMMANDS = (
     ("hardmux", "Burn subtitles into the picture. Reply to the movie."),
     ("softmuxlocal", "Add switchable subtitles to a movie in Download/submux."),
     ("hardmuxlocal", "Burn subtitles into a movie in Download/submux."),
+    ("syncpreview", "Preview another timestamp and subtitle delay."),
+    ("encode", "Approve the sync preview and encode the full movie."),
     ("retry", "Continue a saved download or retry uploading the finished MKV."),
     ("cancel", "Stop the current job and keep its progress."),
     ("discard", "Delete the saved job from the phone."),
@@ -340,6 +342,69 @@ def add_cinebuddy_card(source, destination, cue_number):
     if cue_number != "auto" and matches != 1:
         raise ValueError(f"SRT cue {cue_number} was not found uniquely. Check the cue number.")
     destination.write_bytes("".join(parts).encode("utf-8"))
+
+
+def sync_timestamp(value):
+    if not re.fullmatch(r"(?:[0-9]{1,3}:){0,2}[0-9]{1,5}", value):
+        raise ValueError("Use a timestamp such as 12:30 or 01:12:30.")
+    parts = list(map(int, value.split(":")))
+    if any(part >= 60 for part in parts[1:]):
+        raise ValueError("Minutes and seconds after a colon must be under 60.")
+    return sum(part * 60**index for index, part in enumerate(reversed(parts)))
+
+
+def retime_srt(source, destination, delay, start=0, length=None):
+    timing = re.compile(r"^([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3}) --> ([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3})(.*)$")
+
+    def milliseconds(value):
+        h, m, s, ms = map(int, re.split(r"[:,.]", value))
+        return ((h * 60 + m) * 60 + s) * 1000 + ms
+
+    def timestamp(value):
+        seconds, ms = divmod(value, 1000)
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours:02}:{minutes:02}:{seconds:02},{ms:03}"
+
+    cues = []
+    for block in re.split(r"\n[ \t]*\n", source.read_text(encoding="utf-8").strip()):
+        lines = block.splitlines()
+        match = timing.fullmatch(lines[1]) if len(lines) >= 3 else None
+        if not match:
+            continue
+        begin, end = (milliseconds(value) + delay - start * 1000 for value in match.group(1, 2))
+        begin = max(0, begin)
+        if length is not None:
+            end = min(length * 1000, end)
+        if end > begin:
+            cues.append("\n".join((
+                str(len(cues) + 1), f"{timestamp(begin)} --> {timestamp(end)}{match[3]}", *lines[2:],
+            )))
+    destination.write_text("\n\n".join(cues) + "\n", encoding="utf-8")
+    return bool(cues)
+
+
+@asynccontextmanager
+async def make_sync_preview(video, subtitles, font, options, progress):
+    start = options["--preview"]
+    duration = await video_duration(video)
+    if duration is not None and start >= duration:
+        raise ValueError("That timestamp is past the end of the movie.")
+    with tempfile.TemporaryDirectory(dir=subtitles.parent) as directory:
+        folder = Path(directory)
+        preview_srt = folder / "preview.srt"
+        if not retime_srt(subtitles, preview_srt, options.get("--delay", 0), start, 15):
+            raise ValueError("There are no subtitle lines in those 15 seconds.")
+        clip = folder / "clip.mp4"
+        await run_mux([
+            "ffmpeg", "-nostdin", "-v", "error", "-ss", str(start), "-i", str(video),
+            "-t", "15", "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", str(clip),
+        ])
+        preview = folder / "sync-preview.mp4"
+        await hardmux(clip, preview_srt, preview, font, options, progress=progress)
+        yield preview
 
 
 async def softmux(video, subtitles, output):
@@ -768,6 +833,7 @@ async def main(setup=False, single_stream=False):
                     await download_input(bot, peer, job["subtitle"], subtitles, progress, "Downloading the subtitles…")
                     await progress.show("Burning subtitles into the video. This can take a while…" if burn else "Adding subtitles…")
                     edited = subtitles.with_name("cinebuddy-edited.srt")
+                    shifted = subtitles.with_name("sync-adjusted.srt")
                     try:
                         options = job.get("options", {})
                         mux_subtitles = subtitles
@@ -778,6 +844,28 @@ async def main(setup=False, single_stream=False):
                                 await progress.show(str(exc) + " Start a new mux job with the correct cue number.")
                                 return
                             mux_subtitles = edited
+                        if "--preview" in options:
+                            try:
+                                await progress.show("Preparing the 15-second sync preview…")
+                                async with make_sync_preview(video, mux_subtitles, font, options, progress) as preview:
+                                    await bot.send_file(
+                                        event.chat_id, str(preview), reply_to=event.id, supports_streaming=True,
+                                        caption=(
+                                            f"Preview from {timedelta(seconds=options['--preview'])} "
+                                            f"with {options.get('--delay', 0):+d} ms delay.\n"
+                                            "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
+                                        ),
+                                    )
+                            except ValueError as exc:
+                                await progress.show(f"{exc} Send /syncpreview with another timestamp.")
+                                return
+                            await progress.show("Preview sent. Waiting for /encode or /syncpreview.")
+                            return
+                        if options.get("--delay"):
+                            if not retime_srt(mux_subtitles, shifted, options["--delay"]):
+                                await progress.show("The subtitle delay leaves no cues. Start a new hardmux preview.")
+                                return
+                            mux_subtitles = shifted
                         if burn:
                             await hardmux(video, mux_subtitles, output, font, options, progress=progress)
                         else:
@@ -793,6 +881,7 @@ async def main(setup=False, single_stream=False):
                         output.replace(retained)
                     finally:
                         edited.unlink(missing_ok=True)
+                        shifted.unlink(missing_ok=True)
                         output.unlink(missing_ok=True)
                 if not local_name:
                     video.unlink(missing_ok=True)
@@ -863,6 +952,37 @@ async def main(setup=False, single_stream=False):
                 await event.reply("Subtitle request cancelled.")
             else:
                 await event.reply("No job is running.")
+            return
+        if command in ("/syncpreview", "/encode"):
+            if running or prompting.locked():
+                await event.reply("Wait for the current job to finish or send /cancel.")
+                return
+            if not checkpoint.is_file():
+                await event.reply("Start with /hardmux --preview 12:30 and send an SRT.")
+                return
+            job = json.loads(checkpoint.read_text(encoding="utf-8"))
+            options = job.get("options", {})
+            if "--preview" not in options:
+                await event.reply("There is no saved sync preview. Start with /hardmux --preview 12:30.")
+                return
+            if command == "/encode":
+                del options["--preview"]
+            else:
+                try:
+                    fields = custom.split()
+                    if not 1 <= len(fields) <= 2:
+                        raise ValueError("Use /syncpreview 12:30 or /syncpreview 12:30 +500.")
+                    start = sync_timestamp(fields[0])
+                    delay = int(fields[1]) if len(fields) == 2 else options.get("--delay", 0)
+                    if abs(delay) > 600_000:
+                        raise ValueError("Use a delay within ±600000 milliseconds.")
+                except ValueError as exc:
+                    await event.reply(str(exc), parse_mode=None)
+                    return
+                options.update({"--preview": start, "--delay": delay})
+            save_json(checkpoint, job)
+            pending = None
+            active = asyncio.create_task(run_job(event))
             return
         if command == "/retry":
             if running or prompting.locked():
@@ -940,6 +1060,13 @@ async def main(setup=False, single_stream=False):
                     return
                 try:
                     credit_cue = None
+                    preview_start = None
+                    if mode == "hardmux" and custom.split(maxsplit=1)[:1] == ["--preview"]:
+                        fields = custom.split(maxsplit=2)
+                        if len(fields) < 2:
+                            raise ValueError("Use --preview followed by a timestamp, such as 12:30.")
+                        preview_start = sync_timestamp(fields[1])
+                        custom = fields[2] if len(fields) == 3 else ""
                     if custom.strip().split(maxsplit=1)[:1] == ["--credits"]:
                         fields = custom.split(maxsplit=2)
                         if len(fields) < 2 or not re.fullmatch(r"auto|[1-9][0-9]{0,8}", fields[1]):
@@ -947,6 +1074,8 @@ async def main(setup=False, single_stream=False):
                         credit_cue = "auto" if fields[1] == "auto" else int(fields[1])
                         custom = fields[2] if len(fields) == 3 else ""
                     title, options = hardmux_options(custom) if mode == "hardmux" else (custom.strip(), {})
+                    if preview_start is not None:
+                        options["--preview"] = preview_start
                     if credit_cue is not None:
                         options["--credits"] = credit_cue
                     if local:
@@ -995,6 +1124,9 @@ async def main(setup=False, single_stream=False):
             pending = None
             retry_command = f"/{mode}local" if "local_name" in movie else f"/{mode}"
             await event.reply(f"This request expired. Start again with {retry_command}.")
+            return
+        if "--preview" in options and subtitle_type != ".srt":
+            await event.reply("Sync preview needs an SRT file. Send the SRT here.")
             return
         if "--credits" in options and subtitle_type != ".srt":
             await event.reply("The CineBuddy card needs an SRT file. Send the SRT here.")
