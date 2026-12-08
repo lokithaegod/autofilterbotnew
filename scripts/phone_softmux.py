@@ -300,23 +300,42 @@ def add_cinebuddy_card(source, destination, cue_number):
     normalize_srt(source, destination)
     text = destination.read_bytes().decode("utf-8")
     parts = re.split(r"((?:\r?\n)[ \t]*(?:\r?\n)+)", text)
-    matches = [
-        index for index in range(0, len(parts), 2)
-        if re.match(rf"{cue_number}[ \t]*\r?\n[^\r\n]+ --> ", parts[index])
-    ]
-    if len(matches) != 1:
-        raise ValueError(f"SRT cue {cue_number} was not found uniquely. Check the cue number.")
-    index = matches[0]
-    block = parts[index]
-    newline = "\r\n" if "\r\n" in block else "\n"
-    content = block.rstrip("\r\n")
-    card = newline.join((
+    card = (
         "JOIN CINEBUDDY",
         "Telegram · @Cine_budd_y",
         "Instagram · @cine_budd_y",
         "Subtitle muxing · CineBuddy",
-    ))
-    parts[index] = content + newline + card + block[len(content):]
+    )
+    promo = re.compile(
+        r"(?:https?://)?(?:www\.)?(?:malayalamsubtitles\.org/?"
+        r"|facebook\.com/(?:msonepage|groups/msonesubs)/?)"
+        r"|(?:എംസോൺ|എംസോണ്‍|msone)\s+(?:റിലീസ്|release)\s*[-–:]?\s*[0-9]+"
+        r"|മലയാളം പരിഭാഷകൾക്ക് സന്ദർശിക്കുക",
+        re.I,
+    )
+    matches = 0
+    for index in range(0, len(parts), 2):
+        block = parts[index]
+        content = block.rstrip("\r\n")
+        lines = content.splitlines()
+        if len(lines) < 3 or not lines[0].strip().isdigit() or " --> " not in lines[1]:
+            continue
+        body = lines[2:]
+        if cue_number == "auto":
+            kept = [
+                line for line in body
+                if not promo.fullmatch(re.sub(r"</?(?:b|i|u|font)\b[^>]*>", "", line, flags=re.I).strip())
+            ]
+            if len(kept) == len(body):
+                continue
+            body = kept
+        elif lines[0].strip() != str(cue_number):
+            continue
+        matches += 1
+        newline = "\r\n" if "\r\n" in block else "\n"
+        parts[index] = newline.join((*lines[:2], *body, *card)) + block[len(content):]
+    if cue_number != "auto" and matches != 1:
+        raise ValueError(f"SRT cue {cue_number} was not found uniquely. Check the cue number.")
     destination.write_bytes("".join(parts).encode("utf-8"))
 
 
@@ -920,9 +939,9 @@ async def main(setup=False, single_stream=False):
                     credit_cue = None
                     if custom.strip().split(maxsplit=1)[:1] == ["--credits"]:
                         fields = custom.split(maxsplit=2)
-                        if len(fields) < 2 or not re.fullmatch(r"[1-9][0-9]{0,8}", fields[1]):
-                            raise ValueError("Use --credits followed by an existing SRT cue number.")
-                        credit_cue = int(fields[1])
+                        if len(fields) < 2 or not re.fullmatch(r"auto|[1-9][0-9]{0,8}", fields[1]):
+                            raise ValueError("Use --credits auto, or --credits followed by an existing SRT cue number.")
+                        credit_cue = "auto" if fields[1] == "auto" else int(fields[1])
                         custom = fields[2] if len(fields) == 3 else ""
                     title, options = hardmux_options(custom) if mode == "hardmux" else (custom.strip(), {})
                     if credit_cue is not None:
