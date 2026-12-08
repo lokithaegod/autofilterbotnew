@@ -42,7 +42,7 @@ BOT_COMMANDS = (
     ("softmuxlocal", "Add switchable subtitles to a movie in Download/submux."),
     ("hardmuxlocal", "Burn subtitles into a movie in Download/submux."),
     ("syncpreview", "Preview another timestamp and subtitle delay."),
-    ("encode", "Approve the sync preview and encode the full movie."),
+    ("encode", "Approve the sync preview and process the full movie."),
     ("retry", "Continue a saved download or retry uploading the finished MKV."),
     ("cancel", "Stop the current job and keep its progress."),
     ("discard", "Delete the saved job from the phone."),
@@ -408,7 +408,7 @@ def automatic_preview_start(subtitles, duration):
 
 
 @asynccontextmanager
-async def make_sync_preview(video, subtitles, font, options, progress):
+async def make_sync_preview(video, subtitles, font, options, progress, *, burn=True):
     start = options["--preview"]
     duration = await video_duration(video)
     if duration is not None and start >= duration:
@@ -425,8 +425,12 @@ async def make_sync_preview(video, subtitles, font, options, progress):
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-c:a", "aac", str(clip),
         ])
-        preview = folder / "sync-preview.mp4"
-        await hardmux(clip, preview_srt, preview, font, options, progress=progress)
+        if burn:
+            preview = folder / "sync-preview.mp4"
+            await hardmux(clip, preview_srt, preview, font, options, progress=progress)
+        else:
+            preview = folder / "sync-preview.mkv"
+            await softmux(clip, preview_srt, preview)
         yield preview
 
 
@@ -875,13 +879,15 @@ async def main(setup=False, single_stream=False):
                                         mux_subtitles, await video_duration(video),
                                     )
                                     save_json(checkpoint, job)
-                                async with make_sync_preview(video, mux_subtitles, font, options, progress) as preview:
+                                async with make_sync_preview(video, mux_subtitles, font, options, progress, burn=burn) as preview:
                                     await bot.send_file(
-                                        event.chat_id, str(preview), reply_to=event.id, supports_streaming=True,
+                                        event.chat_id, str(preview), reply_to=event.id,
+                                        force_document=not burn, supports_streaming=burn,
                                         caption=(
                                             f"Preview from {timedelta(seconds=options['--preview'])} "
                                             f"with {options.get('--delay', 0):+d} ms delay.\n"
-                                            "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
+                                            + ("" if burn else "Open the MKV in a player with subtitle track selection.\n")
+                                            + "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
                                         ),
                                     )
                             except ValueError as exc:
@@ -891,7 +897,7 @@ async def main(setup=False, single_stream=False):
                             return
                         if options.get("--delay"):
                             if not retime_srt(mux_subtitles, shifted, options["--delay"]):
-                                await progress.show("The subtitle delay leaves no cues. Start a new hardmux preview.")
+                                await progress.show("The subtitle delay leaves no cues. Start a new sync preview.")
                                 return
                             mux_subtitles = shifted
                         if burn:
@@ -1089,7 +1095,7 @@ async def main(setup=False, single_stream=False):
                 try:
                     credit_cue = None
                     preview_start = None
-                    if mode == "hardmux" and custom.split(maxsplit=1)[:1] == ["--preview"]:
+                    if custom.split(maxsplit=1)[:1] == ["--preview"]:
                         fields = custom.split(maxsplit=2)
                         if len(fields) < 2:
                             raise ValueError("Use --preview followed by a timestamp, such as 12:30.")
@@ -1175,7 +1181,7 @@ async def main(setup=False, single_stream=False):
         pending = None
         if work.exists():
             shutil.rmtree(work)
-        if mode == "hardmux" and subtitle_type == ".srt":
+        if subtitle_type == ".srt":
             options.setdefault("--preview", "auto")
         job = {
             "filename": filename, "mode": mode, "options": options,
