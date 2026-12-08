@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/functions"
+	"github.com/Jisin0/autofilterbot/internal/index"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 	"go.uber.org/zap"
@@ -57,7 +58,17 @@ func (s *subscriptionChannel) membership(bot *gotgbot.Bot, userID int64) (gotgbo
 	return member, nil
 }
 
+func (s *subscriptionChannel) usesDirectLookup() bool {
+	return strings.TrimSpace(os.Getenv("AUTH_CHANNEL_DIRECT")) == strconv.FormatInt(s.channelID, 10)
+}
+
 func (s *subscriptionChannel) isSubscribed(bot *gotgbot.Bot, userID int64) (bool, error) {
+	if s.usesDirectLookup() {
+		ctx, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
+		defer cancel()
+		status, err := index.LookupChannelParticipant(ctx, bot.Token, s.channelID, userID)
+		return status == "member" || status == "restricted (is_member: true)", err
+	}
 	member, err := s.membership(bot, userID)
 	if err != nil {
 		return false, err
@@ -200,6 +211,16 @@ func CheckForceSub(bot *gotgbot.Bot, ctx *ext.Context) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "ForceSub status for your Telegram account (%d)", message.From.Id)
 	for i, channel := range channels {
+		if channel.usesDirectLookup() {
+			ctx, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
+			status, err := index.LookupChannelParticipant(ctx, bot.Token, channel.channelID, message.From.Id)
+			cancel()
+			if err != nil {
+				status = "lookup failed"
+			}
+			fmt.Fprintf(&text, "\nChannel %d (%d): %s (direct)", i+1, channel.channelID, status)
+			continue
+		}
 		member, err := channel.membership(bot, message.From.Id)
 		status := "lookup failed"
 		if err != nil {
