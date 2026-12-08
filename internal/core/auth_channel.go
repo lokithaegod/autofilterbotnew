@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -178,7 +180,19 @@ func CheckForceSub(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if message == nil || message.Chat.Type != "private" || message.From == nil {
 		return nil
 	}
-	channels := _app.downloadSubscription
+	required := _app.downloadSubscription
+	channels := slices.Clone(required)
+	diagnostic, err := parseAuthChannels(os.Getenv("AUTH_CHANNEL_DIAGNOSTIC"))
+	if err != nil {
+		_app.Log.Warn("invalid ForceSub diagnostic channel configuration", zap.Error(err))
+	}
+	for _, channel := range diagnostic {
+		if !slices.ContainsFunc(channels, func(existing *subscriptionChannel) bool {
+			return existing.channelID == channel.channelID
+		}) {
+			channels = append(channels, channel)
+		}
+	}
 	if len(channels) == 0 {
 		_, err := message.Reply(bot, "ForceSub is disabled.", nil)
 		return err
@@ -197,7 +211,10 @@ func CheckForceSub(bot *gotgbot.Bot, ctx *ext.Context) error {
 			}
 		}
 		fmt.Fprintf(&text, "\nChannel %d (%d): %s", i+1, channel.channelID, status)
+		if i >= len(required) {
+			text.WriteString(" (diagnostic only)")
+		}
 	}
-	_, err := message.Reply(bot, text.String(), nil)
+	_, err = message.Reply(bot, text.String(), nil)
 	return err
 }
