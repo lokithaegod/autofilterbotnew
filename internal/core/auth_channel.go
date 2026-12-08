@@ -42,15 +42,23 @@ func parseAuthChannels(value string) (downloadSubscription, error) {
 	return channels, nil
 }
 
-func (s *subscriptionChannel) isSubscribed(bot *gotgbot.Bot, userID int64) (bool, error) {
+func (s *subscriptionChannel) membership(bot *gotgbot.Bot, userID int64) (gotgbot.ChatMember, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	member, err := bot.GetChatMemberWithContext(ctx, s.channelID, userID, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if member == nil || member.GetUser().Id != userID {
-		return false, fmt.Errorf("Telegram did not return membership for the requesting account")
+		return nil, fmt.Errorf("Telegram did not return membership for the requesting account")
+	}
+	return member, nil
+}
+
+func (s *subscriptionChannel) isSubscribed(bot *gotgbot.Bot, userID int64) (bool, error) {
+	member, err := s.membership(bot, userID)
+	if err != nil {
+		return false, err
 	}
 	switch status := member.(type) {
 	case gotgbot.ChatMemberOwner, gotgbot.ChatMemberAdministrator, gotgbot.ChatMemberMember:
@@ -162,4 +170,34 @@ func (s downloadSubscription) allowDownload(bot *gotgbot.Bot, ctx *ext.Context, 
 	}
 	_, _ = bot.SendMessage(ctx.EffectiveChat.Id, "Join the remaining required channels, then tap Try Again to receive your files.", &gotgbot.SendMessageOpts{ReplyMarkup: markup})
 	return false
+}
+
+// CheckForceSub reports the requesting user's membership in each required channel.
+func CheckForceSub(bot *gotgbot.Bot, ctx *ext.Context) error {
+	message := ctx.Message
+	if message == nil || message.Chat.Type != "private" || message.From == nil {
+		return nil
+	}
+	channels := _app.downloadSubscription
+	if len(channels) == 0 {
+		_, err := message.Reply(bot, "ForceSub is disabled.", nil)
+		return err
+	}
+	var text strings.Builder
+	text.WriteString("ForceSub status for your Telegram account")
+	for i, channel := range channels {
+		member, err := channel.membership(bot, message.From.Id)
+		status := "lookup failed"
+		if err != nil {
+			_app.Log.Warn("download subscription: diagnostic membership lookup failed", zap.Int64("channel_id", channel.channelID), zap.Error(err))
+		} else {
+			status = member.GetStatus()
+			if restricted, ok := member.(gotgbot.ChatMemberRestricted); ok {
+				status = fmt.Sprintf("%s (is_member: %t)", status, restricted.IsMember)
+			}
+		}
+		fmt.Fprintf(&text, "\nChannel %d (%d): %s", i+1, channel.channelID, status)
+	}
+	_, err := message.Reply(bot, text.String(), nil)
+	return err
 }
