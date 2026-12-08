@@ -50,3 +50,7 @@ Reply to a movie with `/hardmux` or `/hardmux Your movie name`, then send your S
 If the bot reports no Malayalam font, put the [Noto Sans Malayalam Regular font](https://github.com/notofonts/malayalam) at `~/.config/phone-softmux/NotoSansMalayalam-Regular.ttf` in Termux.
 
 To adjust a hardmux job, put options before the output name. For example, `/hardmux --size 28 --bottom 35 --crf 21 My Movie`. `--size` controls subtitle font size (10–60), `--bottom` controls the lower margin (0–100), and `--crf` controls H.264 quality (18–30, default 23). Lower CRF means higher quality and usually a larger file. The default style uses centered bold white text with a thin black outline and subtle shadow. The default font size is 20 and bottom margin is 36, in subtitle renderer units.
+
+## Mux a movie downloaded on your phone
+
+Run `termux-setup-storage` once and allow access. Put your movie in the lowercase `submux` folder inside Android’s Download folder. In Telegram, send `/softmuxlocal` or `/hardmuxlocal` when the folder has one movie. If there are several, add the exact filename after the command, for example `/softmuxlocal My Movie.mkv`. For hardmux, options go before the filename. Send the SRT or ASS as a document in the same chat. The bot reads the movie directly and uploads the output. Keep the source in place until muxing finishes. The bot never removes the source from Download/submux.

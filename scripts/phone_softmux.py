@@ -37,6 +37,8 @@ SUBTITLE_TYPES = {".srt", ".ass"}
 BOT_COMMANDS = (
     ("softmux", "Add switchable subtitles. Reply to the movie."),
     ("hardmux", "Burn subtitles into the picture. Reply to the movie."),
+    ("softmuxlocal", "Add switchable subtitles to a movie in Download/submux."),
+    ("hardmuxlocal", "Burn subtitles into a movie in Download/submux."),
     ("retry", "Continue a saved download or retry uploading the finished MKV."),
     ("cancel", "Stop the current job and keep its progress."),
     ("discard", "Delete the saved job from the phone."),
@@ -78,6 +80,36 @@ def output_filename(original, custom=""):
     if suffix.lower() in VIDEO_TYPES:
         name = name[:-len(suffix)].rstrip(" .")
     return (name or "movie") + ".mkv"
+
+
+def local_movie(folder, filename):
+    try:
+        root = folder.resolve(strict=True)
+        if not filename:
+            files = [
+                path.name for path in root.iterdir()
+                if path.suffix.lower() in VIDEO_TYPES and path.is_file() and not path.is_symlink()
+            ]
+            if len(files) != 1:
+                raise ValueError("Put one MP4 or MKV in Download/submux, or add its exact filename to the command.")
+            filename = files[0]
+        if "/" in filename or "\\" in filename:
+            raise ValueError("Use the filename only, from Download/submux.")
+        source = root / filename
+        if source.suffix.lower() not in VIDEO_TYPES or source.is_symlink() or not source.is_file():
+            raise ValueError("Movie not found. Use the exact MP4 or MKV filename from Download/submux.")
+        with source.open("rb"):
+            info = source.stat()
+    except OSError:
+        raise ValueError("I can’t read Download/submux. Run termux-setup-storage, allow access, and check the folder.") from None
+    return source, info
+
+
+def telegram_input(message, suffix):
+    return {
+        "message_id": message.id, "document_id": message.document.id,
+        "extension": suffix, "size": message.file.size,
+    }
 
 
 def upload_caption(filename):
@@ -493,6 +525,7 @@ async def main(setup=False, single_stream=False):
         lock.close()
         raise SystemExit("This bot is already running in another Termux session.") from None
 
+    local_folder = Path.home() / "storage/downloads/submux"
     work = storage / "current"
     checkpoint = work / "job.json"
     retained = work / "finished.mkv"
@@ -516,7 +549,9 @@ async def main(setup=False, single_stream=False):
             async with asyncio.timeout((360 if burn else 90) * 60):
                 label = "Uploading the finished MKV…" if retained.is_file() else "Preparing saved movie job…"
                 progress = JobProgress(await event.reply(label))
-                video = work / ("movie" + job["movie"]["extension"])
+                movie = job["movie"]
+                video = work / ("movie" + movie["extension"])
+                local_name = movie.get("local_name")
                 subtitles = work / ("subtitles" + job["subtitle"]["extension"])
                 output = work / "muxing.mkv"
                 output.unlink(missing_ok=True)
@@ -525,9 +560,19 @@ async def main(setup=False, single_stream=False):
                     if burn and font is None:
                         await progress.show("No Malayalam font found. Install the font described in the setup guide, then send /retry.")
                         return
-                    source_size = job["movie"]["size"]
+                    source_size = movie["size"]
+                    if local_name:
+                        try:
+                            video, info = local_movie(local_folder, local_name)
+                        except ValueError as exc:
+                            await progress.show(str(exc))
+                            return
+                        if (info.st_size, info.st_mtime_ns) != (source_size, movie["modified"]):
+                            await progress.show("The local movie changed. Start a new local mux job for that file.")
+                            return
+                    movie_remaining = 0 if local_name else max(0, source_size - stored_size(video))
                     required = (
-                        source_size + max(0, source_size - stored_size(video))
+                        source_size + movie_remaining
                         + max(0, job["subtitle"]["size"] - stored_size(subtitles)) + STORAGE_BUFFER
                     )
                     if shutil.disk_usage(storage).free < required:
@@ -536,11 +581,12 @@ async def main(setup=False, single_stream=False):
                         )
                         return
                     peer = await event.get_input_chat()
-                    await progress.show("Downloading the movie…")
-                    await download_input(
-                        bot, peer, job["movie"], video, progress, "Downloading the movie…",
-                        streams=1 if single_stream else MOVIE_DOWNLOAD_STREAMS,
-                    )
+                    if not local_name:
+                        await progress.show("Downloading the movie…")
+                        await download_input(
+                            bot, peer, movie, video, progress, "Downloading the movie…",
+                            streams=1 if single_stream else MOVIE_DOWNLOAD_STREAMS,
+                        )
                     await progress.show("Downloading the subtitles…")
                     await download_input(bot, peer, job["subtitle"], subtitles, progress, "Downloading the subtitles…")
                     await progress.show("Burning subtitles into the video. This can take a while…" if burn else "Adding subtitles…")
@@ -552,10 +598,16 @@ async def main(setup=False, single_stream=False):
                         if output.stat().st_size > MAX_UPLOAD:
                             await progress.show("The finished MKV exceeds 2,000 MB. Use /discard to clear this job.")
                             return
+                        if local_name:
+                            _, info = local_movie(local_folder, local_name)
+                            if (info.st_size, info.st_mtime_ns) != (source_size, movie["modified"]):
+                                await progress.show("The movie changed during muxing. Start a new local job.")
+                                return
                         output.replace(retained)
                     finally:
                         output.unlink(missing_ok=True)
-                video.unlink(missing_ok=True)
+                if not local_name:
+                    video.unlink(missing_ok=True)
                 subtitles.unlink(missing_ok=True)
                 await progress.show("Uploading the finished MKV…")
                 upload_name = job["filename"]
@@ -675,35 +727,50 @@ async def main(setup=False, single_stream=False):
             await register_commands(bot, event)
             return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. For a movie in Download/submux, use /softmuxlocal or /hardmuxlocal. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
             if command == "/start":
                 await register_commands(bot, event)
             return
 
-        if command in ("/softmux", "/hardmux"):
+        if command in ("/softmux", "/hardmux", "/softmuxlocal", "/hardmuxlocal"):
             if running or prompting.locked():
                 await event.reply("A movie is already being processed.")
                 return
             async with prompting:
-                movie = await event.get_reply_message()
-                if extension(movie) not in VIDEO_TYPES:
-                    await event.reply(f"Reply to an MP4 or MKV movie with {command}.")
-                    return
-                if (movie.file.size or 0) >= MAX_UPLOAD:
-                    await event.reply("Choose a movie under 2,000 MB so the MKV can fit Telegram’s upload limit.")
-                    return
-                if command == "/hardmux" and malayalam_font() is None:
+                local = command.endswith("local")
+                mode = command[1:].removesuffix("local")
+                if mode == "hardmux" and malayalam_font() is None:
                     await event.reply("No Malayalam font found. Install the font described in the setup guide first.")
                     return
                 try:
-                    title, options = hardmux_options(custom) if command == "/hardmux" else (custom.strip(), {})
+                    title, options = hardmux_options(custom) if mode == "hardmux" else (custom.strip(), {})
+                    if local:
+                        source, info = local_movie(local_folder, title)
+                        if info.st_size <= 0:
+                            raise ValueError("The local movie is empty. Finish downloading it first.")
+                        movie = {
+                            "local_name": source.name, "extension": source.suffix.lower(),
+                            "size": info.st_size, "modified": info.st_mtime_ns,
+                        }
+                        filename = output_filename(source.name)
+                    else:
+                        message = await event.get_reply_message()
+                        suffix = extension(message)
+                        if suffix not in VIDEO_TYPES or not message.document or not message.file.size:
+                            raise ValueError(f"Reply to an MP4 or MKV movie with {command}.")
+                        movie = telegram_input(message, suffix)
+                        filename = output_filename(message.file.name, title)
+                    if movie["size"] >= MAX_UPLOAD:
+                        raise ValueError("Choose a movie under 2,000 MB so the MKV can fit Telegram’s upload limit.")
                 except ValueError as exc:
                     await event.reply(str(exc), parse_mode=None)
                     return
                 prompt = await event.reply(
-                    "Send your .srt or .ass subtitle document here within 10 minutes.",
+                    f"Using {movie['local_name']} from Download/submux. Send your .srt or .ass document here within 10 minutes."
+                    if local else "Send your .srt or .ass subtitle document here within 10 minutes.",
+                    parse_mode=None,
                 )
-                pending = (movie, prompt.id, time.monotonic() + 600, output_filename(movie.file.name, title), command[1:], options)
+                pending = (movie, prompt.id, time.monotonic() + 600, filename, mode, options)
             return
 
         if pending is None or event.reply_to_msg_id not in (None, pending[1]):
@@ -718,13 +785,15 @@ async def main(setup=False, single_stream=False):
         movie, _, expires, filename, mode, options = pending
         if time.monotonic() > expires:
             pending = None
-            await event.reply(f"This request expired. Reply to the movie with /{mode} again.")
+            retry_command = f"/{mode}local" if "local_name" in movie else f"/{mode}"
+            await event.reply(f"This request expired. Start again with {retry_command}.")
             return
         subtitle = event.message
-        if not movie.document or not subtitle.document or not movie.file.size or not subtitle.file.size:
-            await event.reply("Telegram did not provide file sizes for both files. Please send them as documents.")
+        if not subtitle.document or not subtitle.file.size:
+            await event.reply("Telegram did not provide the subtitle file size. Send it as a document.")
             return
-        required = 2 * movie.file.size + subtitle.file.size + STORAGE_BUFFER
+        movie_copies = 1 if "local_name" in movie else 2
+        required = movie_copies * movie["size"] + subtitle.file.size + STORAGE_BUFFER
         available = shutil.disk_usage(storage).free
         if available < required:
             await event.reply(
@@ -735,14 +804,10 @@ async def main(setup=False, single_stream=False):
         pending = None
         if work.exists():
             shutil.rmtree(work)
-        job = {"filename": filename, "mode": mode, "options": options}
-        for key, message, suffix in (
-            ("movie", movie, extension(movie)), ("subtitle", subtitle, subtitle_type)
-        ):
-            job[key] = {
-                "message_id": message.id, "document_id": message.document.id,
-                "extension": suffix, "size": message.file.size,
-            }
+        job = {
+            "filename": filename, "mode": mode, "options": options,
+            "movie": movie, "subtitle": telegram_input(subtitle, subtitle_type),
+        }
         save_json(checkpoint, job)
         active = asyncio.create_task(run_job(event))
 
