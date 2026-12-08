@@ -813,6 +813,14 @@ async def main(setup=False, single_stream=False):
             elif not checkpoint.is_file():
                 await event.reply("There is no saved job to retry.")
             else:
+                if custom.strip():
+                    try:
+                        job = json.loads(checkpoint.read_text(encoding="utf-8"))
+                        job["filename"] = output_filename(job["filename"], custom.strip())
+                        save_json(checkpoint, job)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        await event.reply("Could not update the saved job name. Send /retry to try its existing name.")
+                        return
                 pending = None
                 active = asyncio.create_task(run_job(event))
             return
@@ -858,7 +866,7 @@ async def main(setup=False, single_stream=False):
             await register_commands(bot, event)
             return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. For a movie in Download/submux, use /softmuxlocal or /hardmuxlocal. To choose the output filename, use /softmux Your movie name. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. For a movie in Download/submux, use /softmuxlocal or /hardmuxlocal. To choose the output filename, use /softmux Your movie name. For local files, use /hardmuxlocal Exact file.mkv | New name. Use /retry New name to rename a saved job. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
             if command == "/start":
                 await register_commands(bot, event)
             return
@@ -876,14 +884,17 @@ async def main(setup=False, single_stream=False):
                 try:
                     title, options = hardmux_options(custom) if mode == "hardmux" else (custom.strip(), {})
                     if local:
-                        source, info = local_movie(local_folder, title)
+                        source_name, separator, upload_title = title.partition(" | ")
+                        if separator and not upload_title.strip():
+                            raise ValueError("Put the new upload name after |.")
+                        source, info = local_movie(local_folder, source_name.strip())
                         if info.st_size <= 0:
                             raise ValueError("The local movie is empty. Finish downloading it first.")
                         movie = {
                             "local_name": source.name, "extension": source.suffix.lower(),
                             "size": info.st_size, "modified": info.st_mtime_ns,
                         }
-                        filename = output_filename(source.name)
+                        filename = output_filename(source.name, upload_title.strip())
                     else:
                         message = await event.get_reply_message()
                         suffix = extension(message)
@@ -897,7 +908,7 @@ async def main(setup=False, single_stream=False):
                     await event.reply(str(exc), parse_mode=None)
                     return
                 prompt = await event.reply(
-                    f"Using {movie['local_name']} from Download/submux. Send your .srt or .ass document here within 10 minutes."
+                    f"Using {movie['local_name']} from Download/submux.\nUpload name: {filename}\nSend your .srt or .ass document here within 10 minutes."
                     if local else "Send your .srt or .ass subtitle document here within 10 minutes.",
                     parse_mode=None,
                 )
