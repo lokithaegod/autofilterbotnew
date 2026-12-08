@@ -136,7 +136,7 @@ class JobProgress:
             # A failed status edit should never stop a movie transfer.
             pass
 
-    def encoding(self, duration):
+    def encoding(self, duration, label="Burning subtitles into the video…"):
         started = time.monotonic()
         last_update = started - PROGRESS_INTERVAL
 
@@ -149,7 +149,7 @@ class JobProgress:
             elapsed = now - started
             speed = encoded / elapsed if elapsed > 0 else 0
             position = timedelta(seconds=int(encoded))
-            text = "Burning subtitles into the video…"
+            text = label
             if duration:
                 percent = min(99, int(encoded * 100 / duration))
                 filled = percent // 10
@@ -419,12 +419,17 @@ async def make_sync_preview(video, subtitles, font, options, progress, *, burn=T
         if not retime_srt(subtitles, preview_srt, options.get("--delay", 0), start, 15):
             raise ValueError("There are no subtitle lines in those 15 seconds.")
         clip = folder / "clip.mp4"
+        update = None
+        if progress is not None:
+            length = min(15, duration - start) if duration is not None else 15
+            update = progress.encoding(length, "Creating the sync preview…")
+            await update(0)
         await run_mux([
             "ffmpeg", "-nostdin", "-v", "error", "-ss", str(start), "-i", str(video),
             "-t", "15", "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-c:a", "aac", str(clip),
-        ])
+        ], update=update)
         if burn:
             preview = folder / "sync-preview.mp4"
             await hardmux(clip, preview_srt, preview, font, options, progress=progress)
@@ -880,16 +885,20 @@ async def main(setup=False, single_stream=False):
                                     )
                                     save_json(checkpoint, job)
                                 async with make_sync_preview(video, mux_subtitles, font, options, progress, burn=burn) as preview:
-                                    await bot.send_file(
-                                        event.chat_id, str(preview), reply_to=event.id,
-                                        force_document=not burn, supports_streaming=burn,
-                                        caption=(
-                                            f"Preview from {timedelta(seconds=options['--preview'])} "
-                                            f"with {options.get('--delay', 0):+d} ms delay.\n"
-                                            + ("" if burn else "Open the MKV in a player with subtitle track selection.\n")
-                                            + "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
-                                        ),
-                                    )
+                                    label = "Uploading the sync preview…"
+                                    await progress.show(label + "\n░░░░░░░░░░ 0%")
+                                    async with progress.transfer(label, preview.stat().st_size) as update:
+                                        await bot.send_file(
+                                            event.chat_id, str(preview), reply_to=event.id,
+                                            force_document=not burn, supports_streaming=burn,
+                                            progress_callback=update,
+                                            caption=(
+                                                f"Preview from {timedelta(seconds=options['--preview'])} "
+                                                f"with {options.get('--delay', 0):+d} ms delay.\n"
+                                                + ("" if burn else "Open the MKV in a player with subtitle track selection.\n")
+                                                + "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
+                                            ),
+                                        )
                             except ValueError as exc:
                                 await progress.show(f"{exc} Send /syncpreview with another timestamp.")
                                 return
