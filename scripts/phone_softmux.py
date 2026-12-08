@@ -296,6 +296,30 @@ def normalize_srt(source, destination):
     destination.write_bytes(data.decode(encoding).encode("utf-8"))
 
 
+def add_cinebuddy_card(source, destination, cue_number):
+    normalize_srt(source, destination)
+    text = destination.read_bytes().decode("utf-8")
+    parts = re.split(r"((?:\r?\n)[ \t]*(?:\r?\n)+)", text)
+    matches = [
+        index for index in range(0, len(parts), 2)
+        if re.match(rf"{cue_number}[ \t]*\r?\n[^\r\n]+ --> ", parts[index])
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"SRT cue {cue_number} was not found uniquely. Check the cue number.")
+    index = matches[0]
+    block = parts[index]
+    newline = "\r\n" if "\r\n" in block else "\n"
+    content = block.rstrip("\r\n")
+    card = newline.join((
+        "JOIN CINEBUDDY",
+        "Telegram · @Cine_budd_y",
+        "Instagram · @cine_budd_y",
+        "Subtitle muxing · CineBuddy",
+    ))
+    parts[index] = content + newline + card + block[len(content):]
+    destination.write_bytes("".join(parts).encode("utf-8"))
+
+
 async def softmux(video, subtitles, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         subtitle_input = subtitles
@@ -721,11 +745,21 @@ async def main(setup=False, single_stream=False):
                     await progress.show("Downloading the subtitles…")
                     await download_input(bot, peer, job["subtitle"], subtitles, progress, "Downloading the subtitles…")
                     await progress.show("Burning subtitles into the video. This can take a while…" if burn else "Adding subtitles…")
+                    edited = subtitles.with_name("cinebuddy-edited.srt")
                     try:
+                        options = job.get("options", {})
+                        mux_subtitles = subtitles
+                        if "--credits" in options:
+                            try:
+                                add_cinebuddy_card(subtitles, edited, options["--credits"])
+                            except ValueError as exc:
+                                await progress.show(str(exc) + " Start a new mux job with the correct cue number.")
+                                return
+                            mux_subtitles = edited
                         if burn:
-                            await hardmux(video, subtitles, output, font, job.get("options", {}), progress=progress)
+                            await hardmux(video, mux_subtitles, output, font, options, progress=progress)
                         else:
-                            await softmux(video, subtitles, output)
+                            await softmux(video, mux_subtitles, output)
                         if output.stat().st_size > MAX_UPLOAD:
                             await progress.show("The finished MKV exceeds 2,000 MB. Use /discard to clear this job.")
                             return
@@ -736,6 +770,7 @@ async def main(setup=False, single_stream=False):
                                 return
                         output.replace(retained)
                     finally:
+                        edited.unlink(missing_ok=True)
                         output.unlink(missing_ok=True)
                 if not local_name:
                     video.unlink(missing_ok=True)
@@ -882,7 +917,16 @@ async def main(setup=False, single_stream=False):
                     await event.reply("No Malayalam font found. Install the font described in the setup guide first.")
                     return
                 try:
+                    credit_cue = None
+                    if custom.strip().split(maxsplit=1)[:1] == ["--credits"]:
+                        fields = custom.split(maxsplit=2)
+                        if len(fields) < 2 or not re.fullmatch(r"[1-9][0-9]{0,8}", fields[1]):
+                            raise ValueError("Use --credits followed by an existing SRT cue number.")
+                        credit_cue = int(fields[1])
+                        custom = fields[2] if len(fields) == 3 else ""
                     title, options = hardmux_options(custom) if mode == "hardmux" else (custom.strip(), {})
+                    if credit_cue is not None:
+                        options["--credits"] = credit_cue
                     if local:
                         source_name, separator, upload_title = title.partition(" | ")
                         if separator and not upload_title.strip():
@@ -929,6 +973,9 @@ async def main(setup=False, single_stream=False):
             pending = None
             retry_command = f"/{mode}local" if "local_name" in movie else f"/{mode}"
             await event.reply(f"This request expired. Start again with {retry_command}.")
+            return
+        if "--credits" in options and subtitle_type != ".srt":
+            await event.reply("The CineBuddy card needs an SRT file. Send the SRT here.")
             return
         subtitle = event.message
         if not subtitle.document or not subtitle.file.size:
