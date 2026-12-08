@@ -198,7 +198,7 @@ func CheckForceSub(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return err
 	}
 	var text strings.Builder
-	text.WriteString("ForceSub status for your Telegram account")
+	fmt.Fprintf(&text, "ForceSub status for your Telegram account (%d)", message.From.Id)
 	for i, channel := range channels {
 		member, err := channel.membership(bot, message.From.Id)
 		status := "lookup failed"
