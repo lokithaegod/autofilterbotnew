@@ -10,6 +10,7 @@ import getpass
 from html import escape
 import json
 import math
+import re
 from pathlib import Path
 from secrets import randbits
 import shutil
@@ -318,6 +319,9 @@ async def softmux(video, subtitles, output):
 
 
 def malayalam_font():
+    rachana = Path.home() / ".config/phone-softmux/Rachana-Regular.ttf"
+    if rachana.is_file():
+        return rachana
     directories = (
         Path.home() / ".config/phone-softmux",
         Path("/system/fonts"),
@@ -353,6 +357,80 @@ def hardmux_options(arguments):
     return title, values
 
 
+def render_rachana_srt(subtitle, font_path, width, height, options):
+    from PIL import Image, ImageDraw, ImageFont, features
+
+    if not features.check("raqm"):
+        raise RuntimeError("Hardmux needs Pillow with libraqm support for Malayalam shaping.")
+    scale = 4
+    size = max(1, round(height * options.get("--size", 20) * 41 / (694 * 20)))
+    font = ImageFont.truetype(str(font_path), size * scale, layout_engine=ImageFont.Layout.RAQM)
+    line_height = round(size * 1.22)
+    margin = round(height * options.get("--bottom", 36) / 360)
+    band = min(height, math.ceil(min(height - margin, 8 * line_height) / 2) * 2)
+    events = {0: []}
+
+    def milliseconds(timestamp):
+        hours, minutes, seconds, fraction = map(int, re.split(r"[:,.]", timestamp))
+        return ((hours * 60 + minutes) * 60 + seconds) * 1000 + fraction
+
+    timestamp = r"\d+:\d{2}:\d{2}[,.]\d{3}"
+    cue = re.compile(rf"^({timestamp})\s+-->\s+({timestamp})[^\n]*\n(.+)", re.M | re.S)
+    for index, block in enumerate(re.split(r"\n[ \t]*\n", subtitle.read_text(encoding="utf-8"))):
+        match = cue.search(block)
+        if not match:
+            continue
+        start, end = map(milliseconds, match.group(1, 2))
+        if end <= start:
+            continue
+        lines = re.sub(r"</?(?:i|b|u|font)\b[^>]*>", "", match[3], flags=re.I).strip().splitlines()
+        events.setdefault(start, []).append((index, lines))
+        events.setdefault(end, []).append((index, None))
+
+    if len(events) == 1:
+        raise RuntimeError("No timed subtitle cues were found in the SRT.")
+    active = {}
+    Image.new("RGBA", (width, band)).save(subtitle.parent / "blank.png")
+    entries = ["ffconcat version 1.0"]
+    times = sorted(events)
+    for index, start in enumerate(times):
+        for key, lines in events[start]:
+            if lines is None:
+                active.pop(key, None)
+            else:
+                active[key] = lines
+        lines = []
+        for cue_lines in active.values():
+            for line in cue_lines:
+                wrapped = ""
+                for word in line.split():
+                    candidate = f"{wrapped} {word}" if wrapped else word
+                    if wrapped and font.getlength(candidate, language="ml") > width * scale * 0.9:
+                        lines.append(wrapped)
+                        wrapped = word
+                    else:
+                        wrapped = candidate
+                if wrapped:
+                    lines.append(wrapped)
+        name = "blank.png"
+        if lines:
+            image = Image.new("RGBA", (width * scale, band * scale))
+            draw = ImageDraw.Draw(image)
+            first = band - len(lines) * line_height - round(size * 0.18)
+            for row, line in enumerate(lines):
+                position = (width * scale // 2, (first + row * line_height) * scale)
+                style = dict(anchor="mt", font=font, language="ml", fill="white")
+                draw.text(position, line, **style, stroke_width=7, stroke_fill="black")
+                draw.text(position, line, **style, stroke_width=3, stroke_fill="white")
+            name = f"cue-{index}.png"
+            image.resize((width, band), Image.Resampling.LANCZOS).save(subtitle.parent / name, compress_level=1)
+        entries.extend((f"file {name}", "option framerate 1000"))
+        if index + 1 < len(times):
+            entries.append(f"duration {(times[index + 1] - start) / 1000:.3f}")
+    (subtitle.parent / "overlay.ffconcat").write_text("\n".join(entries) + "\n", encoding="utf-8")
+    return height - margin - band
+
+
 async def hardmux(video, subtitles, output, font, options, progress=None):
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory)
@@ -365,6 +443,8 @@ async def hardmux(video, subtitles, output, font, options, progress=None):
         else:
             shutil.copyfile(subtitles, subtitle)
         family = "Noto Serif Malayalam" if font.name.startswith("NotoSerif") else "Noto Sans Malayalam"
+        if font.name == "Rachana-Regular.ttf":
+            family = "Rachana"
         style = [
             f"FontName={family}", "Bold=0", "Alignment=2",
             "PrimaryColour=&H00FFFFFF", "OutlineColour=&H00000000", "BackColour=&H70000000",
@@ -373,13 +453,31 @@ async def hardmux(video, subtitles, output, font, options, progress=None):
             f"MarginV={options.get('--bottom', 36)}",
         ]
         subtitle_filter = f"subtitles={subtitle.name}:fontsdir=fonts:force_style='{','.join(style)}'"
+        render_args = ["-map", "0:V:0", "-vf", subtitle_filter]
+        if font.name == "Rachana-Regular.ttf" and subtitle.suffix == ".srt":
+            dimensions = json.loads(await inspect_media(
+                "ffprobe", "-v", "error", "-select_streams", "V:0",
+                "-show_entries", "stream=width,height", "-of", "json", str(video),
+            ))["streams"][0]
+            worker = asyncio.create_task(asyncio.to_thread(
+                render_rachana_srt, subtitle, font, dimensions["width"], dimensions["height"], options,
+            ))
+            try:
+                y = await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                await asyncio.gather(worker, return_exceptions=True)
+                raise
+            render_args = [
+                "-f", "concat", "-safe", "0", "-i", "overlay.ffconcat",
+                "-filter_complex", f"[0:V:0][1:v]overlay=y={y}:eof_action=pass[burned]", "-map", "[burned]",
+            ]
         update = None
         if progress is not None:
             duration = await video_duration(video)
             update = progress.encoding(duration)
         await run_mux([
             "ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
-            "-map", "0:V:0", "-map", "0:a?", "-vf", subtitle_filter,
+            *render_args, "-map", "0:a?",
             "-c:v", "libx264", "-preset", "veryfast",
             "-crf", str(options.get("--crf", 23)), "-pix_fmt", "yuv420p",
             "-c:a", "copy", str(output),
