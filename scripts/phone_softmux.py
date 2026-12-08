@@ -318,13 +318,17 @@ async def softmux(video, subtitles, output):
 
 
 def malayalam_font():
-    configured = Path.home() / ".config/phone-softmux/NotoSansMalayalam-Regular.ttf"
-    if configured.is_file():
-        return configured
-    for directory in (Path("/system/fonts"), Path("/product/fonts"), Path("/usr/share/fonts/truetype/noto")):
-        for font in sorted(directory.glob("NotoSansMalayalam*.ttf")):
-            if "Bold" not in font.name:
-                return font
+    directories = (
+        Path.home() / ".config/phone-softmux",
+        Path("/system/fonts"),
+        Path("/product/fonts"),
+        Path("/usr/share/fonts/truetype/noto"),
+    )
+    for family in ("NotoSerifMalayalam", "NotoSansMalayalam"):
+        for directory in directories:
+            for font in sorted(directory.glob(f"{family}*.ttf")):
+                if "Bold" not in font.name:
+                    return font
     return None
 
 
@@ -360,10 +364,11 @@ async def hardmux(video, subtitles, output, font, options, progress=None):
             normalize_srt(subtitles, subtitle)
         else:
             shutil.copyfile(subtitles, subtitle)
+        family = "Noto Serif Malayalam" if font.name.startswith("NotoSerif") else "Noto Sans Malayalam"
         style = [
-            "FontName=Noto Sans Malayalam", "Bold=-1", "Alignment=2",
+            f"FontName={family}", "Bold=0", "Alignment=2",
             "PrimaryColour=&H00FFFFFF", "OutlineColour=&H00000000", "BackColour=&H70000000",
-            "BorderStyle=1", "Outline=1.1", "Shadow=0.6",
+            "BorderStyle=1", "Outline=0.75", "Shadow=0.45",
             f"FontSize={options.get('--size', 20)}",
             f"MarginV={options.get('--bottom', 36)}",
         ]

@@ -47,9 +47,9 @@ Send `/commands` in your private chat with the bot to see every supported comman
 
 Reply to a movie with `/hardmux` or `/hardmux Your movie name`, then send your SRT or ASS document in the same chat. The bot re-encodes the video to H.264 in an MKV and copies the audio. Subtitles are permanently visible. During encoding, Telegram shows the video time processed, percentage, and estimated time left when the source duration is available. Try a short clip with an SRT timed for that clip before hardmuxing a full movie. Download resume and upload retry work as before. If encoding is interrupted, `/retry` reuses the inputs and starts encoding again.
 
-If the bot reports no Malayalam font, put the [Noto Sans Malayalam Regular font](https://github.com/notofonts/malayalam) at `~/.config/phone-softmux/NotoSansMalayalam-Regular.ttf` in Termux.
+Hardmux prefers [Noto Serif Malayalam](https://github.com/notofonts/malayalam). If Android does not provide it, save the font in Termux at `~/.config/phone-softmux/NotoSerifMalayalam-Regular.ttf`. The bot can use Noto Sans Malayalam when the serif font is unavailable.
 
-To adjust a hardmux job, put options before the output name. For example, `/hardmux --size 28 --bottom 35 --crf 21 My Movie`. `--size` controls subtitle font size (10–60), `--bottom` controls the lower margin (0–100), and `--crf` controls H.264 quality (18–30, default 23). Lower CRF means higher quality and usually a larger file. The default style uses centered bold white text with a thin black outline and subtle shadow. The default font size is 20 and bottom margin is 36, in subtitle renderer units.
+To adjust a hardmux job, put options before the output name. For example, `/hardmux --size 28 --bottom 35 --crf 21 My Movie`. `--size` controls subtitle font size (10–60), `--bottom` controls the lower margin (0–100), and `--crf` controls H.264 quality (18–30, default 23). Lower CRF means higher quality and usually a larger file. The default style uses centered regular-weight white text with a thin black outline and subtle shadow. The default font size is 20 and bottom margin is 36, in subtitle renderer units.
 
 ## Mux a movie downloaded on your phone
 
