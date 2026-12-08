@@ -310,7 +310,10 @@ def add_cinebuddy_card(source, destination, cue_number):
         r"(?:https?://)?(?:www\.)?(?:malayalamsubtitles\.org/?"
         r"|facebook\.com/(?:msonepage|groups/msonesubs)/?)"
         r"|(?:എംസോൺ|എംസോണ്‍|msone)\s+(?:റിലീസ്|release)\s*[-–:]?\s*[0-9]+"
-        r"|മലയാളം പരിഭാഷകൾക്ക് സന്ദർശിക്കുക",
+        r"|മലയാളം പരിഭാഷകൾക്ക് സന്ദർശിക്കുക"
+        r"|(?:join\s+|follow\s+|visit\s+)?(?:goat\s+malayalam\s+subtitles|movie\s*mirror)[.!]?"
+        r"|(?:https?://)?(?:www\.)?(?:moviemirror|goatmalayalamsubtitles)\.[a-z]{2,}(?:/[^\s]*)?"
+        r"|(?:https?://)?(?:t\.me|instagram\.com|(?:www\.)?facebook\.com)/(?:goat[_-]?malayalam[_-]?subtitles|movie[_-]?mirror)/?",
         re.I,
     )
     matches = 0
@@ -768,9 +771,9 @@ async def main(setup=False, single_stream=False):
                     try:
                         options = job.get("options", {})
                         mux_subtitles = subtitles
-                        if "--credits" in options:
+                        if subtitles.suffix.lower() == ".srt":
                             try:
-                                add_cinebuddy_card(subtitles, edited, options["--credits"])
+                                add_cinebuddy_card(subtitles, edited, options.get("--credits", "auto"))
                             except ValueError as exc:
                                 await progress.show(str(exc) + " Start a new mux job with the correct cue number.")
                                 return
