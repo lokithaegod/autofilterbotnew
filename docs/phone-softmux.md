@@ -45,7 +45,7 @@ Send `/commands` in your private chat with the bot to see every supported comman
 
 ## Burn subtitles into the picture
 
-Reply to a movie with `/hardmux` or `/hardmux Your movie name`, then send your SRT or ASS document in the same chat. The bot re-encodes the video to H.264 in an MKV and copies the audio. Subtitles are permanently visible. Try a short clip with an SRT timed for that clip before hardmuxing a full movie. Download resume and upload retry work as before. If encoding is interrupted, `/retry` reuses the inputs and starts encoding again.
+Reply to a movie with `/hardmux` or `/hardmux Your movie name`, then send your SRT or ASS document in the same chat. The bot re-encodes the video to H.264 in an MKV and copies the audio. Subtitles are permanently visible. During encoding, Telegram shows the video time processed, percentage, and estimated time left when the source duration is available. Try a short clip with an SRT timed for that clip before hardmuxing a full movie. Download resume and upload retry work as before. If encoding is interrupted, `/retry` reuses the inputs and starts encoding again.
 
 If the bot reports no Malayalam font, put the [Noto Sans Malayalam Regular font](https://github.com/notofonts/malayalam) at `~/.config/phone-softmux/NotoSansMalayalam-Regular.ttf` in Termux.
 

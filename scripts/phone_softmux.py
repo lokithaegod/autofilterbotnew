@@ -9,6 +9,7 @@ import fcntl
 import getpass
 from html import escape
 import json
+import math
 from pathlib import Path
 from secrets import randbits
 import shutil
@@ -98,6 +99,34 @@ class JobProgress:
         except (errors.RPCError, OSError, TimeoutError):
             # A failed status edit should never stop a movie transfer.
             pass
+
+    def encoding(self, duration):
+        started = time.monotonic()
+        last_update = started
+
+        async def update(encoded):
+            nonlocal last_update
+            now = time.monotonic()
+            if now - last_update < PROGRESS_INTERVAL:
+                return
+            last_update = now
+            elapsed = now - started
+            speed = encoded / elapsed if elapsed > 0 else 0
+            position = timedelta(seconds=int(encoded))
+            text = "Burning subtitles into the video…"
+            if duration:
+                percent = min(99, int(encoded * 100 / duration))
+                filled = percent // 10
+                text += f"\n{'█' * filled}{'░' * (10 - filled)} {percent}%"
+                text += f"\n{position} / {timedelta(seconds=int(duration))}"
+                if speed > 0 and encoded < duration:
+                    remaining = timedelta(seconds=math.ceil((duration - encoded) / speed))
+                    text += f" · {speed:.2f}× · ETA {remaining}"
+            else:
+                text += f"\n{position} encoded · {speed:.2f}×"
+            await self.show(text)
+
+        return update
 
     @asynccontextmanager
     async def transfer(self, label, total=0, offset=0):
@@ -288,7 +317,7 @@ def hardmux_options(arguments):
     return title, values
 
 
-async def hardmux(video, subtitles, output, font, options):
+async def hardmux(video, subtitles, output, font, options, progress=None):
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory)
         font_dir = work / "fonts"
@@ -307,18 +336,32 @@ async def hardmux(video, subtitles, output, font, options):
             f"MarginV={options.get('--bottom', 36)}",
         ]
         subtitle_filter = f"subtitles={subtitle.name}:fontsdir=fonts:force_style='{','.join(style)}'"
+        update = None
+        if progress is not None:
+            duration = await video_duration(video)
+            update = progress.encoding(duration)
         await run_mux([
             "ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
             "-map", "0:V:0", "-map", "0:a?", "-vf", subtitle_filter,
             "-c:v", "libx264", "-preset", "veryfast",
             "-crf", str(options.get("--crf", 23)), "-pix_fmt", "yuv420p",
             "-c:a", "copy", str(output),
-        ], cwd=work)
+        ], cwd=work, update=update)
 
 
-async def run_mux(args, cwd=None):
-    process = await asyncio.create_subprocess_exec(*args, cwd=cwd)
+async def run_mux(args, cwd=None, update=None):
+    if update is not None:
+        args = [args[0], "-nostats", "-progress", "pipe:1", *args[1:]]
+    process = await asyncio.create_subprocess_exec(
+        *args, cwd=cwd, stdout=asyncio.subprocess.PIPE if update is not None else None,
+    )
     try:
+        if update is not None:
+            async for line in process.stdout:
+                if line.startswith(b"out_time_us="):
+                    value = line.partition(b"=")[2].strip()
+                    if value.isdigit():
+                        await update(int(value) / 1_000_000)
         if await process.wait():
             raise RuntimeError("FFmpeg failed to mux the movie.")
     finally:
@@ -341,6 +384,24 @@ async def inspect_media(*args):
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+async def video_duration(path):
+    try:
+        data = json.loads(await inspect_media(
+            "ffprobe", "-v", "error", "-select_streams", "V:0",
+            "-show_entries", "stream=duration:format=duration", "-of", "json", str(path),
+        ))
+    except (OSError, TimeoutError, RuntimeError, ValueError):
+        return None
+    for entry in [*data.get("streams", []), data.get("format", {})]:
+        try:
+            duration = float(entry.get("duration", 0))
+        except (TypeError, ValueError):
+            continue
+        if duration > 0 and math.isfinite(duration):
+            return duration
+    return None
 
 
 async def save_thumbnail(bot, image, destination):
@@ -485,7 +546,7 @@ async def main(setup=False, single_stream=False):
                     await progress.show("Burning subtitles into the video. This can take a while…" if burn else "Adding subtitles…")
                     try:
                         if burn:
-                            await hardmux(video, subtitles, output, font, job.get("options", {}))
+                            await hardmux(video, subtitles, output, font, job.get("options", {}), progress=progress)
                         else:
                             await softmux(video, subtitles, output)
                         if output.stat().st_size > MAX_UPLOAD:
