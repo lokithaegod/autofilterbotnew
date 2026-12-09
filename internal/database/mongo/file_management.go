@@ -75,3 +75,11 @@ func (c *Client) SetFileHidden(id string, hidden bool) (int64, error) {
 func sourcePostPattern(path string) string {
 	return `^(?:https?://)?(?:www\.)?t\.me/` + regexp.QuoteMeta(path) + `/?(?:[?#].*)?$`
 }
+
+// DeleteQueuedFile deletes only rows matching the source and ID confirmed by the admin.
+func (c *Client) DeleteQueuedFile(ctx context.Context, file model.File) (int64, error) {
+	result, err := c.fileCollection.DeleteMany(ctx, bson.M{
+		"_id": file.UniqueId, "chat_id": file.ChatId, "file_link": file.MessageLink,
+	})
+	return result.DeletedCount, err
+}

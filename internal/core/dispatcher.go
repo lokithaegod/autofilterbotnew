@@ -110,6 +110,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Equal("stats"), Stats), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("admenu"), AdminMenuCallback), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("managefile|"), ManageFileCallback), callbackQueryGroup)
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(deletionPrefix), ConfirmQueuedDeletion), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("index"), CbIndex), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("flt"), FilterSearch), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("sug"), Autofilter), callbackQueryGroup)
@@ -122,6 +123,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(legacyDownloadPrefix), resumeLegacyDownload), callbackQueryGroup)
 
+	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(env.Int64s("DELETE_QUEUE_CHANNEL")), QueueFileDeletion), miscHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(env.Int64s("FILE_CHANNELS")), NewFile), miscHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, MarkForwardedMalayalam), miscHandlerGroup)
 
