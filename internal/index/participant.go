@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amarnathcjd/gogram"
 	"github.com/amarnathcjd/gogram/telegram"
 )
 
@@ -119,6 +121,24 @@ func DeleteSourceChannelPost(ctx context.Context, botToken string, channelID int
 		Channel: channel, ID: []int32{messageID},
 	})
 	if err != nil {
+		var rpcErr *gogram.ErrResponseCode
+		if errors.As(err, &rpcErr) {
+			switch rpcErr.Message {
+			case "CHAT_ADMIN_REQUIRED":
+				return fmt.Errorf("Telegram requires the bot to have Delete Messages permission in the source channel")
+			case "MESSAGE_DELETE_FORBIDDEN":
+				return fmt.Errorf("Telegram forbids the bot from deleting this source post")
+			case "MESSAGE_ID_INVALID":
+				return fmt.Errorf("Telegram rejected the source post ID. Check whether the original post still exists")
+			case "CHANNEL_PRIVATE", "CHANNEL_INVALID":
+				return fmt.Errorf("Telegram rejected the source channel. Check that the bot is an admin there")
+			default:
+				return fmt.Errorf("Telegram rejected the direct deletion request with RPC code %d", rpcErr.Code)
+			}
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("the direct Telegram deletion request timed out. Check whether the original post still exists before retrying")
+		}
 		return fmt.Errorf("Telegram did not confirm deletion through the direct API")
 	}
 	if result, ok := response.(*telegram.MessagesAffectedMessages); !ok || result == nil {
