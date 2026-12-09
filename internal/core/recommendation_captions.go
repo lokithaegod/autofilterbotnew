@@ -121,12 +121,31 @@ func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_, err = ctx.Message.Reply(bot, "Give the bot Edit Messages permission in Movies Recommendations, then retry.", nil)
 		return err
 	}
-	if _, err := ctx.Message.Reply(bot, fmt.Sprintf("Updating Movies Recommendations captions from post %d through %d.", first, last), nil); err != nil {
+	total := last - first + 1
+	var checked int64
+	var updated, review int
+	progressText := func(label string) string {
+		return fmt.Sprintf("%s Movies Recommendations captions (#%d–#%d)\n\n%s\n%d captions updated · %d need review",
+			label, first, last, recommendationProgressBar(checked, total), updated, review)
+	}
+	progress, err := ctx.Message.Reply(bot, progressText("Updating"), nil)
+	if err != nil {
 		return err
 	}
-	var updated, review int
-	err = index.VisitChannelPosts(work, bot.Token, chat.Id, int32(first), int32(last), func(post *telegram.MessageObj) error {
-		if !legacyRecommendationBot.MatchString(post.Message) {
+	editOpts := &gotgbot.EditMessageTextOpts{RequestOpts: &gotgbot.RequestOpts{Timeout: 3 * time.Second}}
+	lastUpdate := time.Now()
+	err = index.VisitChannelPosts(work, bot.Token, chat.Id, int32(first), int32(last), func(id int32, post *telegram.MessageObj) (visitErr error) {
+		defer func() {
+			if visitErr != nil {
+				return
+			}
+			checked = int64(id) - first + 1
+			if checked < total && time.Since(lastUpdate) >= 5*time.Second {
+				lastUpdate = time.Now()
+				_, _, _ = progress.EditText(bot, progressText("Updating"), editOpts)
+			}
+		}()
+		if post == nil || !legacyRecommendationBot.MatchString(post.Message) {
 			return nil
 		}
 		switch post.Media.(type) {
@@ -146,12 +165,22 @@ func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
 		updated++
 		return nil
 	})
-	status := fmt.Sprintf("Updated %d captions. %d old captions need individual review.", updated, review)
+	status := progressText("Finished updating")
 	if err != nil {
-		status += "\nStopped: " + err.Error()
+		status = progressText("Stopped updating") + "\n" + err.Error()
+	}
+	if _, _, err := progress.EditText(bot, status, editOpts); err == nil {
+		return nil
 	}
 	_, replyErr := ctx.Message.Reply(bot, status, nil)
 	return replyErr
+}
+
+func recommendationProgressBar(checked, total int64) string {
+	const width = 10
+	filled := checked * width / total
+	return fmt.Sprintf("%s%s %d%% (%d/%d post IDs checked)",
+		strings.Repeat("█", int(filled)), strings.Repeat("░", int(width-filled)), checked*100/total, checked, total)
 }
 
 func editRecommendationCaption(ctx context.Context, bot *gotgbot.Bot, channelID, postID int64, caption string) error {
