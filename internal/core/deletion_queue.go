@@ -196,12 +196,17 @@ func executeQueuedDeletion(bot *gotgbot.Bot, token string, item *queuedDeletion,
 		defer cancel()
 		ok, err := bot.DeleteMessageWithContext(work, item.sourceID, item.postID, nil)
 		var apiErr *gotgbot.TelegramError
+		var directErr error
 		if errors.As(err, &apiErr) && apiErr.Code == 400 && strings.Contains(strings.ToLower(apiErr.Description), "message can't be deleted") {
-			err = index.DeleteSourceChannelPost(work, bot.Token, item.sourceID, int32(item.postID))
-			ok = err == nil
+			directErr = index.DeleteSourceChannelPost(work, bot.Token, item.sourceID, int32(item.postID))
+			err = directErr
+			ok = directErr == nil
 		}
 		if err != nil || !ok {
 			_app.Log.Warn("deletion queue: source delete failed", zap.Int64("source_id", item.sourceID), zap.Int64("post_id", item.postID), zap.Error(err))
+			if directErr != nil {
+				return report(directErr.Error() + ". The database entry was kept.")
+			}
 			return report("Telegram did not confirm deletion of the source post. The database entry was kept. Check the bot's Delete Messages permission in the source channel.")
 		}
 		deletionQueue.Lock()
