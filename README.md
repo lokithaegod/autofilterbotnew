@@ -4,55 +4,99 @@
 [![Go Tests](https://github.com/Jisin0/autofilterbot/workflows/Tests/badge.svg)](https://github.com/Jisin0/autofilterbot/actions?query=workflow%3ABuild+event%3Apush+branch%3Amain)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-**autofilterbot** is a heavily customisable, automatic, fast telegram bot written in [GO](https://go.dev) that can automatically save, filter, sort and index files.
-
-## Commands
-```
-start       - Check if the bot is alive.
-about       - Basic Information About the bot.
-help        - Short Guide on How to Use the Bot.
-privacy     - Read the user  privacy policy.
-settings    - Customise the bot.                              [Admin Only]
-broadcast   - Broadcast a message to all users of the bot.    [Admin Only]
-batch       - Bunch up messages.                              [Admin Only]
-genlink     - Generate link to single file.                   [Admin Only]
-logs        - Send app logs.                                  [Admin Only]
-index       - Import existing files from a channel.           [Admin Only]
-delete      - Assassinate a single file.                      [Admin Only]
-deleteall   - Massacre all matching files.                    [Admin Only]
-```
+**AutoFilterMG** is a Go Telegram bot for indexing channel media, searching a MongoDB catalog, and delivering indexed files in private chats.
 
 ## Features
-The bot is jam-packed with useful features and tools to maximise productivity.
-- [x] Autmatically Save & Filter Files
-- [x] Index Large Volumes of Files.
-- [x] Batch Files into a Single Link.
-- [x] 25+ Configuration Options
-- [x] Multiple Databases
-- [ ] URL Shortener
-- [x] Broadcast Messages
-- [x] Configuration Panel
-- [x] Select Multiple Files
-- [x] Auto Delete
+
+### Search and discovery
+
+- Search by title in private chats or groups. The bot supports title aliases, year matching, season and episode queries, and suggestions.
+- Use advanced search, browse by language or media type, view movie cards, see recent additions, or pick a title with **Surprise Me**.
+- Open paginated **Malayalam Sub & Files**, **English Sub Files**, and **Tamil Dubbed Files** sections. The bot uses filename tags and stored captions to group results. The English section also contains regular files that fall outside the Malayalam and Tamil sections.
+- Filter results by quality, audio language, and subtitle files, or return to the original results. Language and subtitle labels come from available metadata.
+- Request a private availability alert for an eligible missing title. Check or cancel your alerts from the bot.
+- Create and manage group or global keyword filters for custom replies.
+
+### Delivery and access
+
+- Open individual file links or bundle multiple files into a batch link. Search results and delivered messages have configurable auto-delete timers.
+- Require membership in one or more Telegram channels before delivery. **Try Again** rechecks membership, and the bot offers diagnostics for configured channels.
+- Customize the welcome text, link buttons, and welcome photos. Send admin broadcasts and manage user bans.
+- The optional AdsGram integration is disabled by default. Configuration and reward endpoint status are documented in [AdsGram integration](docs/adsgram-integration.md).
+
+### Indexing and catalog maintenance
+
+- Automatically index new files from configured storage channels and import historical posts. Admins can update the index and use multiple MongoDB databases for file storage.
+- Review caption and audio labels, refresh stored captions from source posts, and report duplicate files. Edited source captions in configured storage channels can refresh indexed caption metadata.
+- Find indexed records by title or original Telegram post link. Hide, restore, or delete selected records.
+- Copy a channel post range to another chat without a **Forwarded from** header. Copyable text posts are included.
+- Use a deletion queue channel to match a forwarded source post or a post link to an indexed entry. The bot removes the indexed record after Telegram confirms source deletion. Telegram may reject source deletion, in which case the indexed entry is kept.
+- Rewrite matching legacy recommendation captions in **Movies Recommendations** oldest first. The command preserves available title and metadata, uses the current download instructions, and carries over **Tamil Dubb: ✅** when the source confirms availability. The status reply shows progress and links to the first and last updates.
+
+### Administration and health
+
+- Manage bot and group settings, open the admin dashboard, view statistics and logs, and check readiness from Telegram or HTTP.
+- Check deployment health with `GET /healthz`. The endpoint returns HTTP 200 when the bot process and its database are healthy.
+
+## Commands
+
+Commands depend on the chat and the account's permissions. Run private admin tools in a direct chat with the bot.
+
+| Task | Commands |
+| --- | --- |
+| Start and help | `/start`, `/about`, `/help`, `/privacy`, `/howtodownload` |
+| Search and browse | `/find`, `/browse`, `/movie`, `/thisweek` |
+| Availability alerts | `/notify`, `/alerts`, `/unnotify` |
+| Membership diagnostics | `/checkfsub`, admin `/checkfsubdirect` |
+| Settings and status | `/settings` (`/configs`, `/configpanel`), `/admin`, `/dashboard`, `/alive`, `/health`, `/stats`, `/logs` |
+| File links and delivery | `/batch`, `/genlink`, `/broadcast` |
+| Index and copy posts | `/index`, `/updateindex`, `/forwardfiles` |
+| Manage the catalog | `/managefiles`, `/deletefile`, `/delete`, `/deleteall` (`/delall`), `/duplicates` |
+| Caption tools | `/captionaudit`, `/refreshmalayalamsub`, `/updatecaptions` |
+| Title aliases | `/addalias`, `/delalias`, `/aliases` |
+| Group keyword filters | `/addfilter`, `/delfilter`, `/filters` |
+| Global keyword filters | `/addglobalfilter`, `/delglobalfilter`, `/globalfilters` |
+| Welcome customization | `/setwelcome`, `/resetwelcome`, `/setwelcomebutton`, `/resetwelcomebuttons`, `/addwelcomephoto`, `/listwelcomephotos`, `/removewelcomephoto` |
+| User moderation | `/banuser`, `/unbanuser` |
+
+### Common workflows
+
+- **Search by title, year, and audio** with `/find Hunger Games year:2023 lang:tam`.
+- **Manage an exact indexed file** with `/deletefile <original-post-link>`. The command opens the indexed record and asks for confirmation before deleting it.
+- **Copy a range** with `/forwardfiles <destination> <first-post-link> <last-post-link>`. Use `/forwardfiles <destination> all <latest-post-link>` to copy from the start of the source channel through the linked post.
+- **Update recommendation captions** with `/updatecaptions <last-post-id> [first-post-id]`. The first ID defaults to 1. The bot needs **Edit Messages** in the target channel. If a run stops, include the first pending ID when resuming.
+- **Refresh an older storage caption** by forwarding the original captioned video to the bot and replying with `/refreshmalayalamsub`, or by supplying one or two original post links from a configured storage channel.
 
 ## Variables
-The variables below can be configured by setting them as environment variables, or adding them to a .env file at the root of the project.
-[Sample .env file](https://github.com/Jisin0/autofilterbot/tree/main/.env.sample) can be found at the root of the repository. Remember to name the file .env
+
+Use environment variables or a local `.env` file. See [`.env.sample`](.env.sample).
 
 ### Required
-- `BOT_TOKEN`     : Bot token obtained from [@botfather](https://t.me/botfather) by running the /newbot command.
-- `ADMINS`        : List of telegram ids of bot admins separated by whitespaces. Id can be obtained using [@myidbot](https://t.me/myidbot).
-- `MONGODB_URI`   : Mongodb cluster uri form mongodb atlas. Watch [this video](https://www.youtube.com/watch?v=SMXbGrKe5gM) to learn how to create one. Multiple urlscan be added by setting MONGODB_URI1, MONGODB_URI2 etc. Note: The main database will be MONGODB_URI, this is where all configuration and user data will be saved. Secondary databases are only used to save files. The database to save files to can be chaned from settings.
-- `AUTH_CHANNEL` (optional) — Required Telegram channel IDs, separated by commas, for example `-1001234567890,-1001234567891`. Leave it unset to disable the download membership check. Give the bot administrator access and permission to create invite links in each required channel.
-- `FILE_CHANNELS` : List of telegram ids of channels where new files will be posted separated by whitespaces. Should be in the format -100xxxxxxxxx. Id can be obtained using [@myidbot](https://t.me/myidbot).
+
+| Variable | Purpose |
+| --- | --- |
+| `BOT_TOKEN` | Telegram bot token from [BotFather](https://t.me/botfather). |
+| `ADMINS` | Telegram user IDs for bot admins, separated by whitespace. |
+| `MONGODB_URI` | Primary MongoDB connection URI for configuration, user data, and file records. |
+| `FILE_CHANNELS` | Telegram storage channel IDs, in `-100…` format and separated by whitespace. |
 
 ### Optional
-- `LOG_LEVEL` : Level of logs to be output. Possible values are debug, info, warn, error. Please set to debug if reporting an issue or it is recommended to be left at info.
-- `APP_ID`    : Telegram MTProto App ID from my.telegram.org.
-- `APP_HASH`    : Telegram MTProto App Hash from my.telegram.org.
+
+| Variable | Purpose |
+| --- | --- |
+| `MONGODB_URI1`, `MONGODB_URI2`, … | Additional MongoDB connections for file storage. |
+| `AUTH_CHANNEL` | Comma-separated IDs for required channel memberships. Give the bot administrator access and invite-link permission in each required channel. |
+| `AUTH_CHANNEL_DIRECT` | One required channel ID to check via the direct Telegram connection. |
+| `AUTH_CHANNEL_DIAGNOSTIC` | Channel IDs to include in membership diagnostics without making them required. |
+| `DELETE_QUEUE_CHANNEL` | Channel ID for source-post deletion requests. Give the bot permission to delete messages in the source channel. Only trusted operators should be able to post in the queue. |
+| `DELETE_QUEUE_AUTO_FROM` | Unix timestamp that enables automatic deletion for eligible media forwarded into the queue at or after that time. Requests made with source links use confirmation. |
+| `APP_ID`, `APP_HASH` | Telegram MTProto credentials from [my.telegram.org](https://my.telegram.org). |
+| `LOG_LEVEL` | Logging verbosity, such as `debug`, `info`, `warn`, or `error`. |
+| `PORT` | HTTP listener port, commonly supplied by the hosting platform. |
+| `ADSGRAM_*` | Optional advertising settings. See [AdsGram integration](docs/adsgram-integration.md). |
 
 ## Deploy
-Deploy your bot to any server or vps of choice. The project comes with a plethera of pre-built platform-specific configurations.
+Build locally with `go build .` and run tests with `go test ./...`. The repository includes a [Render Blueprint](render.yaml) and the platform configurations below.
 
 <details><summary>Deploy To Heroku</summary>
 <p>
@@ -93,7 +137,7 @@ Make sure to have the following options set :
 <pre>./autofilterbot</pre>
 
 <b>Advanced >> Health Check Path</b>
-<pre>/</pre>
+<pre>/healthz</pre>
 </p>
 </details>
 
