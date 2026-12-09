@@ -133,30 +133,11 @@ func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
 			review++
 			return nil
 		}
-		for {
-			_, _, editErr := bot.EditMessageCaptionWithContext(work, &gotgbot.EditMessageCaptionOpts{
-				ChatId: chat.Id, MessageId: int64(post.ID), Caption: caption, ParseMode: "HTML",
-			})
-			if editErr == nil {
-				updated++
-				return nil
-			}
-			var apiErr *gotgbot.TelegramError
-			if !errors.As(editErr, &apiErr) {
-				return fmt.Errorf("post %d: Telegram did not confirm the edit", post.ID)
-			}
-			if strings.Contains(apiErr.Description, "message is not modified") {
-				return nil
-			}
-			if apiErr.Code != 429 || apiErr.ResponseParams == nil || apiErr.ResponseParams.RetryAfter <= 0 {
-				return fmt.Errorf("post %d: Telegram rejected the edit (HTTP %d)", post.ID, apiErr.Code)
-			}
-			select {
-			case <-work.Done():
-				return fmt.Errorf("post %d: stopped while waiting for Telegram’s rate limit", post.ID)
-			case <-time.After(time.Duration(apiErr.ResponseParams.RetryAfter) * time.Second):
-			}
+		if err := editRecommendationCaption(work, bot, chat.Id, int64(post.ID), caption); err != nil {
+			return err
 		}
+		updated++
+		return nil
 	})
 	status := fmt.Sprintf("Updated %d captions. %d old captions need individual review.", updated, review)
 	if err != nil {
@@ -164,4 +145,43 @@ func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, replyErr := ctx.Message.Reply(bot, status, nil)
 	return replyErr
+}
+
+func editRecommendationCaption(ctx context.Context, bot *gotgbot.Bot, channelID, postID int64, caption string) error {
+	opts := &gotgbot.EditMessageCaptionOpts{
+		ChatId: channelID, MessageId: postID, Caption: caption, ParseMode: "HTML",
+		RequestOpts: &gotgbot.RequestOpts{Timeout: 25 * time.Second},
+	}
+	const maxTransientFailures = 4
+	for transientFailures := 0; ; {
+		_, _, err := bot.EditMessageCaptionWithContext(ctx, opts)
+		if err == nil {
+			return nil
+		}
+		var apiErr *gotgbot.TelegramError
+		delay := time.Second
+		if errors.As(err, &apiErr) {
+			if strings.Contains(strings.ToLower(apiErr.Description), "message is not modified") {
+				// Telegram may have applied a previous request whose response was lost.
+				return nil
+			}
+			if apiErr.Code == 429 && apiErr.ResponseParams != nil && apiErr.ResponseParams.RetryAfter > 0 {
+				delay = time.Duration(apiErr.ResponseParams.RetryAfter) * time.Second
+			} else if apiErr.Code < 500 && apiErr.Code != 429 {
+				return fmt.Errorf("post %d: Telegram rejected the edit (HTTP %d)", postID, apiErr.Code)
+			} else {
+				transientFailures++
+			}
+		} else {
+			transientFailures++
+		}
+		if transientFailures >= maxTransientFailures {
+			return fmt.Errorf("post %d: Telegram did not confirm the edit after %d attempts", postID, maxTransientFailures)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("post %d: caption update paused before Telegram confirmed the edit", postID)
+		case <-time.After(delay):
+		}
+	}
 }
