@@ -19,7 +19,7 @@ from threading import Event
 import time
 from uuid import uuid4
 
-from telethon import TelegramClient, errors, events, functions, types
+from telethon import Button, TelegramClient, errors, events, functions, types
 from telethon.sessions import MemorySession
 
 
@@ -87,6 +87,27 @@ def output_filename(original, custom=""):
     return (name or "movie") + ".mkv"
 
 
+def keep_movie(source, folder, filename):
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = Path(filename).stem
+    with source.open("rb") as incoming:
+        for number in range(1000):
+            name = filename if number == 0 else f"{stem} ({number}).mkv"
+            destination = folder / name
+            try:
+                outgoing = destination.open("xb")
+            except FileExistsError:
+                continue
+            try:
+                with outgoing:
+                    shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+            except OSError:
+                destination.unlink(missing_ok=True)
+                raise
+            return name
+    raise OSError("Too many copies with the same filename.")
+
+
 def local_movie(folder, filename):
     try:
         root = folder.resolve(strict=True)
@@ -129,10 +150,10 @@ class JobProgress:
     def __init__(self, message):
         self.message = message
 
-    async def show(self, text):
+    async def show(self, text, **kwargs):
         try:
             async with asyncio.timeout(3):
-                await self.message.edit(text)
+                await self.message.edit(text, **kwargs)
         except (errors.RPCError, OSError, TimeoutError):
             # A failed status edit should never stop a movie transfer.
             pass
@@ -805,6 +826,9 @@ async def main(setup=False, single_stream=False):
     checkpoint = work / "job.json"
     retained = work / "finished.mkv"
     pending = None
+    picker = None
+    chosen = None
+    saving = asyncio.Lock()
     prompting = asyncio.Lock()
     active = None
 
@@ -819,9 +843,13 @@ async def main(setup=False, single_stream=False):
     async def run_job(event):
         progress = None
         try:
+            reply_id = event.message_id if isinstance(event, events.CallbackQuery.Event) else event.id
             job = json.loads(checkpoint.read_text(encoding="utf-8"))
             burn = job.get("mode") == "hardmux"
             async with asyncio.timeout((360 if burn else 90) * 60):
+                if "--preview" in job.get("options", {}):
+                    job.pop("preview_message", None)
+                    save_json(checkpoint, job)
                 label = "Uploading the finished MKV…" if retained.is_file() else "Preparing saved movie job…"
                 progress = JobProgress(await event.reply(label))
                 movie = job["movie"]
@@ -889,10 +917,16 @@ async def main(setup=False, single_stream=False):
                                     label = "Uploading the sync preview…"
                                     await progress.show(label + "\n░░░░░░░░░░ 0%")
                                     async with progress.transfer(label, preview.stat().st_size) as update:
-                                        await bot.send_file(
-                                            event.chat_id, str(preview), reply_to=event.id,
+                                        preview_message = await bot.send_file(
+                                            event.chat_id, str(preview), reply_to=reply_id,
                                             force_document=not burn, supports_streaming=burn,
                                             progress_callback=update,
+                                            buttons=[
+                                                [Button.inline("−0.5 s Earlier", b"sync:earlier"),
+                                                 Button.inline("Later +0.5 s", b"sync:later")],
+                                                [Button.inline("Try another scene", b"sync:scene"),
+                                                 Button.inline("Approve & mux", b"sync:approve")],
+                                            ],
                                             caption=(
                                                 f"Preview from {timedelta(seconds=options['--preview'])} "
                                                 f"with {options.get('--delay', 0):+d} ms delay.\n"
@@ -900,6 +934,8 @@ async def main(setup=False, single_stream=False):
                                                 + "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
                                             ),
                                         )
+                                job["preview_message"] = preview_message.id
+                                save_json(checkpoint, job)
                             except ValueError as exc:
                                 await progress.show(f"{exc} Send /syncpreview with another timestamp.")
                                 return
@@ -948,7 +984,7 @@ async def main(setup=False, single_stream=False):
                         file = await upload_movie_parts(bot, retained, upload_name, size, update)
                         callback = None
                     await bot.send_file(
-                        event.chat_id, file, force_document=True, reply_to=event.id,
+                        event.chat_id, file, force_document=True, reply_to=reply_id,
                         mime_type="video/x-matroska",
                         attributes=attributes, thumb=thumb,
                         caption=upload_caption(upload_name), parse_mode="html",
@@ -976,57 +1012,180 @@ async def main(setup=False, single_stream=False):
             if progress is not None:
                 await progress.show(detail)
             return
-        await progress.show("Done. The MKV is in this chat. The phone’s temporary copy will be removed in 5 minutes.")
+        await progress.show(
+            "Done. Tap Keep in Downloads within 5 minutes to save a copy on your phone.",
+            buttons=Button.inline("Keep in Downloads", f"keep:{sent.name}".encode()),
+        )
+
+    def picker_buttons(files, page):
+        start = page * 8
+        rows = [[Button.inline(name[:60], f"pick:{index}".encode())]
+                for index, name in enumerate(files[start:start + 8], start)]
+        navigation = []
+        if page:
+            navigation.append(Button.inline("Previous", f"page:{page - 1}".encode()))
+        if start + 8 < len(files):
+            navigation.append(Button.inline("Next", f"page:{page + 1}".encode()))
+        return rows + ([navigation] if navigation else [])
+
+    async def ask_for_subtitles(event, movie, filename, mode, options):
+        nonlocal pending
+        local_name = movie.get("local_name")
+        prompt = await event.reply(
+            f"Using {local_name} from Download/submux.\nUpload name: {filename}\n"
+            "Send your .srt or .ass document here within 10 minutes."
+            if local_name else "Send your .srt or .ass subtitle document here within 10 minutes.",
+            parse_mode=None,
+        )
+        pending = (movie, prompt.id, time.monotonic() + 600, filename, mode, options)
+
+    def select_local(name):
+        source, info = local_movie(local_folder, name)
+        if info.st_size <= 0:
+            raise ValueError("The local movie is empty. Finish downloading it first.")
+        if info.st_size >= MAX_UPLOAD:
+            raise ValueError("Choose a movie under 2,000 MB so the MKV can fit Telegram’s upload limit.")
+        return {"local_name": source.name, "extension": source.suffix.lower(),
+                "size": info.st_size, "modified": info.st_mtime_ns}
+
+    async def handle_sync(event, command, custom):
+        nonlocal active, pending
+        running = active is not None and not active.done()
+        if running or prompting.locked():
+            await event.reply("Wait for the current job to finish or send /cancel.")
+            return
+        if not checkpoint.is_file():
+            await event.reply("Start with /hardmux --preview 12:30 and send an SRT.")
+            return
+        job = json.loads(checkpoint.read_text(encoding="utf-8"))
+        options = job.get("options", {})
+        if "--preview" not in options:
+            await event.reply("There is no saved sync preview. Start with /hardmux --preview 12:30.")
+            return
+        if command == "/encode":
+            del options["--preview"]
+        else:
+            try:
+                fields = custom.split()
+                if not 1 <= len(fields) <= 2:
+                    raise ValueError("Use /syncpreview 12:30 or /syncpreview 12:30 +500.")
+                start = sync_timestamp(fields[0])
+                delay = int(fields[1]) if len(fields) == 2 else options.get("--delay", 0)
+                if abs(delay) > 600_000:
+                    raise ValueError("Use a delay within ±600000 milliseconds.")
+            except ValueError as exc:
+                await event.reply(str(exc), parse_mode=None)
+                return
+            options.update({"--preview": start, "--delay": delay})
+        save_json(checkpoint, job)
+        pending = None
+        active = asyncio.create_task(run_job(event))
+        return
+
+    @bot.on(events.CallbackQuery())
+    async def handle_button(event):
+        nonlocal picker, chosen, pending
+        if not event.is_private or event.sender_id != owner:
+            return
+        action, _, value = event.data.decode("ascii", errors="replace").partition(":")
+        if action == "keep" and re.fullmatch(r"sent-[0-9]+-[0-9a-f]{32}", value):
+            if saving.locked():
+                await event.answer("A copy is already being saved.")
+                return
+            async with saving:
+                sent = storage / value
+                try:
+                    if int(value.split("-")[1]) <= time.time():
+                        raise FileNotFoundError
+                    job = json.loads((sent / "job.json").read_text(encoding="utf-8"))
+                    await event.answer("Saving to Downloads…")
+                    name = await asyncio.to_thread(
+                        keep_movie, sent / "finished.mkv", local_folder.parent, job["filename"],
+                    )
+                except (OSError, ValueError, KeyError):
+                    await event.respond("Could not save the copy. It may have expired, or Downloads may be full or inaccessible.")
+                    return
+                await event.respond(f"Saved in Downloads as {name}.", parse_mode=None)
+            return
+        if (active is not None and not active.done()) or prompting.locked():
+            await event.answer("A movie job is already in progress.")
+            return
+        if action in ("pick", "page") and value.isdecimal():
+            async with prompting:
+                if picker is None or picker[0] != event.message_id or picker[1] <= time.monotonic():
+                    await event.answer("Open a new movie picker.", alert=True)
+                    return
+                _, _, files, mode, options = picker
+                index = int(value)
+                if action == "page" and index * 8 < len(files):
+                    await event.answer()
+                    await event.edit(buttons=picker_buttons(files, index))
+                elif action == "pick" and index < len(files):
+                    try:
+                        movie = select_local(files[index])
+                    except ValueError as exc:
+                        await event.answer(str(exc), alert=True)
+                        return
+                    picker = None
+                    await event.answer()
+                    prompt = await event.respond(
+                        f"Selected {movie['local_name']}. Reply here with the upload name, or /same to keep it.",
+                        buttons=Button.force_reply(), parse_mode=None,
+                    )
+                    chosen = (prompt.id, time.monotonic() + 600, movie, mode, options)
+            return
+        if action == "sync" and value in ("earlier", "later", "scene", "approve"):
+            try:
+                job = json.loads(checkpoint.read_text(encoding="utf-8"))
+                options = job["options"]
+                if job.get("preview_message") != event.message_id or "--preview" not in options:
+                    raise ValueError
+            except (OSError, ValueError, KeyError):
+                await event.answer("Use the buttons on the latest preview.", alert=True)
+                return
+            delay = options.get("--delay", 0)
+            if value == "approve":
+                await handle_sync(event, "/encode", "")
+            else:
+                start = options["--preview"]
+                if value == "scene":
+                    start += SYNC_PREVIEW_SECONDS
+                else:
+                    delay += -500 if value == "earlier" else 500
+                await handle_sync(event, "/syncpreview", f"{start} {delay}")
+            await event.answer()
 
     @bot.on(events.NewMessage(incoming=True, from_users=owner))
     async def handle(event):
-        nonlocal active, pending
+        nonlocal active, pending, picker, chosen
         if not event.is_private:
             return
         command, _, custom = event.raw_text.strip().partition(" ")
         command = command.split("@", 1)[0]
         running = active is not None and not active.done()
+        if chosen is not None and (event.reply_to_msg_id == chosen[0] or command == "/same") and (command == "/same" or not command.startswith("/")) and not running and not prompting.locked():
+            _, expires, movie, mode, options = chosen
+            chosen = None
+            if expires <= time.monotonic():
+                await event.reply("The selection expired. Open the movie picker again.")
+            elif event.raw_text.strip():
+                title = "" if command == "/same" else event.raw_text.strip()
+                async with prompting:
+                    await ask_for_subtitles(event, movie, output_filename(movie["local_name"], title), mode, options)
+            return
         if command == "/cancel":
             if running:
                 if not active.cancelling():
                     active.cancel()
                 await event.reply("Stopping the job. You can continue with /retry.")
-            elif pending is not None:
-                pending = None
+            elif pending is not None or picker is not None or chosen is not None:
+                pending = picker = chosen = None
                 await event.reply("Subtitle request cancelled.")
             else:
                 await event.reply("No job is running.")
             return
         if command in ("/syncpreview", "/encode"):
-            if running or prompting.locked():
-                await event.reply("Wait for the current job to finish or send /cancel.")
-                return
-            if not checkpoint.is_file():
-                await event.reply("Start with /hardmux --preview 12:30 and send an SRT.")
-                return
-            job = json.loads(checkpoint.read_text(encoding="utf-8"))
-            options = job.get("options", {})
-            if "--preview" not in options:
-                await event.reply("There is no saved sync preview. Start with /hardmux --preview 12:30.")
-                return
-            if command == "/encode":
-                del options["--preview"]
-            else:
-                try:
-                    fields = custom.split()
-                    if not 1 <= len(fields) <= 2:
-                        raise ValueError("Use /syncpreview 12:30 or /syncpreview 12:30 +500.")
-                    start = sync_timestamp(fields[0])
-                    delay = int(fields[1]) if len(fields) == 2 else options.get("--delay", 0)
-                    if abs(delay) > 600_000:
-                        raise ValueError("Use a delay within ±600000 milliseconds.")
-                except ValueError as exc:
-                    await event.reply(str(exc), parse_mode=None)
-                    return
-                options.update({"--preview": start, "--delay": delay})
-            save_json(checkpoint, job)
-            pending = None
-            active = asyncio.create_task(run_job(event))
+            await handle_sync(event, command, custom)
             return
         if command == "/retry":
             if running or prompting.locked():
@@ -1049,7 +1208,7 @@ async def main(setup=False, single_stream=False):
             if running or prompting.locked():
                 await event.reply("Stop the current job with /cancel first.")
             else:
-                pending = None
+                pending = picker = chosen = None
                 if work.exists():
                     shutil.rmtree(work)
                 await event.reply("Saved job cleared from this phone.")
@@ -1087,7 +1246,7 @@ async def main(setup=False, single_stream=False):
             await register_commands(bot, event)
             return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. For a movie in Download/submux, use /softmuxlocal or /hardmuxlocal. To choose the output filename, use /softmux Your movie name. For local files, use /hardmuxlocal Exact file.mkv | New name. Use /retry New name to rename a saved job. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. Use /softmuxlocal or /hardmuxlocal by itself to open the local movie picker. To choose the output filename, use /softmux Your movie name. For local files, use /hardmuxlocal Exact file.mkv | New name. Use /retry New name to rename a saved job. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
             if command == "/start":
                 await register_commands(bot, event)
             return
@@ -1126,14 +1285,20 @@ async def main(setup=False, single_stream=False):
                         source_name, separator, upload_title = title.partition(" | ")
                         if separator and not upload_title.strip():
                             raise ValueError("Put the new upload name after |.")
-                        source, info = local_movie(local_folder, source_name.strip())
-                        if info.st_size <= 0:
-                            raise ValueError("The local movie is empty. Finish downloading it first.")
-                        movie = {
-                            "local_name": source.name, "extension": source.suffix.lower(),
-                            "size": info.st_size, "modified": info.st_mtime_ns,
-                        }
-                        filename = output_filename(source.name, upload_title.strip())
+                        if not title:
+                            files = sorted(
+                                (path.name for path in local_folder.iterdir()
+                                 if path.suffix.lower() in VIDEO_TYPES and path.is_file() and not path.is_symlink()),
+                                key=str.casefold,
+                            )
+                            if not files:
+                                raise ValueError("Put an MP4 or MKV in Download/submux first.")
+                            message = await event.reply("Choose a movie from Download/submux.", buttons=picker_buttons(files, 0))
+                            pending = chosen = None
+                            picker = (message.id, time.monotonic() + 600, files, mode, options)
+                            return
+                        movie = select_local(source_name.strip())
+                        filename = output_filename(movie["local_name"], upload_title.strip())
                     else:
                         message = await event.get_reply_message()
                         suffix = extension(message)
@@ -1143,15 +1308,12 @@ async def main(setup=False, single_stream=False):
                         filename = output_filename(message.file.name, title)
                     if movie["size"] >= MAX_UPLOAD:
                         raise ValueError("Choose a movie under 2,000 MB so the MKV can fit Telegram’s upload limit.")
-                except ValueError as exc:
-                    await event.reply(str(exc), parse_mode=None)
+                except (OSError, ValueError) as exc:
+                    detail = str(exc) if isinstance(exc, ValueError) else "I can’t read Download/submux. Check Termux storage access."
+                    await event.reply(detail, parse_mode=None)
                     return
-                prompt = await event.reply(
-                    f"Using {movie['local_name']} from Download/submux.\nUpload name: {filename}\nSend your .srt or .ass document here within 10 minutes."
-                    if local else "Send your .srt or .ass subtitle document here within 10 minutes.",
-                    parse_mode=None,
-                )
-                pending = (movie, prompt.id, time.monotonic() + 600, filename, mode, options)
+                picker = chosen = None
+                await ask_for_subtitles(event, movie, filename, mode, options)
             return
 
         if pending is None or event.reply_to_msg_id not in (None, pending[1]):
