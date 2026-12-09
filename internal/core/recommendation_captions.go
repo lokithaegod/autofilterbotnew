@@ -124,6 +124,7 @@ func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
 	total := last - first + 1
 	var checked int64
 	var updated, review int
+	var firstUpdated, lastUpdated int32
 	progressText := func(label string) string {
 		return fmt.Sprintf("%s Movies Recommendations captions (#%d–#%d)\n\n%s\n%d captions updated · %d need review",
 			label, first, last, recommendationProgressBar(checked, total), updated, review)
@@ -163,12 +164,20 @@ func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
 			return err
 		}
 		updated++
+		if firstUpdated == 0 {
+			firstUpdated = id
+		}
+		lastUpdated = id
 		return nil
 	})
 	status := progressText("Finished updating")
 	if err != nil {
 		status = progressText("Stopped updating") + "\n" + err.Error()
 	}
+	if updated > 0 {
+		status += fmt.Sprintf("\n\nFirst updated: https://t.me/Cine_budd_y/%d\nLast updated: https://t.me/Cine_budd_y/%d", firstUpdated, lastUpdated)
+	}
+	editOpts.LinkPreviewOptions = &gotgbot.LinkPreviewOptions{IsDisabled: true}
 	if _, _, err := progress.EditText(bot, status, editOpts); err == nil {
 		return nil
 	}
