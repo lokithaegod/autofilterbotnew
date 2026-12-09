@@ -17,12 +17,16 @@ const directPageSize=7
 
 var englishSubMarker=regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:english[ ._-]*(?:subs?|subtitles?)|eng[ ._-]*(?:subs?|subtitles?)|(?:subs?|subtitles?)[ ._-]*english)(?:[^a-z0-9]|$)`)
 var englishSRTMarker=regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:english|eng)(?:[^a-z0-9]|$)`)
-// Tamil dub labels are release claims. A Tamil subtitle or audio-language hint
-// alone is not evidence of a Tamil-dubbed video.
-var tamilDubMarker=regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:tamil|tam)[ ._-]*(?:dub|dubbed)(?:[^a-z0-9]|$)`)
+// Release labels are filename hints. Strip explicit Tamil subtitle labels
+// before matching standalone audio and dub tags.
+var tamilDubMarker=regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:(?:tamil|tam)(?:[ ._-]*(?:dub|dubb|dubbed))?|dubbed)(?:[^a-z0-9]|$)`)
+var tamilSubtitleMarker=regexp.MustCompile(`(?i)\b(?:(?:tamil|tam)[ ._-]*(?:subs?|subtitles?)|(?:subs?|subtitles?)[ ._:-]*(?:tamil|tam))\b`)
 
 func isTamilDubbedVideo(name string)bool{
  if isMovieSubtitleDocument(name){return false}
+ // Underscores are filename separators, including for subtitle tags.
+ name=strings.ReplaceAll(name,"_"," ")
+ name=tamilSubtitleMarker.ReplaceAllString(name," ")
  return tamilDubMarker.MatchString(name)||strings.Contains(name,"தமிழ் டப்")
 }
 

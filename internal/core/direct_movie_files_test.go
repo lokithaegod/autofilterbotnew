@@ -119,11 +119,11 @@ func TestTamilDubbedGroupAndVisibleButtons(t *testing.T){
   }
  }
 }
-func TestTamilDubbedDoesNotMatchSubtitlesOrPlainLanguage(t *testing.T){
- for _,name:=range []string{"Film.2020.Tamil.srt","Film.2020.Tamil.Audio.mkv","Film.2020.Tamil.Sub.mkv","Film.2020.Tamil.Subtitles.zip"}{
+func TestTamilDubbedFilenameTags(t *testing.T){
+ for _,name:=range []string{"Film.2020.Tamil.srt","Film.2020.Subs_Tamil.mkv","Film.2020.Tamil_Sub.mkv","Film.2020.Tamara.mkv","Film.2020.Tamil.Sub.mkv","Film.2020.Tamil.Subtitles.zip"}{
   if isTamilDubbedVideo(name){t.Errorf("false Tamil dubbed classification: %s",name)}
  }
- for _,name:=range []string{"Film.2020.Tamil.Dubbed.mkv","Film.2020.Tam.Dub.mp4","Film.2020.Tamil-Dub-720p.mkv"}{
+ for _,name:=range []string{"Film.2020.Tamil.Dubbed.mkv","Film.2020.Tam.Dub.mp4","Film.2020.Tamil-Dub-720p.mkv","Film.2020.Tamil.Audio.mkv","Film.2020.Tamil.mkv","Film.2020.Tamil.Dubb.mkv","Film.2020.Dubbed.mkv","Film.2020.[Tam + Te.mkv"}{
   if !isTamilDubbedVideo(name){t.Errorf("missed explicit Tamil dub: %s",name)}
  }
 }
