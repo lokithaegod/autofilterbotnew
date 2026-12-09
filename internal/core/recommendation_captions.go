@@ -1,0 +1,167 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode/utf16"
+
+	"github.com/Jisin0/autofilterbot/internal/functions"
+	"github.com/Jisin0/autofilterbot/internal/index"
+	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"github.com/amarnathcjd/gogram/telegram"
+	"golang.org/x/text/unicode/norm"
+)
+
+var recommendationCaptionsRunning atomic.Bool
+
+const recommendationInstructions = `🎬 How to Get Movies ?
+
+Follow these steps 👇
+1. Open @AutofilterMGbot
+2. Tap START
+3. Send the Movie Name
+4. You will get movie files
+
+<b>OR</b>
+
+Just comment the movie name below this post.You will get movie files
+
+<b>© TEAM CINE BUDDY</b>
+അഭിപ്രായം പങ്കുവെക്കു 👇`
+
+func recommendationCaption(original string) (string, bool) {
+	if !strings.Contains(strings.ToLower(original), "@cbmoviesbot") {
+		return "", false
+	}
+	fields := make(map[string]string)
+	for _, line := range strings.Split(original, "\n") {
+		label, value, ok := strings.Cut(line, ":")
+		if ok {
+			key := strings.ToLower(strings.TrimSpace(norm.NFKC.String(label)))
+			fields[key] = strings.TrimSpace(value)
+		}
+	}
+	title := fields["movies name"]
+	if title == "" {
+		title = fields["movie name"]
+	}
+	language, genre, malayalam := fields["language"], fields["genre"], fields["malayalam sub"]
+	if title == "" || language == "" || genre == "" || malayalam == "" {
+		return "", false
+	}
+	tamil := fields["tamil dubb"]
+	if tamil == "" {
+		tamil = fields["tamil dubbed"]
+	}
+	tamilLine := ""
+	switch strings.ToLower(strings.TrimSpace(strings.TrimSuffix(tamil, "✅"))) {
+	case "", "available", "yes":
+		if tamil != "" {
+			tamilLine = "\n<b>Tamil Dubb:</b> ✅"
+		}
+	}
+	values := []string{title, language, genre, malayalam}
+	for i, value := range values {
+		values[i] = html.EscapeString(value)
+	}
+	caption := fmt.Sprintf("<b>Movies Name :</b> %s\n\n<b>Language :</b> %s\n<b>Genre :</b> %s\n<b>Malayalam Sub:</b> %s%s\n\n%s",
+		values[0], values[1], values[2], values[3], tamilLine, recommendationInstructions)
+	plain := html.UnescapeString(strings.NewReplacer("<b>", "", "</b>", "").Replace(caption))
+	return caption, len(utf16.Encode([]rune(plain))) <= 1024
+}
+
+// RewriteRecommendationCaptions updates in place, stopping at the first failed edit.
+func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
+	if !privateAdminOnly(bot, ctx) {
+		return nil
+	}
+	args := ctx.Args()
+	first := int64(1)
+	var last int64
+	var parseErr error
+	if len(args) == 2 || len(args) == 3 {
+		last, parseErr = strconv.ParseInt(args[1], 10, 32)
+		if len(args) == 3 && parseErr == nil {
+			first, parseErr = strconv.ParseInt(args[2], 10, 32)
+		}
+	}
+	if parseErr != nil || first < 1 || last < first {
+		_, err := ctx.Message.Reply(bot, "Usage: /updatecaptions <last post ID> [resume from post ID]", nil)
+		return err
+	}
+	if !recommendationCaptionsRunning.CompareAndSwap(false, true) {
+		_, err := ctx.Message.Reply(bot, "A caption update is already running.", nil)
+		return err
+	}
+	defer recommendationCaptionsRunning.Store(false)
+	work, cancel := context.WithTimeout(_app.Ctx, 20*time.Minute)
+	defer cancel()
+	chat, err := functions.GetChatFromUsername(bot, "Cine_budd_y")
+	if err != nil {
+		_, err = ctx.Message.Reply(bot, "Could not resolve Movies Recommendations.", nil)
+		return err
+	}
+	member, err := bot.GetChatMemberWithContext(work, chat.Id, bot.Id, nil)
+	admin, ok := member.(gotgbot.ChatMemberAdministrator)
+	if err != nil || !ok || !admin.CanEditMessages {
+		_, err = ctx.Message.Reply(bot, "Give the bot Edit Messages permission in Movies Recommendations, then retry.", nil)
+		return err
+	}
+	if _, err := ctx.Message.Reply(bot, fmt.Sprintf("Updating Movies Recommendations captions from post %d through %d.", first, last), nil); err != nil {
+		return err
+	}
+	var updated, review int
+	err = index.VisitChannelPosts(work, bot.Token, chat.Id, int32(first), int32(last), func(post *telegram.MessageObj) error {
+		if !strings.Contains(strings.ToLower(post.Message), "@cbmoviesbot") {
+			return nil
+		}
+		switch post.Media.(type) {
+		case *telegram.MessageMediaDocument, *telegram.MessageMediaPhoto:
+		default:
+			review++
+			return nil
+		}
+		caption, ok := recommendationCaption(post.Message)
+		if !ok {
+			review++
+			return nil
+		}
+		for {
+			_, _, editErr := bot.EditMessageCaptionWithContext(work, &gotgbot.EditMessageCaptionOpts{
+				ChatId: chat.Id, MessageId: int64(post.ID), Caption: caption, ParseMode: "HTML",
+			})
+			if editErr == nil {
+				updated++
+				return nil
+			}
+			var apiErr *gotgbot.TelegramError
+			if !errors.As(editErr, &apiErr) {
+				return fmt.Errorf("post %d: Telegram did not confirm the edit", post.ID)
+			}
+			if strings.Contains(apiErr.Description, "message is not modified") {
+				return nil
+			}
+			if apiErr.Code != 429 || apiErr.ResponseParams == nil || apiErr.ResponseParams.RetryAfter <= 0 {
+				return fmt.Errorf("post %d: Telegram rejected the edit (HTTP %d)", post.ID, apiErr.Code)
+			}
+			select {
+			case <-work.Done():
+				return fmt.Errorf("post %d: stopped while waiting for Telegram’s rate limit", post.ID)
+			case <-time.After(time.Duration(apiErr.ResponseParams.RetryAfter) * time.Second):
+			}
+		}
+	})
+	status := fmt.Sprintf("Updated %d captions. %d old captions need individual review.", updated, review)
+	if err != nil {
+		status += "\nStopped: " + err.Error()
+	}
+	_, replyErr := ctx.Message.Reply(bot, status, nil)
+	return replyErr
+}

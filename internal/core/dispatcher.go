@@ -83,6 +83,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCommand("forwardfiles", ForwardFiles), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("updateindex", AutoIndexLast), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("refreshmalayalamsub", RefreshMalayalamSub), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCommand("updatecaptions", RewriteRecommendationCaptions), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("setwelcome", SetWelcome), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("resetwelcome", ResetWelcome), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("setwelcomebutton", SetWelcomeButton), commandHandlerGroup)
