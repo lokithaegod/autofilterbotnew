@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,8 @@ import (
 )
 
 var recommendationCaptionsRunning atomic.Bool
+
+var legacyRecommendationBot = regexp.MustCompile(`(?i)@(?:cbmoviesbot|cine_buddybot|cinebuddy1bot)\b`)
 
 const recommendationInstructions = `🎬 How to Get Movies ?
 
@@ -37,7 +40,7 @@ Just comment the movie name below this post.You will get movie files
 അഭിപ്രായം പങ്കുവെക്കു 👇`
 
 func recommendationCaption(original string) (string, bool) {
-	if !strings.Contains(strings.ToLower(original), "@cbmoviesbot") {
+	if !legacyRecommendationBot.MatchString(original) {
 		return "", false
 	}
 	fields := make(map[string]string)
@@ -53,7 +56,7 @@ func recommendationCaption(original string) (string, bool) {
 		title = fields["movie name"]
 	}
 	language, genre, malayalam := fields["language"], fields["genre"], fields["malayalam sub"]
-	if title == "" || language == "" || genre == "" || malayalam == "" {
+	if title == "" {
 		return "", false
 	}
 	tamil := fields["tamil dubb"]
@@ -67,14 +70,18 @@ func recommendationCaption(original string) (string, bool) {
 			tamilLine = "\n<b>Tamil Dubb:</b> ✅"
 		}
 	}
-	values := []string{title, language, genre, malayalam}
-	for i, value := range values {
-		values[i] = html.EscapeString(value)
+	var caption strings.Builder
+	caption.WriteString("<b>Movies Name :</b> " + html.EscapeString(title) + "\n\n")
+	for _, field := range []struct{ label, value string }{
+		{"Language :", language}, {"Genre :", genre}, {"Malayalam Sub:", malayalam},
+	} {
+		if field.value != "" {
+			fmt.Fprintf(&caption, "<b>%s</b> %s\n", field.label, html.EscapeString(field.value))
+		}
 	}
-	caption := fmt.Sprintf("<b>Movies Name :</b> %s\n\n<b>Language :</b> %s\n<b>Genre :</b> %s\n<b>Malayalam Sub:</b> %s%s\n\n%s",
-		values[0], values[1], values[2], values[3], tamilLine, recommendationInstructions)
-	plain := html.UnescapeString(strings.NewReplacer("<b>", "", "</b>", "").Replace(caption))
-	return caption, len(utf16.Encode([]rune(plain))) <= 1024
+	rendered := strings.TrimRight(caption.String(), "\n") + tamilLine + "\n\n" + recommendationInstructions
+	plain := html.UnescapeString(strings.NewReplacer("<b>", "", "</b>", "").Replace(rendered))
+	return rendered, len(utf16.Encode([]rune(plain))) <= 1024
 }
 
 // RewriteRecommendationCaptions updates in place, stopping at the first failed edit.
@@ -119,7 +126,7 @@ func RewriteRecommendationCaptions(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	var updated, review int
 	err = index.VisitChannelPosts(work, bot.Token, chat.Id, int32(first), int32(last), func(post *telegram.MessageObj) error {
-		if !strings.Contains(strings.ToLower(post.Message), "@cbmoviesbot") {
+		if !legacyRecommendationBot.MatchString(post.Message) {
 			return nil
 		}
 		switch post.Media.(type) {
