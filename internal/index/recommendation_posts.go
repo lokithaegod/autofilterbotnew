@@ -7,9 +7,9 @@ import (
 	"github.com/amarnathcjd/gogram/telegram"
 )
 
-// VisitChannelPosts visits existing posts in ascending ID order, including posts
-// older than the Bot API update queue.
-func VisitChannelPosts(ctx context.Context, token string, channelID int64, first, last int32, visit func(*telegram.MessageObj) error) error {
+// VisitChannelPosts visits IDs in ascending order, including posts
+// older than the Bot API update queue. A missing ID has a nil post.
+func VisitChannelPosts(ctx context.Context, token string, channelID int64, first, last int32, visit func(int32, *telegram.MessageObj) error) error {
 	client, err := participantClient(ctx, token)
 	if err != nil {
 		return err
@@ -39,10 +39,11 @@ func VisitChannelPosts(ctx context.Context, token string, channelID int64, first
 			}
 		}
 		for id := from; id <= to; id++ {
-			if post := posts[int32(id)]; post != nil {
-				if err := visit(post); err != nil {
-					return err
-				}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := visit(int32(id), posts[int32(id)]); err != nil {
+				return err
 			}
 		}
 	}
