@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,8 +54,11 @@ func QueueFileDeletion(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	var sourceID, postID int64
 	var username string
+	autoDelete := false
 	if origin, ok := m.ForwardOrigin.(gotgbot.MessageOriginChannel); ok {
 		sourceID, postID, username = origin.Chat.Id, origin.MessageId, origin.Chat.Username
+		cutoff, err := strconv.ParseInt(os.Getenv("DELETE_QUEUE_AUTO_FROM"), 10, 64)
+		autoDelete = err == nil && cutoff > 0 && m.Date >= cutoff && functions.HasMedia(m)
 	} else if path, ok := parseManagedSourceLink(strings.TrimSpace(m.Text)); ok {
 		link, err := functions.ParseMessageLink("https://t.me/" + path)
 		if err != nil {
@@ -110,14 +115,25 @@ func QueueFileDeletion(bot *gotgbot.Bot, ctx *ext.Context) error {
 	for key, existing := range deletionQueue.items {
 		if !existing.running && !existing.sourceDeleted && time.Now().After(existing.expires) {
 			delete(deletionQueue.items, key)
+			continue
 		}
-		if existing.sourceID == sourceID && existing.postID == postID && (existing.running || existing.sourceDeleted || time.Now().Before(existing.expires)) {
+		if existing.sourceID != sourceID || existing.postID != postID {
+			continue
+		}
+		if autoDelete && existing.sourceDeleted && !existing.running && existing.file.UniqueId == file.UniqueId {
+			existing.running = true
 			deletionQueue.Unlock()
-			return reply("A deletion confirmation for that source post is already pending.")
+			return executeQueuedDeletion(bot, key, existing, reply, "Forward the file again to retry database cleanup.")
 		}
+		deletionQueue.Unlock()
+		return reply("A deletion for that source post is already pending.")
 	}
+	item.running = autoDelete
 	deletionQueue.items[token] = item
 	deletionQueue.Unlock()
+	if autoDelete {
+		return executeQueuedDeletion(bot, token, item, reply, "Forward the file again to retry database cleanup.")
+	}
 
 	prompt, err := m.Reply(bot, fmt.Sprintf("Delete this source post and its database entry?\n\n%s\nDatabase ID: %s\nSource: https://t.me/%s", file.FileName, file.UniqueId, paths[0]), &gotgbot.SendMessageOpts{
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
@@ -153,24 +169,31 @@ func ConfirmQueuedDeletion(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return err
 	}
 	item.running = true
-	sourceDeleted := item.sourceDeleted
 	deletionQueue.Unlock()
 	_, _ = cb.Answer(bot, nil)
 
-	work, cancel := context.WithTimeout(_app.Ctx, 25*time.Second)
-	defer cancel()
-	defer func() {
-		deletionQueue.Lock()
-		item.running = false
-		deletionQueue.Unlock()
-	}()
 	report := func(text string) error {
 		_, err := bot.SendMessage(cb.Message.GetChat().Id, text, &gotgbot.SendMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: item.promptID},
 		})
 		return err
 	}
-	if !sourceDeleted {
+	return executeQueuedDeletion(bot, token, item, report, "Tap Confirm Delete again to retry database cleanup.")
+}
+
+func executeQueuedDeletion(bot *gotgbot.Bot, token string, item *queuedDeletion, report func(string) error, retry string) error {
+	defer func() {
+		deletionQueue.Lock()
+		item.running = false
+		if item.promptID == 0 && !item.sourceDeleted && deletionQueue.items[token] == item {
+			delete(deletionQueue.items, token)
+		}
+		deletionQueue.Unlock()
+	}()
+
+	if !item.sourceDeleted {
+		work, cancel := context.WithTimeout(_app.Ctx, 25*time.Second)
+		defer cancel()
 		ok, err := bot.DeleteMessageWithContext(work, item.sourceID, item.postID, nil)
 		var apiErr *gotgbot.TelegramError
 		if errors.As(err, &apiErr) && apiErr.Code == 400 && strings.Contains(strings.ToLower(apiErr.Description), "message can't be deleted") {
@@ -186,14 +209,18 @@ func ConfirmQueuedDeletion(bot *gotgbot.Bot, ctx *ext.Context) error {
 		deletionQueue.Unlock()
 	}
 
-	count, err := _app.DB.DeleteQueuedFile(work, item.file)
+	cleanup, cancel := context.WithTimeout(_app.Ctx, 10*time.Second)
+	defer cancel()
+	count, err := _app.DB.DeleteQueuedFile(cleanup, item.file)
 	if err != nil {
 		_app.Log.Warn("deletion queue: database delete failed", zap.Error(err))
-		return report("The source post was deleted. The database cleanup failed. Tap Confirm Delete again to retry just the database cleanup.")
+		return report("The source post was deleted. The database cleanup failed. " + retry)
 	}
 	deletionQueue.Lock()
 	delete(deletionQueue.items, token)
 	deletionQueue.Unlock()
-	_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{})
+	if item.promptID != 0 {
+		_, _, _ = bot.EditMessageReplyMarkup(&gotgbot.EditMessageReplyMarkupOpts{ChatId: deletionQueueChannel(), MessageId: item.promptID})
+	}
 	return report(fmt.Sprintf("Source post deleted. Database entries removed: %d.", count))
 }
