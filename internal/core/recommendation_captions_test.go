@@ -24,3 +24,12 @@ func TestRecommendationCaption(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyRecommendationCaptionWithoutGenre(t *testing.T) {
+	for _, handle := range []string{"@Cine_Buddybot", "@CineBuddy1Bot"} {
+		out, ok := recommendationCaption("Movie Name : Lucy 2014\nLanguage : English\nMalayalam sub: Available ✅\n" + handle)
+		if !ok || !strings.Contains(out, "Lucy 2014") || strings.Contains(out, "Genre") || strings.Contains(out, handle) {
+			t.Fatalf("unexpected caption for %s: %s", handle, out)
+		}
+	}
+}
