@@ -104,3 +104,25 @@ func LookupChannelParticipant(ctx context.Context, botToken string, channelID, u
 		return "", fmt.Errorf("direct Telegram returned an unrecognized membership status")
 	}
 }
+
+// DeleteSourceChannelPost uses MTProto for older posts the Bot API cannot delete.
+func DeleteSourceChannelPost(ctx context.Context, botToken string, channelID int64, messageID int32) error {
+	client, err := participantClient(ctx, botToken)
+	if err != nil {
+		return err
+	}
+	channel, err := getChat(client, channelID)
+	if err != nil {
+		return fmt.Errorf("could not resolve the source channel for deletion")
+	}
+	response, err := client.MakeRequestCtx(ctx, &telegram.ChannelsDeleteMessagesParams{
+		Channel: channel, ID: []int32{messageID},
+	})
+	if err != nil {
+		return fmt.Errorf("Telegram did not confirm deletion through the direct API")
+	}
+	if result, ok := response.(*telegram.MessagesAffectedMessages); !ok || result == nil {
+		return fmt.Errorf("invalid Telegram deletion response")
+	}
+	return nil
+}
