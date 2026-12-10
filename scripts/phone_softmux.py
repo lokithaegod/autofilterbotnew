@@ -23,7 +23,7 @@ from telethon import Button, TelegramClient, errors, events, functions, types
 from telethon.sessions import MemorySession
 
 
-SYNC_PREVIEW_SECONDS = 60
+SYNC_PREVIEW_SECONDS = 30
 MAX_UPLOAD = 2_000_000_000
 STORAGE_BUFFER = 64_000_000
 CLEANUP_DELAY = 5 * 60
