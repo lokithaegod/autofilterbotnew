@@ -23,7 +23,7 @@ from telethon import Button, TelegramClient, errors, events, functions, types
 from telethon.sessions import MemorySession
 
 
-SYNC_PREVIEW_SECONDS = 45
+SYNC_PREVIEW_SECONDS = 60
 MAX_UPLOAD = 2_000_000_000
 STORAGE_BUFFER = 64_000_000
 CLEANUP_DELAY = 5 * 60
@@ -397,7 +397,7 @@ def retime_srt(source, destination, delay, start=0, length=None):
         begin, end = (milliseconds(value) + delay - start * 1000 for value in match.group(1, 2))
         begin = max(0, begin)
         if length is not None:
-            end = min(length * 1000, end)
+            end = min(math.ceil(length * 1000), end)
         if end > begin:
             cues.append("\n".join((
                 str(len(cues) + 1), f"{timestamp(begin)} --> {timestamp(end)}{match[3]}", *lines[2:],
@@ -438,12 +438,12 @@ async def make_sync_preview(video, subtitles, font, options, progress, *, burn=T
     with tempfile.TemporaryDirectory(dir=subtitles.parent) as directory:
         folder = Path(directory)
         preview_srt = folder / "preview.srt"
-        if not retime_srt(subtitles, preview_srt, options.get("--delay", 0), start, SYNC_PREVIEW_SECONDS):
+        length = min(SYNC_PREVIEW_SECONDS, duration - start) if duration is not None else SYNC_PREVIEW_SECONDS
+        if not retime_srt(subtitles, preview_srt, options.get("--delay", 0), start, length):
             raise ValueError(f"There are no subtitle lines in those {SYNC_PREVIEW_SECONDS} seconds.")
         clip = folder / "clip.mp4"
         update = None
         if progress is not None:
-            length = min(SYNC_PREVIEW_SECONDS, duration - start) if duration is not None else SYNC_PREVIEW_SECONDS
             update = progress.encoding(length, "Creating the sync preview…")
             await update(0)
         await run_mux([
