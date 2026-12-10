@@ -255,6 +255,92 @@ async def download_input(bot, peer, saved, path, progress, label, streams=1):
             await download_to_file(bot, message.document, path, size, offset, 1, update)
 
 
+@asynccontextmanager
+async def telegram_preview_source(bot, peer, saved):
+    message = await bot.get_messages(peer, ids=saved["message_id"])
+    if not message or not message.document or message.document.id != saved["document_id"]:
+        raise ValueError("The Telegram source message is missing or changed.")
+    size = saved["size"]
+    chunk_size = TRANSFER_CHUNK_SIZE
+    remaining = min(size - 1, 128 * 1024 * 1024)
+    path = f"/{uuid4().hex}"
+    clients = set()
+    budget_exceeded = False
+
+    async def serve(reader, writer):
+        nonlocal remaining, budget_exceeded
+        task = asyncio.current_task()
+        clients.add(task)
+        try:
+            async with asyncio.timeout(DOWNLOAD_STALL_TIMEOUT):
+                header = (await reader.readuntil(b"\r\n\r\n")).decode("ascii")
+            request, *headers = header.split("\r\n")
+            method, target, _ = request.split()
+            if method not in ("GET", "HEAD") or target != path:
+                writer.write(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                return
+            range_header = next((line[6:].strip() for line in headers if line.lower().startswith("range:")), None)
+            bounds = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header or "")
+            start, end = 0, size - 1
+            if bounds:
+                first, last = bounds.groups()
+                if first:
+                    start = int(first)
+                    if last:
+                        end = min(end, int(last))
+                elif last:
+                    start = max(0, size - int(last))
+            if (range_header is not None and not bounds) or not 0 <= start <= end:
+                writer.write(f"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{size}\r\nConnection: close\r\n\r\n".encode())
+                return
+            status = "206 Partial Content" if bounds else "200 OK"
+            content_range = f"Content-Range: bytes {start}-{end}/{size}\r\n" if bounds else ""
+            writer.write(
+                f"HTTP/1.1 {status}\r\nAccept-Ranges: bytes\r\n{content_range}"
+                f"Content-Length: {end - start + 1}\r\nConnection: close\r\n\r\n".encode()
+            )
+            await writer.drain()
+            if method == "HEAD":
+                return
+            offset = start // chunk_size * chunk_size
+            download = bot.iter_download(
+                message.document, offset=offset, request_size=chunk_size,
+                limit=(end - offset) // chunk_size + 1, file_size=size,
+            )
+            async with download as stream:
+                while offset <= end and not reader.at_eof():
+                    cost = min(chunk_size, size - offset)
+                    if cost > remaining:
+                        budget_exceeded = True
+                        return
+                    remaining -= cost
+                    async with asyncio.timeout(DOWNLOAD_STALL_TIMEOUT):
+                        chunk = await anext(stream)
+                        writer.write(chunk[max(0, start - offset):end - offset + 1])
+                        await writer.drain()
+                    offset += chunk_size
+        except (OSError, ValueError, EOFError, StopAsyncIteration, asyncio.LimitOverrunError, errors.RPCError):
+            pass
+        finally:
+            writer.close()
+            clients.discard(task)
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        port = server.sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}{path}"
+    except (RuntimeError, ValueError) as exc:
+        if budget_exceeded:
+            raise ValueError("This sample needs too much of the Telegram file. Try an earlier timestamp or use a local copy.") from exc
+        raise
+    finally:
+        server.close()
+        await server.wait_closed()
+        for client in tuple(clients):
+            client.cancel()
+        await asyncio.gather(*clients, return_exceptions=True)
+
+
 async def download_to_file(bot, document, path, size, offset, streams, update):
     chunk_size = TRANSFER_CHUNK_SIZE
     chunks = (size - offset + chunk_size - 1) // chunk_size
@@ -430,9 +516,8 @@ def automatic_preview_start(subtitles, duration):
 
 
 @asynccontextmanager
-async def make_sync_preview(video, subtitles, font, options, progress, *, burn=True):
+async def make_sync_preview(video, subtitles, font, options, progress, *, burn=True, duration=None):
     start = options["--preview"]
-    duration = await video_duration(video)
     if duration is not None and start >= duration:
         raise ValueError("That timestamp is past the end of the movie.")
     with tempfile.TemporaryDirectory(dir=subtitles.parent) as directory:
@@ -452,6 +537,10 @@ async def make_sync_preview(video, subtitles, font, options, progress, *, burn=T
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "19", "-pix_fmt", "yuv420p",
             "-c:a", "aac", str(clip),
         ], update=update)
+        if duration is not None:
+            clip_duration = await video_duration(clip)
+            if clip_duration is None or clip_duration + 1 < length:
+                raise ValueError("The source did not provide a complete preview.")
         if burn:
             preview = folder / "sync-preview.mp4"
             await hardmux(clip, preview_srt, preview, font, options, progress=progress)
@@ -873,9 +962,10 @@ async def main(setup=False, single_stream=False):
                         if (info.st_size, info.st_mtime_ns) != (source_size, movie["modified"]):
                             await progress.show("The local movie changed. Start a new local mux job for that file.")
                             return
+                    previewing = "--preview" in job.get("options", {})
                     movie_remaining = 0 if local_name else max(0, source_size - stored_size(video))
                     required = (
-                        source_size + movie_remaining
+                        (0 if previewing else source_size + movie_remaining)
                         + max(0, job["subtitle"]["size"] - stored_size(subtitles)) + STORAGE_BUFFER
                     )
                     if shutil.disk_usage(storage).free < required:
@@ -884,7 +974,7 @@ async def main(setup=False, single_stream=False):
                         )
                         return
                     peer = await event.get_input_chat()
-                    if not local_name:
+                    if not local_name and not previewing:
                         await progress.show("Downloading the movie…")
                         await download_input(
                             bot, peer, movie, video, progress, "Downloading the movie…",
@@ -908,34 +998,39 @@ async def main(setup=False, single_stream=False):
                         if "--preview" in options:
                             try:
                                 await progress.show(f"Preparing the {SYNC_PREVIEW_SECONDS}-second sync preview…")
-                                if options["--preview"] == "auto":
-                                    options["--preview"] = automatic_preview_start(
-                                        mux_subtitles, await video_duration(video),
-                                    )
-                                    save_json(checkpoint, job)
-                                async with make_sync_preview(video, mux_subtitles, font, options, progress, burn=burn) as preview:
-                                    label = "Uploading the sync preview…"
-                                    await progress.show(label + "\n░░░░░░░░░░ 0%")
-                                    async with progress.transfer(label, preview.stat().st_size) as update:
-                                        preview_message = await bot.send_file(
-                                            event.chat_id, str(preview), reply_to=reply_id,
-                                            force_document=not burn, supports_streaming=burn,
-                                            progress_callback=update,
-                                            buttons=[
-                                                [Button.inline("−0.5 s Earlier", b"sync:earlier"),
-                                                 Button.inline("Later +0.5 s", b"sync:later")],
-                                                [Button.inline("Try another scene", b"sync:scene"),
-                                                 Button.inline("Approve & mux", b"sync:approve")],
-                                            ],
-                                            caption=(
-                                                f"Preview from {timedelta(seconds=options['--preview'])} "
-                                                f"with {options.get('--delay', 0):+d} ms delay.\n"
-                                                + ("" if burn else "Open the MKV in a player with subtitle track selection.\n")
-                                                + "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
-                                            ),
+                                async with AsyncExitStack() as stack:
+                                    source = video
+                                    if not local_name and stored_size(video) != source_size:
+                                        source = await stack.enter_async_context(telegram_preview_source(bot, peer, movie))
+                                    duration = await video_duration(source)
+                                    if options["--preview"] == "auto":
+                                        options["--preview"] = automatic_preview_start(
+                                            mux_subtitles, duration,
                                         )
-                                job["preview_message"] = preview_message.id
-                                save_json(checkpoint, job)
+                                        save_json(checkpoint, job)
+                                    async with make_sync_preview(source, mux_subtitles, font, options, progress, burn=burn, duration=duration) as preview:
+                                        label = "Uploading the sync preview…"
+                                        await progress.show(label + "\n░░░░░░░░░░ 0%")
+                                        async with progress.transfer(label, preview.stat().st_size) as update:
+                                            preview_message = await bot.send_file(
+                                                event.chat_id, str(preview), reply_to=reply_id,
+                                                force_document=not burn, supports_streaming=burn,
+                                                progress_callback=update,
+                                                buttons=[
+                                                    [Button.inline("−0.5 s Earlier", b"sync:earlier"),
+                                                     Button.inline("Later +0.5 s", b"sync:later")],
+                                                    [Button.inline("Try another scene", b"sync:scene"),
+                                                     Button.inline("Approve & mux", b"sync:approve")],
+                                                ],
+                                                caption=(
+                                                    f"Preview from {timedelta(seconds=options['--preview'])} "
+                                                    f"with {options.get('--delay', 0):+d} ms delay.\n"
+                                                    + ("" if burn else "Open the MKV in a player with subtitle track selection.\n")
+                                                    + "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
+                                                ),
+                                            )
+                                    job["preview_message"] = preview_message.id
+                                    save_json(checkpoint, job)
                             except ValueError as exc:
                                 await progress.show(f"{exc} Send /syncpreview with another timestamp.")
                                 return
@@ -1342,7 +1437,9 @@ async def main(setup=False, single_stream=False):
             await event.reply("Telegram did not provide the subtitle file size. Send it as a document.")
             return
         movie_copies = 1 if "local_name" in movie else 2
-        required = movie_copies * movie["size"] + subtitle.file.size + STORAGE_BUFFER
+        required = subtitle.file.size + STORAGE_BUFFER
+        if subtitle_type != ".srt":
+            required += movie_copies * movie["size"]
         available = shutil.disk_usage(storage).free
         if available < required:
             await event.reply(
