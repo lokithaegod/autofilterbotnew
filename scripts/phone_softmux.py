@@ -462,7 +462,7 @@ def sync_timestamp(value):
 
 
 def retime_srt(source, destination, delay, start=0, length=None):
-    timing = re.compile(r"^([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3}) --> ([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3})(.*)$")
+    timing = re.compile(r"^[ \t]*([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3})[ \t]*-->[ \t]*([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3})(.*)$")
 
     def milliseconds(value):
         h, m, s, ms = map(int, re.split(r"[:,.]", value))
@@ -499,7 +499,7 @@ def automatic_preview_start(subtitles, duration):
         lines = block.splitlines()
         if len(lines) < 3:
             continue
-        cue = re.match(r"([0-9]+:[0-9]{2}:[0-9]{2})[,.][0-9]{3} --> ", lines[1])
+        cue = re.match(r"[ \t]*([0-9]+:[0-9]{2}:[0-9]{2})[,.][0-9]{3}[ \t]*-->", lines[1])
         if not cue:
             continue
         seconds = sync_timestamp(cue[1])
