@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import tempfile
 from contextlib import asynccontextmanager
@@ -7,6 +8,7 @@ from uuid import uuid4
 
 from pyrogram.errors import RPCError
 
+SUBTITLE_TITLE = "cinebuddy malayalam sub"
 PREVIEW_SECONDS = 30
 CHUNK_SIZE = 1024 * 1024
 PREVIEW_BUDGET = 64 * CHUNK_SIZE
@@ -159,10 +161,19 @@ async def subtitle_preview(client, movie, subtitles):
                 maps.extend(("-map", f"{len(inputs) // 2}:s:0"))
         sample = folder / "subtitle-preview.mkv"
         async with preview_video_source(client, movie) as url:
+            raw = await media_command(
+                "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
+                "stream=index:stream_tags=title,language", "-of", "json", url,
+            )
+            existing = json.loads(raw).get("streams", [])
+            metadata = []
+            for index in range(len(inputs) // 2):
+                metadata += [f"-metadata:s:s:{index}", f"title={SUBTITLE_TITLE}",
+                             f"-metadata:s:s:{index}", "language=mal"]
             await media_command(
                 *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
                 "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
                 "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
-                "-c:s", "srt", str(sample),
+                "-c:s", "srt", *metadata, str(sample),
             )
-        yield sample, timestamp(start)
+        yield sample, timestamp(start), existing

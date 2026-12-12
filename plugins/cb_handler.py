@@ -1,6 +1,7 @@
 import asyncio
 import os
 from pyrogram import filters
+from pyrogram.errors import MessageNotModified
 from pyrogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -38,6 +39,35 @@ def subtitle_queue(user_id):
     return tuple(queue.get("videos", ())), tuple(queue.get("subtitles", ()))
 
 
+def subtitle_picker(tracks, removed, page=0):
+    start = page * 8
+    rows = []
+    for number, track in enumerate(tracks[start:start + 8], start + 1):
+        index = track["index"]
+        tags = track.get("tags", {})
+        label = " · ".join(filter(None, (tags.get("language"), tags.get("title")))) or "Unlabeled"
+        state = "Remove" if index in removed else "Keep"
+        rows.append([InlineKeyboardButton(f"{state} {number} · {label}"[:60],
+                                          callback_data=f"subs_toggle:{page}:{index}")])
+    navigation = []
+    if page:
+        navigation.append(InlineKeyboardButton("Previous", callback_data=f"subs_page:{page - 1}"))
+    if start + 8 < len(tracks):
+        navigation.append(InlineKeyboardButton("Next", callback_data=f"subs_page:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
+    if tracks:
+        rows.append([
+            InlineKeyboardButton("Keep all", callback_data="subs_keep"),
+            InlineKeyboardButton("Remove all", callback_data="subs_remove"),
+        ])
+    rows.append([
+        InlineKeyboardButton("Approve & mux", callback_data="approve_subtitle_mux"),
+        InlineKeyboardButton("Cancel", callback_data="cancel"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
 async def request_subtitle_approval(c, cb, filename):
     user_id = cb.from_user.id
     videos, subtitles = subtitle_queue(user_id)
@@ -52,7 +82,7 @@ async def request_subtitle_approval(c, cb, filename):
         await cb.message.edit("Preparing your 30-second subtitle sample…")
         movie = await c.get_messages(cb.message.chat.id, videos[0])
         tracks = await c.get_messages(cb.message.chat.id, list(subtitles))
-        async with subtitle_preview(c, movie, tracks) as (sample, start):
+        async with subtitle_preview(c, movie, tracks) as (sample, start, existing):
             if key not in pending_subtitle_previews or subtitle_queue(user_id) != (videos, subtitles):
                 pending_subtitle_previews.pop(key, None)
                 await cb.message.edit("The queue changed. Start a new preview.")
@@ -61,14 +91,12 @@ async def request_subtitle_approval(c, cb, filename):
                 str(sample),
                 caption=f"Sample from {start}. Open the MKV and select a subtitle track to check sync.",
             )
+        pending_subtitle_previews[key] = (filename, (videos, subtitles), existing, set())
         await cb.message.edit(
-            "Watch the sample above before approving the full mux.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("Approve & mux", callback_data="approve_subtitle_mux"),
-                InlineKeyboardButton("Cancel", callback_data="cancel"),
-            ]]),
+            "Watch the sample above. Tap an existing track to toggle Keep or Remove before approving."
+            if existing else "Watch the sample above before approving. The original video has no subtitle tracks.",
+            reply_markup=subtitle_picker(existing, set()),
         )
-        pending_subtitle_previews[key] = (filename, videos, subtitles)
     except (ValueError, OSError, TimeoutError) as exc:
         pending_subtitle_previews.pop(key, None)
         await cb.message.edit(f"Could not make the sample. {exc}")
@@ -78,14 +106,38 @@ async def request_subtitle_approval(c, cb, filename):
 async def callback_handler(c: Client, cb: CallbackQuery):
     #     await cb_handler.cb_handler(c, cb)
     # async def cb_handler(c: Client, cb: CallbackQuery):
-    if cb.data == "approve_subtitle_mux":
+    if cb.data == "approve_subtitle_mux" or cb.data.startswith("subs_"):
         key = (cb.message.chat.id, cb.message.id, cb.from_user.id)
-        request = pending_subtitle_previews.pop(key, None)
-        if request is None or subtitle_queue(cb.from_user.id) != request[1:]:
+        request = pending_subtitle_previews.get(key)
+        if request is None or subtitle_queue(cb.from_user.id) != request[1]:
+            pending_subtitle_previews.pop(key, None)
             await cb.answer("This preview expired or the queue changed. Start the preview again.", show_alert=True)
             return
-        await cb.answer("Starting the full mux.")
-        await mergeSub(c, cb, request[0])
+        filename, _, tracks, removed = request
+        if cb.data == "approve_subtitle_mux":
+            pending_subtitle_previews.pop(key)
+            await cb.answer("Starting the full mux.")
+            await mergeSub(c, cb, filename, remove_tracks=tuple(sorted(removed)))
+            return
+        page = 0
+        indices = {track["index"] for track in tracks}
+        if cb.data.startswith("subs_toggle:"):
+            _, page, index = cb.data.split(":")
+            page, index = int(page), int(index)
+            if index not in indices:
+                return
+            removed.symmetric_difference_update({index})
+        elif cb.data.startswith("subs_page:"):
+            page = int(cb.data.split(":")[1])
+        elif cb.data == "subs_keep":
+            removed.clear()
+        elif cb.data == "subs_remove":
+            removed.update(indices)
+        await cb.answer()
+        try:
+            await cb.message.edit_reply_markup(subtitle_picker(tracks, removed, page))
+        except MessageNotModified:
+            pass
         return
     if cb.data == "merge":
         await cb.message.edit(

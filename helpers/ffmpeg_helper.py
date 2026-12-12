@@ -112,53 +112,39 @@ async def MergeSub(filePath: str, subPath: str, user_id):
     return orgFilePath
 
 
-def MergeSubNew(filePath: str, subPath: str, user_id, file_list):
-    """
-    This method is for Merging Video + Subtitle(s) Together.
+def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=()):
+    from helpers.subtitle_preview import SUBTITLE_TITLE
 
-    Parameters:
-    - `filePath`: Path to Video file.
-    - `subPath`: Path to subtitile file.
-    - `user_id`: To get parent directory.
-    - `file_list`: List of all input files
-
-    returns: Merged Video File Path
-    """
-    LOGGER.info("Generating mux command")
-    muxcmd = []
-    muxcmd.append("ffmpeg")
-    muxcmd.append("-hide_banner")
-    videoData = ffmpeg.probe(filename=filePath)
-    videoStreamsData = videoData.get("streams")
-    subTrack = 0
-    for i in range(len(videoStreamsData)):
-        if videoStreamsData[i]["codec_type"] == "subtitle":
-            subTrack += 1
-    for i in file_list:
-        muxcmd.append("-i")
-        muxcmd.append(i)
-    muxcmd.append("-map")
-    muxcmd.append("0:v:0")
-    muxcmd.append("-map")
-    muxcmd.append("0:a:?")
-    muxcmd.append("-map")
-    muxcmd.append("0:s:?")
-    for j in range(1, (len(file_list))):
-        muxcmd.append("-map")
-        muxcmd.append(f"{j}:s")
-        muxcmd.append(f"-metadata:s:s:{subTrack}")
-        muxcmd.append(f"title=Track {subTrack+1} - tg@yashoswalyo")
-        subTrack += 1
-    muxcmd.append("-c:v")
-    muxcmd.append("copy")
-    muxcmd.append("-c:a")
-    muxcmd.append("copy")
-    muxcmd.append("-c:s")
-    muxcmd.append("srt")
-    muxcmd.append(f"./downloads/{str(user_id)}/[@yashoswalyo]_softmuxed_video.mkv")
-    LOGGER.info("Sub muxing")
-    subprocess.call(muxcmd)
-    return f"downloads/{str(user_id)}/[@yashoswalyo]_softmuxed_video.mkv"
+    muxcmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
+    for path in file_list:
+        muxcmd += ["-i", path]
+    muxcmd += ["-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
+    existing = [
+        stream["index"] for stream in ffmpeg.probe(filename=filePath)["streams"]
+        if stream["codec_type"] == "subtitle"
+    ]
+    if not set(remove_tracks).issubset(existing):
+        return None
+    kept = [index for index in existing if index not in remove_tracks]
+    for index in kept:
+        muxcmd += ["-map", f"0:{index}"]
+    sub_track = len(kept)
+    for input_index, path in enumerate(file_list[1:], 1):
+        for stream in ffmpeg.probe(filename=path)["streams"]:
+            if stream["codec_type"] != "subtitle":
+                continue
+            muxcmd += [
+                "-map", f"{input_index}:{stream['index']}",
+                f"-metadata:s:s:{sub_track}", f"title={SUBTITLE_TITLE}",
+                f"-metadata:s:s:{sub_track}", "language=mal",
+            ]
+            sub_track += 1
+    if sub_track == len(kept):
+        return None
+    output = f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
+    muxcmd += ["-disposition:s", "-default", f"-disposition:s:{len(kept)}", "+default", output]
+    result = subprocess.run(muxcmd, check=False)
+    return output if result.returncode == 0 else None
 
 
 def MergeAudio(videoPath: str, files_list: list, user_id):

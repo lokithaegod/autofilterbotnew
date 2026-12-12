@@ -29,7 +29,7 @@ from pyrogram.errors.rpc_error import UnknownError
 from pyrogram.types import CallbackQuery, Message
 
 
-async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str):
+async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_tracks=()):
     omess = cb.message.reply_to_message
     vid_list = list()
     await cb.message.edit("⭕ Processing...")
@@ -88,6 +88,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str):
         subPath=vid_list[1],
         user_id=cb.from_user.id,
         file_list=vid_list,
+        remove_tracks=remove_tracks,
     )
     _cache = list()
     if subbed_video is None:
