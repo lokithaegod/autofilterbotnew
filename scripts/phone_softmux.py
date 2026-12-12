@@ -35,9 +35,15 @@ LARGE_UPLOAD_STREAMS = 2
 LARGE_UPLOAD_THRESHOLD = 10 * 1024 * 1024
 VIDEO_TYPES = {".mp4", ".mkv"}
 SUBTITLE_TYPES = {".srt", ".ass"}
+AUDIO_TYPES = {".aac", ".ac3", ".eac3", ".flac", ".m4a", ".mka", ".mp3", ".ogg", ".opus", ".wav"}
 
 
 BOT_COMMANDS = (
+    ("merge", "Queue up to 10 videos and join them with /muxnow."),
+    ("addaudio", "Reply to a video, then send audio tracks."),
+    ("addsubs", "Reply to a video, then send SRT or ASS tracks."),
+    ("extracttracks", "Reply to a video to list or extract its tracks."),
+    ("muxnow", "Process the queued videos or tracks."),
     ("editsrt", "Add CineBuddy credits to an SRT and send it back."),
     ("softmux", "Add switchable subtitles. Reply to the movie."),
     ("hardmux", "Burn subtitles into the picture. Reply to the movie."),
@@ -895,6 +901,38 @@ def save_json(path, data):
         Path(file.name).replace(path)
 
 
+async def media_streams(path):
+    probe = await inspect_media("ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path))
+    return json.loads(probe)["streams"]
+
+
+async def combine_media(mode, inputs, output):
+    args = ["ffmpeg", "-nostdin", "-v", "error"]
+    if mode == "/merge":
+        manifest = output.parent / "inputs.ffconcat"
+        signatures = []
+        for path in inputs:
+            streams = await media_streams(path)
+            signatures.append([
+                tuple(stream.get(key) for key in (
+                    "codec_type", "codec_name", "width", "height", "sample_rate", "channels", "time_base",
+                ))
+                for stream in streams if stream["codec_type"] in ("video", "audio", "subtitle")
+            ])
+        if any(signature != signatures[0] for signature in signatures[1:]):
+            raise ValueError("These videos have different track layouts or formats. Choose matching clips.")
+        manifest.write_text("".join(f"file {path.name}\n" for path in inputs), encoding="utf-8")
+        args += ["-f", "concat", "-safe", "1", "-i", str(manifest), "-map", "0:v", "-map", "0:a?", "-map", "0:s?"]
+    else:
+        for path in inputs:
+            args += ["-i", str(path)]
+        args += ["-map", "0:v", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?"]
+        kind = "a" if mode == "/addaudio" else "s"
+        for index in range(1, len(inputs)):
+            args += ["-map", f"{index}:{kind}"]
+    await run_mux([*args, "-c", "copy", str(output)])
+
+
 async def main(setup=False, single_stream=False):
     if shutil.which("ffmpeg") is None:
         raise SystemExit("Install FFmpeg first with pkg install ffmpeg.")
@@ -928,6 +966,7 @@ async def main(setup=False, single_stream=False):
     retained = work / "finished.mkv"
     pending = None
     srt_edit_until = None
+    media_queue = None
     picker = None
     chosen = None
     saving = asyncio.Lock()
@@ -1042,6 +1081,7 @@ async def main(setup=False, single_stream=False):
                                                     + "/encode to approve. /syncpreview 12:30 +500 to test another timestamp or delay."
                                                 ),
                                             )
+                                        preview.replace(work / ("last-preview" + preview.suffix))
                                     job["preview_message"] = preview_message.id
                                     save_json(checkpoint, job)
                             except ValueError as exc:
@@ -1287,14 +1327,140 @@ async def main(setup=False, single_stream=False):
         except (OSError, TimeoutError, errors.RPCError):
             await event.reply("Couldn’t download or send the edited SRT. Try /editsrt again.")
 
+    async def run_media_job(event, mode, items, choice=""):
+        progress = JobProgress(await event.reply("Preparing media…"))
+        try:
+            sizes = [item["size"] for item in items]
+            if shutil.disk_usage(storage).free < 2 * sum(sizes) + STORAGE_BUFFER:
+                raise ValueError("Free more storage in Termux and try again.")
+            async with asyncio.timeout(90 * 60):
+                with tempfile.TemporaryDirectory(dir=storage) as directory:
+                    folder = Path(directory)
+                    peer = await event.get_input_chat()
+                    inputs = []
+                    for index, item in enumerate(items):
+                        path = folder / f"input-{index}{item['extension']}"
+                        label = f"Downloading file {index + 1} of {len(items)}…"
+                        await progress.show(label)
+                        await download_input(bot, peer, item, path, progress, label)
+                        if mode == "/addsubs" and index and path.suffix == ".srt":
+                            normalized = path.with_name(f"normalized-{index}.srt")
+                            add_cinebuddy_card(path, normalized, "auto")
+                            path = normalized
+                        inputs.append(path)
+                    if mode == "/extracttracks":
+                        streams = await media_streams(inputs[0])
+                        tracks = {str(stream["index"]): stream for stream in streams
+                                  if stream["codec_type"] in ("audio", "subtitle")}
+                        if not tracks:
+                            raise ValueError("This video has no audio or subtitle tracks.")
+                        if not choice:
+                            lines = [
+                                f"{index}. {stream['codec_type']} · {stream['codec_name']} · "
+                                f"{stream.get('tags', {}).get('language', 'und')}"
+                                for index, stream in tracks.items()
+                            ]
+                            await progress.show("Reply to the original video with /extracttracks NUMBER.\n" + "\n".join(lines))
+                            return
+                        if choice not in tracks:
+                            raise ValueError("Track number not found. Use /extracttracks to list the tracks.")
+                        stream = tracks[choice]
+                        suffix = {"subrip": ".srt", "ass": ".ass", "ssa": ".ass"}.get(
+                            stream["codec_name"], ".mka" if stream["codec_type"] == "audio" else ".mks",
+                        )
+                        output = folder / f"track-{choice}{suffix}"
+                        await progress.show("Extracting the selected track…")
+                        await run_mux(["ffmpeg", "-nostdin", "-v", "error", "-i", str(inputs[0]),
+                                       "-map", f"0:{choice}", "-c", "copy", str(output)])
+                    else:
+                        output = folder / {"/merge": "merged.mkv", "/addaudio": "audio-added.mkv",
+                                           "/addsubs": "subtitles-added.mkv"}[mode]
+                        await progress.show("Combining media…")
+                        await combine_media(mode, inputs, output)
+                    size = output.stat().st_size
+                    if size > MAX_UPLOAD:
+                        raise ValueError("The output exceeds the 2,000 MB upload limit.")
+                    label = "Uploading the result…"
+                    await progress.show(label)
+                    async with progress.transfer(label, size) as update:
+                        source = str(output)
+                        callback = update
+                        if size > LARGE_UPLOAD_THRESHOLD and not single_stream:
+                            source = await upload_movie_parts(bot, output, output.name, size, update)
+                            callback = None
+                        await bot.send_file(event.chat_id, source, force_document=True, reply_to=event.id,
+                                            progress_callback=callback)
+            await progress.show("Done. The result is in this chat.")
+        except asyncio.CancelledError:
+            await progress.show("Media operation cancelled.")
+            raise
+        except ValueError as exc:
+            await progress.show(str(exc))
+        except (OSError, RuntimeError, errors.RPCError):
+            await progress.show("The media operation failed. Check that the files and tracks are supported, then try again.")
+
     @bot.on(events.NewMessage(incoming=True, from_users=owner))
     async def handle(event):
-        nonlocal active, pending, picker, chosen, srt_edit_until
+        nonlocal active, pending, picker, chosen, srt_edit_until, media_queue
         if not event.is_private:
             return
         command, _, custom = event.raw_text.strip().partition(" ")
         command = command.split("@", 1)[0]
         running = active is not None and not active.done()
+        if command in ("/merge", "/addaudio", "/addsubs", "/extracttracks", "/muxnow"):
+            if running or prompting.locked():
+                await event.reply("A movie job is already in progress.")
+                return
+            async with prompting:
+                if command == "/muxnow":
+                    if media_queue is None or len(media_queue[1]) < 2:
+                        await event.reply("Queue at least two files with /merge, /addaudio, or /addsubs first.")
+                        return
+                    mode, items = media_queue
+                    media_queue = None
+                    active = asyncio.create_task(run_media_job(event, mode, items))
+                    return
+                items = []
+                if command != "/merge":
+                    movie = await event.get_reply_message()
+                    if extension(movie) not in VIDEO_TYPES or not movie.document or not movie.file.size:
+                        await event.reply(f"Reply to an MP4 or MKV video with {command}.")
+                        return
+                    if movie.file.size >= MAX_UPLOAD:
+                        await event.reply("Choose a movie smaller than 2,000 MB.")
+                        return
+                    items.append(telegram_input(movie, extension(movie)))
+                if command == "/extracttracks":
+                    active = asyncio.create_task(run_media_job(event, command, items, custom.strip()))
+                    return
+                pending = picker = chosen = srt_edit_until = None
+                media_queue = (command, items)
+                label = {"/merge": "MP4 or MKV clips in order",
+                         "/addaudio": "audio documents", "/addsubs": "SRT or ASS documents"}[command]
+                await event.reply(f"Send {label} here, then send /muxnow. Use /cancel to clear the queue.")
+            return
+        if command == "/cancel" and media_queue is not None and not running:
+            media_queue = None
+            await event.reply("Media queue cleared.")
+            return
+        if command in ("/editsrt", "/softmux", "/hardmux", "/softmuxlocal", "/hardmuxlocal"):
+            media_queue = None
+        if media_queue is not None and event.document and not running and not prompting.locked():
+            mode, items = media_queue
+            allowed = {"/merge": VIDEO_TYPES, "/addaudio": AUDIO_TYPES, "/addsubs": SUBTITLE_TYPES}[mode]
+            suffix = extension(event.message)
+            size = event.file.size
+            limit = 10 if mode == "/merge" else 11
+            if suffix not in allowed or not size:
+                await event.reply("Send a supported file as a Telegram document.")
+            elif len(items) >= limit:
+                await event.reply("Queue is full. Send /muxnow.")
+            elif sum(item["size"] for item in items) + size >= MAX_UPLOAD:
+                await event.reply("The queued files must total less than 2,000 MB.")
+            else:
+                items.append(telegram_input(event.message, suffix))
+                await event.reply(f"Queued {len(items)} files. Send another or /muxnow.")
+            return
         if command == "/editsrt":
             if event.reply_to_msg_id:
                 srt_edit_until = None
