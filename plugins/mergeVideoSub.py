@@ -35,8 +35,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str):
     await cb.message.edit("⭕ Processing...")
     duration = 0
     video_mess = queueDB.get(cb.from_user.id)["videos"][0]
-    list_message_ids: list = queueDB.get(cb.from_user.id)["subtitles"]
-    list_message_ids.insert(0, video_mess)
+    list_message_ids = [video_mess, *queueDB.get(cb.from_user.id)["subtitles"]]
     list_message_ids.sort()
     if list_message_ids is None:
         await cb.answer("Queue Empty", show_alert=True)

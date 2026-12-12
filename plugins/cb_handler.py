@@ -11,6 +11,7 @@ from pyromod.types import ListenerTypes
 from pyromod.listen import Client
 
 from helpers import database
+from helpers.subtitle_preview import subtitle_preview
 from helpers.utils import UserSettings
 from bot import (
     LOGGER,
@@ -29,10 +30,63 @@ from plugins.streams_extractor import streamsExtractor
 from plugins.usettings import userSettings
 
 
+pending_subtitle_previews = {}
+
+
+def subtitle_queue(user_id):
+    queue = queueDB.get(user_id) or {}
+    return tuple(queue.get("videos", ())), tuple(queue.get("subtitles", ()))
+
+
+async def request_subtitle_approval(c, cb, filename):
+    user_id = cb.from_user.id
+    videos, subtitles = subtitle_queue(user_id)
+    if not videos or not subtitles:
+        await cb.message.edit("Send a video and at least one subtitle file first.")
+        return
+    key = (cb.message.chat.id, cb.message.id, user_id)
+    if key in pending_subtitle_previews:
+        return
+    pending_subtitle_previews[key] = None
+    try:
+        await cb.message.edit("Preparing your 30-second subtitle sample…")
+        movie = await c.get_messages(cb.message.chat.id, videos[0])
+        tracks = await c.get_messages(cb.message.chat.id, list(subtitles))
+        async with subtitle_preview(c, movie, tracks) as (sample, start):
+            if key not in pending_subtitle_previews or subtitle_queue(user_id) != (videos, subtitles):
+                pending_subtitle_previews.pop(key, None)
+                await cb.message.edit("The queue changed. Start a new preview.")
+                return
+            await cb.message.reply_document(
+                str(sample),
+                caption=f"Sample from {start}. Open the MKV and select a subtitle track to check sync.",
+            )
+        await cb.message.edit(
+            "Watch the sample above before approving the full mux.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("Approve & mux", callback_data="approve_subtitle_mux"),
+                InlineKeyboardButton("Cancel", callback_data="cancel"),
+            ]]),
+        )
+        pending_subtitle_previews[key] = (filename, videos, subtitles)
+    except (ValueError, OSError, TimeoutError) as exc:
+        pending_subtitle_previews.pop(key, None)
+        await cb.message.edit(f"Could not make the sample. {exc}")
+
+
 @Client.on_callback_query()
 async def callback_handler(c: Client, cb: CallbackQuery):
     #     await cb_handler.cb_handler(c, cb)
     # async def cb_handler(c: Client, cb: CallbackQuery):
+    if cb.data == "approve_subtitle_mux":
+        key = (cb.message.chat.id, cb.message.id, cb.from_user.id)
+        request = pending_subtitle_previews.pop(key, None)
+        if request is None or subtitle_queue(cb.from_user.id) != request[1:]:
+            await cb.answer("This preview expired or the queue changed. Start the preview again.", show_alert=True)
+            return
+        await cb.answer("Starting the full mux.")
+        await mergeSub(c, cb, request[0])
+        return
     if cb.data == "merge":
         await cb.message.edit(
             text="Where do you want to upload?",
@@ -157,7 +211,7 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             elif user.merge_mode == 2:
                 await mergeAudio(c, cb, new_file_name)
             elif user.merge_mode == 3:
-                await mergeSub(c, cb, new_file_name)
+                await request_subtitle_approval(c, cb, new_file_name)
             return
 
         if "NO" in cb.data:
@@ -169,9 +223,10 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             elif user.merge_mode == 2:
                 await mergeAudio(c, cb, new_file_name)
             elif user.merge_mode == 3:
-                await mergeSub(c, cb, new_file_name)
+                await request_subtitle_approval(c, cb, new_file_name)
 
     elif cb.data == "cancel":
+        pending_subtitle_previews.pop((cb.message.chat.id, cb.message.id, cb.from_user.id), None)
         await delete_all(root=f"downloads/{cb.from_user.id}/")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
         formatDB.update({cb.from_user.id: None})

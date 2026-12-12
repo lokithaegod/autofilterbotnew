@@ -1,0 +1,168 @@
+import asyncio
+import re
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from pyrogram.errors import RPCError
+
+PREVIEW_SECONDS = 30
+CHUNK_SIZE = 1024 * 1024
+PREVIEW_BUDGET = 64 * CHUNK_SIZE
+TIMING = re.compile(
+    r"([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3})\s*-->\s*"
+    r"([0-9]+:[0-9]{2}:[0-9]{2}[,.][0-9]{3})"
+)
+
+
+def milliseconds(timestamp):
+    hours, minutes, seconds, fraction = map(int, re.split(r"[:,.]", timestamp))
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + fraction
+
+
+def timestamp(value):
+    seconds, fraction = divmod(value, 1000)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02},{fraction:03}"
+
+
+def srt_cues(text):
+    for block in re.split(r"\n[ \t]*\n", text.strip()):
+        lines = block.splitlines()
+        timing = TIMING.match(lines[1]) if len(lines) >= 3 else None
+        if timing:
+            yield milliseconds(timing[1]), milliseconds(timing[2]), "\n".join(lines[2:])
+
+
+def clip_cues(cues, start):
+    result = []
+    for begin, end, body in cues:
+        begin = max(0, begin - start)
+        end = min(PREVIEW_SECONDS * 1000, end - start)
+        if end > begin:
+            result.append(f"{len(result) + 1}\n{timestamp(begin)} --> {timestamp(end)}\n{body}")
+    return "\n\n".join(result) + "\n" if result else ""
+
+
+@asynccontextmanager
+async def preview_video_source(client, message):
+    media = message.video or message.document
+    size = media.file_size
+    budget = min(PREVIEW_BUDGET, size - 1)
+    path = "/" + uuid4().hex
+    clients = set()
+
+    async def serve(reader, writer):
+        nonlocal budget
+        task = asyncio.current_task()
+        clients.add(task)
+        try:
+            async with asyncio.timeout(20):
+                header = (await reader.readuntil(b"\r\n\r\n")).decode("ascii")
+            request, *headers = header.split("\r\n")
+            method, target, _ = request.split()
+            if method not in ("GET", "HEAD") or target != path:
+                writer.write(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                return
+            range_value = next((line[6:].strip() for line in headers if line.lower().startswith("range:")), None)
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", range_value or "")
+            start = int(match[1]) if match else 0
+            end = min(size - 1, int(match[2])) if match and match[2] else size - 1
+            if (range_value is not None and not match) or not 0 <= start <= end:
+                writer.write(f"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{size}\r\nConnection: close\r\n\r\n".encode())
+                return
+            status = "206 Partial Content" if match else "200 OK"
+            content_range = f"Content-Range: bytes {start}-{end}/{size}\r\n" if match else ""
+            writer.write(
+                f"HTTP/1.1 {status}\r\nAccept-Ranges: bytes\r\n{content_range}"
+                f"Content-Length: {end - start + 1}\r\nConnection: close\r\n\r\n".encode()
+            )
+            await writer.drain()
+            if method == "HEAD":
+                return
+            offset = start // CHUNK_SIZE
+            position = offset * CHUNK_SIZE
+            limit = end // CHUNK_SIZE - offset + 1
+            stream = client.stream_media(message, limit=limit, offset=offset)
+            try:
+                while position <= end and not reader.at_eof():
+                    cost = min(CHUNK_SIZE, size - position)
+                    if cost > budget:
+                        return
+                    budget -= cost
+                    async with asyncio.timeout(25):
+                        chunk = await anext(stream)
+                        writer.write(chunk[max(0, start - position):end - position + 1])
+                        await writer.drain()
+                    position += CHUNK_SIZE
+            finally:
+                await stream.aclose()
+        except (OSError, ValueError, EOFError, asyncio.LimitOverrunError, StopAsyncIteration, RPCError):
+            pass
+        finally:
+            writer.close()
+            clients.discard(task)
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}{path}"
+    finally:
+        server.close()
+        await server.wait_closed()
+        for task in tuple(clients):
+            task.cancel()
+        await asyncio.gather(*clients, return_exceptions=True)
+
+
+async def media_command(*args):
+    process = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(150):
+            stdout, _ = await process.communicate()
+        if process.returncode:
+            raise ValueError("FFmpeg could not create the sample from these files.")
+        return stdout
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+@asynccontextmanager
+async def subtitle_preview(client, movie, subtitles):
+    with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
+        folder = Path(directory)
+        tracks = []
+        for index, message in enumerate(subtitles):
+            file = await client.download_media(message, file_name=str(folder / f"track-{index}"))
+            if not file:
+                raise ValueError("Could not download a subtitle file.")
+            data = await media_command("ffmpeg", "-v", "error", "-i", file, "-map", "0:s:0", "-f", "srt", "-")
+            tracks.append(list(srt_cues(data.decode("utf-8-sig"))))
+        starts = sorted(begin for track in tracks for begin, end, _ in track if end > begin)
+        if not starts:
+            raise ValueError("No timed subtitle cues were found.")
+        start = max(0, next((time for time in starts if time >= 60_000), starts[0]) - 2_000)
+        args = ["ffmpeg", "-nostdin", "-v", "error"]
+        maps = ["-map", "0:v:0", "-map", "0:a:0?"]
+        inputs = []
+        for track in tracks:
+            text = clip_cues(track, start)
+            if text:
+                path = folder / f"preview-{len(inputs)}.srt"
+                path.write_text(text, encoding="utf-8")
+                inputs.extend(("-i", str(path)))
+                maps.extend(("-map", f"{len(inputs) // 2}:s:0"))
+        sample = folder / "subtitle-preview.mkv"
+        async with preview_video_source(client, movie) as url:
+            await media_command(
+                *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
+                "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
+                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
+                "-c:s", "srt", str(sample),
+            )
+        yield sample, timestamp(start)
