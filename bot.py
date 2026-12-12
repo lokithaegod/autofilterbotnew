@@ -20,6 +20,9 @@ from pyrogram.errors import (
     UserIsBlocked,
 )
 from pyrogram.types import (
+    BotCommand,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeChat,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -50,9 +53,30 @@ botStartTime = time.time()
 parent_id = Config.GDRIVE_FOLDER_ID
 
 
+MEDIA_COMMANDS = {
+    "merge": (1, "Join videos into one file", "Send the videos in order, then tap Merge Now."),
+    "addaudio": (2, "Add audio tracks to a video", "Send the video, then the audio tracks. Tap Merge Now."),
+    "addsubs": (3, "Add subtitles with a 30-second preview",
+                "Send the video, then the subtitle files. Tap Merge Now to get a preview before approving."),
+}
+BOT_MENU = [
+    *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
+    BotCommand("extract", "Reply to a video to extract audio or subtitles"),
+    BotCommand("settings", "Choose a media mode"),
+    BotCommand("login", "Sign in with the bot password"),
+    BotCommand("help", "Show how to use the bot"),
+    BotCommand("start", "Open the bot"),
+]
+
+
 class MergeBot(Client):
     def start(self):
         super().start()
+        try:
+            self.set_bot_commands(BOT_MENU, scope=BotCommandScopeAllPrivateChats())
+            self.set_bot_commands(BOT_MENU, scope=BotCommandScopeChat(chat_id=int(Config.OWNER)))
+        except Exception:
+            LOGGER.warning("Could not register the Telegram command menu.")
         try:
             self.send_message(chat_id=int(Config.OWNER), text="<b>Bot Started!</b>")
         except Exception as err:
@@ -208,6 +232,25 @@ async def start_handler(c: Client, m: Message):
         quote=True,
     )
     del user
+
+
+@mergeApp.on_message(filters.command(list(MEDIA_COMMANDS)) & filters.private)
+async def select_media_mode(c: Client, m: Message):
+    user_id = m.from_user.id
+    user = UserSettings(uid=user_id, name=m.from_user.first_name)
+    if user_id != int(Config.OWNER) and not user.allowed:
+        await m.reply("Use /login with the bot password first.")
+        return
+    mode, _, instructions = MEDIA_COMMANDS[m.command[0].lower()]
+    if mode != user.merge_mode and any((queueDB.get(user_id) or {}).values()):
+        await m.reply(
+            "Clear the current queue before switching modes, then send the command again.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Clear queue", callback_data="cancel")]]),
+        )
+        return
+    user.merge_mode = mode
+    user.set()
+    await m.reply(instructions)
 
 
 @mergeApp.on_message(
@@ -420,33 +463,25 @@ async def media_extracter(c: Client, m: Message):
     user = UserSettings(uid=m.from_user.id, name=m.from_user.first_name)
     if not user.allowed:
         return
-    if user.merge_mode == 4:
-        if m.reply_to_message is None:
-            await m.reply(text="Reply /extract to a video or document file")
-            return
-        rmess = m.reply_to_message
-        if rmess.video or rmess.document:
-            media = rmess.video or rmess.document
-            mid=rmess.id
-            file_name = media.file_name
-            if file_name is None:
-                await m.reply("File name not found; goto @yashoswalyo")
-                return
-            markup = bMaker.makebuttons(
-                set1=["Audio", "Subtitle", "Cancel"],
-                set2=[f"extract_audio_{mid}", f"extract_subtitle_{mid}", 'cancel'],
-                isCallback=True,
-                rows=2,
-            )
-            await m.reply(
-                text="Choose from below what you want to extract?",
-                quote=True,
-                reply_markup=InlineKeyboardMarkup(markup),
-            )
-    else:
-        await m.reply(
-            text="Change settings and set mode to extract\nthen use /extract command"
-        )
+    if m.reply_to_message is None:
+        await m.reply("Reply to a video with /extract.")
+        return
+    media = m.reply_to_message.video or m.reply_to_message.document
+    if not media or not media.file_name:
+        await m.reply("Reply to a video with /extract.")
+        return
+    mid = m.reply_to_message.id
+    markup = bMaker.makebuttons(
+        set1=["Audio", "Subtitle", "Cancel"],
+        set2=[f"extract_audio_{mid}", f"extract_subtitle_{mid}", "cancel"],
+        isCallback=True,
+        rows=2,
+    )
+    await m.reply(
+        "Choose which tracks to extract.",
+        quote=True,
+        reply_markup=InlineKeyboardMarkup(markup),
+    )
 
 
 @mergeApp.on_message(filters.command(["help"]) & filters.private)
