@@ -38,6 +38,7 @@ SUBTITLE_TYPES = {".srt", ".ass"}
 
 
 BOT_COMMANDS = (
+    ("editsrt", "Add CineBuddy credits to an SRT and send it back."),
     ("softmux", "Add switchable subtitles. Reply to the movie."),
     ("hardmux", "Burn subtitles into the picture. Reply to the movie."),
     ("softmuxlocal", "Add switchable subtitles to a movie in Download/submux."),
@@ -406,7 +407,7 @@ def normalize_srt(source, destination):
     destination.write_bytes(data.decode(encoding).encode("utf-8"))
 
 
-def add_cinebuddy_card(source, destination, cue_number):
+def add_cinebuddy_card(source, destination, cue_number, *, use_last_cue=False):
     normalize_srt(source, destination)
     text = destination.read_bytes().decode("utf-8")
     parts = re.split(r"((?:\r?\n)[ \t]*(?:\r?\n)+)", text)
@@ -427,13 +428,18 @@ def add_cinebuddy_card(source, destination, cue_number):
         re.I,
     )
     matches = 0
+    last_cue = None
+    already_branded = False
     for index in range(0, len(parts), 2):
         block = parts[index]
         content = block.rstrip("\r\n")
         lines = content.splitlines()
-        if len(lines) < 3 or not lines[0].strip().isdigit() or " --> " not in lines[1]:
+        if len(lines) < 3 or not lines[0].strip().isdigit() or not re.match(r"^[ \t]*\d+:\d{2}:\d{2}[,.]\d{3}[ \t]*-->[ \t]*\d+:\d{2}:\d{2}[,.]\d{3}", lines[1]):
             continue
         body = lines[2:]
+        last_cue = (index, block, content)
+        branded = all(line in body for line in card)
+        already_branded |= branded
         if cue_number == "auto":
             kept = [
                 line for line in body
@@ -446,9 +452,15 @@ def add_cinebuddy_card(source, destination, cue_number):
             continue
         matches += 1
         newline = "\r\n" if "\r\n" in block else "\n"
-        parts[index] = newline.join((*lines[:2], *body, *card)) + block[len(content):]
+        parts[index] = newline.join((*lines[:2], *body, *(() if branded else card))) + block[len(content):]
     if cue_number != "auto" and matches != 1:
         raise ValueError(f"SRT cue {cue_number} was not found uniquely. Check the cue number.")
+    if use_last_cue and not matches and not already_branded:
+        if last_cue is None:
+            raise ValueError("No timed cues were found in this SRT.")
+        index, block, content = last_cue
+        newline = "\r\n" if "\r\n" in block else "\n"
+        parts[index] = content + newline + newline.join(card) + block[len(content):]
     destination.write_bytes("".join(parts).encode("utf-8"))
 
 
@@ -915,6 +927,7 @@ async def main(setup=False, single_stream=False):
     checkpoint = work / "job.json"
     retained = work / "finished.mkv"
     pending = None
+    srt_edit_until = None
     picker = None
     chosen = None
     saving = asyncio.Lock()
@@ -1124,7 +1137,8 @@ async def main(setup=False, single_stream=False):
         return rows + ([navigation] if navigation else [])
 
     async def ask_for_subtitles(event, movie, filename, mode, options):
-        nonlocal pending
+        nonlocal pending, srt_edit_until
+        srt_edit_until = None
         local_name = movie.get("local_name")
         prompt = await event.reply(
             f"Using {local_name} from Download/submux.\nUpload name: {filename}\n"
@@ -1250,14 +1264,59 @@ async def main(setup=False, single_stream=False):
                 await handle_sync(event, "/syncpreview", f"{start} {delay}")
             await event.answer()
 
+    async def send_edited_srt(event, message):
+        if message is None or not message.document or extension(message) != ".srt":
+            await event.reply("Send an .srt document, or reply to one with /editsrt.")
+            return
+        try:
+            async with asyncio.timeout(300):
+                with tempfile.TemporaryDirectory(dir=storage) as directory:
+                    folder = Path(directory)
+                    source = folder / "source.srt"
+                    base = output_filename(message.file.name or "subtitles", "").removesuffix(".mkv")
+                    base = base[:-4] if base.lower().endswith(".srt") else base
+                    output = folder / (base + ".CineBuddy.srt")
+                    if not await bot.download_media(message, file=str(source)):
+                        raise OSError("Subtitle download failed.")
+                    add_cinebuddy_card(source, output, "auto", use_last_cue=True)
+                    await bot.send_file(event.chat_id, str(output), force_document=True, reply_to=event.id)
+        except UnicodeError:
+            await event.reply("I couldn’t read this subtitle encoding. Save the SRT as UTF-8 and try again.")
+        except ValueError as exc:
+            await event.reply(str(exc), parse_mode=None)
+        except (OSError, TimeoutError, errors.RPCError):
+            await event.reply("Couldn’t download or send the edited SRT. Try /editsrt again.")
+
     @bot.on(events.NewMessage(incoming=True, from_users=owner))
     async def handle(event):
-        nonlocal active, pending, picker, chosen
+        nonlocal active, pending, picker, chosen, srt_edit_until
         if not event.is_private:
             return
         command, _, custom = event.raw_text.strip().partition(" ")
         command = command.split("@", 1)[0]
         running = active is not None and not active.done()
+        if command == "/editsrt":
+            if event.reply_to_msg_id:
+                srt_edit_until = None
+                await send_edited_srt(event, await event.get_reply_message())
+            elif pending is not None and pending[2] > time.monotonic():
+                await event.reply("Reply to the SRT with /editsrt, or cancel the pending mux request first.")
+            else:
+                srt_edit_until = time.monotonic() + 600
+                await event.reply("Send the SRT here within 10 minutes. I’ll send back the CineBuddy edition.")
+            return
+        if srt_edit_until is not None:
+            if srt_edit_until <= time.monotonic() or command in (
+                "/cancel", "/discard", "/softmux", "/hardmux", "/softmuxlocal", "/hardmuxlocal",
+            ):
+                srt_edit_until = None
+                if command == "/cancel" and not running and pending is None and picker is None and chosen is None:
+                    await event.reply("SRT edit request cancelled.")
+                    return
+            elif extension(event.message) == ".srt":
+                srt_edit_until = None
+                await send_edited_srt(event, event.message)
+                return
         if chosen is not None and (event.reply_to_msg_id == chosen[0] or command == "/same") and (command == "/same" or not command.startswith("/")) and not running and not prompting.locked():
             _, expires, movie, mode, options = chosen
             chosen = None
@@ -1341,7 +1400,7 @@ async def main(setup=False, single_stream=False):
             await register_commands(bot, event)
             return
         if command in ("/start", "/help"):
-            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. Use /softmuxlocal or /hardmuxlocal by itself to open the local movie picker. To choose the output filename, use /softmux Your movie name. For local files, use /hardmuxlocal Exact file.mkv | New name. Use /retry New name to rename a saved job. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Send /commands for the full list.")
+            await event.reply("Send me an MP4 or MKV, reply to it with /softmux, then send the SRT or ASS file here. Use /hardmux to burn subtitles into the picture. Use /softmuxlocal or /hardmuxlocal by itself to open the local movie picker. To choose the output filename, use /softmux Your movie name. For local files, use /hardmuxlocal Exact file.mkv | New name. Use /retry New name to rename a saved job. Use /cancel to pause a job, /retry to continue it, or /discard to clear saved files. Reply to a photo with /setthumb to save an upload thumbnail. Use /clearthumb to remove it. Use /editsrt to get an edited SRT by itself. Send /commands for the full list.")
             if command == "/start":
                 await register_commands(bot, event)
             return
