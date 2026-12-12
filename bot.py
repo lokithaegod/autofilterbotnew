@@ -215,6 +215,11 @@ async def broadcast_handler(c: Client, m: Message):
 
 @mergeApp.on_message(filters.command(["start"]) & filters.private)
 async def start_handler(c: Client, m: Message):
+    if m.from_user.id == int(Config.OWNER):
+        try:
+            await c.set_bot_commands(BOT_MENU, scope=BotCommandScopeChat(chat_id=m.chat.id))
+        except Exception:
+            LOGGER.warning("Could not refresh the owner’s Telegram command menu.")
     user = UserSettings(m.from_user.id, m.from_user.first_name)
 
     if m.from_user.id != int(Config.OWNER):
