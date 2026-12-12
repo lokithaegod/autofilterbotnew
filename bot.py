@@ -51,6 +51,7 @@ from __init__ import (
 from config import Config
 from helpers import database
 from helpers.display_progress import stage_progress
+from helpers.media_cleanup import daily_media_cleanup, media_job
 from helpers.subtitle_preview import media_command, media_duration
 from helpers.utils import UserSettings, get_readable_file_size, get_readable_time
 
@@ -78,6 +79,7 @@ BOT_MENU = [
 class MergeBot(Client):
     def start(self):
         super().start()
+        self.media_cleanup_task = self.loop.create_task(daily_media_cleanup())
         try:
             self.set_bot_commands(BOT_MENU, scope=BotCommandScopeAllPrivateChats())
             self.set_bot_commands(BOT_MENU, scope=BotCommandScopeChat(chat_id=int(Config.OWNER)))
@@ -90,6 +92,9 @@ class MergeBot(Client):
         return LOGGER.info("Bot Started!")
 
     def stop(self):
+        cleanup = getattr(self, "media_cleanup_task", None)
+        if cleanup is not None:
+            cleanup.cancel()
         super().stop()
         return LOGGER.info("Bot Stopped")
 
@@ -267,6 +272,7 @@ async def select_media_mode(c: Client, m: Message):
 @mergeApp.on_message(
     (filters.document | filters.video | filters.audio) & filters.private
 )
+@media_job
 async def files_handler(c: Client, m: Message):
     user_id = m.from_user.id
     user = UserSettings(user_id, m.from_user.first_name)
@@ -448,6 +454,7 @@ async def files_handler(c: Client, m: Message):
 
 
 @mergeApp.on_message(filters.photo & filters.private)
+@media_job
 async def photo_handler(c: Client, m: Message):
     user = UserSettings(m.chat.id, m.from_user.first_name)
     # if m.from_user.id != int(Config.OWNER):
@@ -473,6 +480,7 @@ subtitle_removals = set()
 
 
 @mergeApp.on_message(filters.command(["removesubs"]) & filters.private)
+@media_job
 async def remove_subtitle_tracks(c: Client, m: Message):
     user_id = m.from_user.id
     user = UserSettings(uid=user_id, name=m.from_user.first_name)
@@ -620,6 +628,7 @@ async def about_handler(c: Client, m: Message):
 @mergeApp.on_message(
     filters.command(["savethumb", "setthumb", "savethumbnail"]) & filters.private
 )
+@media_job
 async def save_thumbnail(c: Client, m: Message):
     if m.reply_to_message:
         if m.reply_to_message.photo:
@@ -632,6 +641,7 @@ async def save_thumbnail(c: Client, m: Message):
 
 
 @mergeApp.on_message(filters.command(["showthumbnail"]) & filters.private)
+@media_job
 async def show_thumbnail(c: Client, m: Message):
     try:
         user = UserSettings(m.from_user.id, m.from_user.first_name)
@@ -655,6 +665,7 @@ async def show_thumbnail(c: Client, m: Message):
 
 
 @mergeApp.on_message(filters.command(["deletethumbnail"]) & filters.private)
+@media_job
 async def delete_thumbnail(c: Client, m: Message):
     try:
         user = UserSettings(m.from_user.id, m.from_user.first_name)

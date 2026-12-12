@@ -13,6 +13,7 @@ from pyromod.listen import Client
 
 from helpers import database
 from helpers.display_progress import stage_progress
+from helpers.media_cleanup import media_job
 from helpers.subtitle_preview import subtitle_preview
 from helpers.utils import UserSettings
 from bot import (
@@ -106,6 +107,7 @@ async def request_subtitle_approval(c, cb, filename):
 
 
 @Client.on_callback_query()
+@media_job
 async def callback_handler(c: Client, cb: CallbackQuery):
     #     await cb_handler.cb_handler(c, cb)
     # async def cb_handler(c: Client, cb: CallbackQuery):
