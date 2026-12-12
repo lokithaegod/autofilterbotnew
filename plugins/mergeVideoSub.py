@@ -83,12 +83,13 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             continue
         vid_list.append(f"{file_dl_path}")
 
-    subbed_video = MergeSubNew(
+    subbed_video = await MergeSubNew(
         filePath=vid_list[0],
         subPath=vid_list[1],
         user_id=cb.from_user.id,
         file_list=vid_list,
         remove_tracks=remove_tracks,
+        status=cb.message,
     )
     _cache = list()
     if subbed_video is None:

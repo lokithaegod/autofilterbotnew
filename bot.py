@@ -50,7 +50,8 @@ from __init__ import (
 )
 from config import Config
 from helpers import database
-from helpers.subtitle_preview import media_command
+from helpers.display_progress import stage_progress
+from helpers.subtitle_preview import media_command, media_duration
 from helpers.utils import UserSettings, get_readable_file_size, get_readable_time
 
 botStartTime = time.time()
@@ -501,7 +502,11 @@ async def remove_subtitle_tracks(c: Client, m: Message):
                 if shutil.disk_usage(folder).free < 2 * media.file_size:
                     await status.edit("There is too little free storage for this video.")
                     return
-                path = await c.download_media(source, file_name=str(folder / ("source" + extension)))
+                download = stage_progress(status, "Downloading the video…", unit="bytes")
+                await download(0, media.file_size)
+                path = await c.download_media(
+                    source, file_name=str(folder / ("source" + extension)), progress=download,
+                )
                 if not path:
                     await status.edit("Could not download the video.")
                     return
@@ -517,9 +522,13 @@ async def remove_subtitle_tracks(c: Client, m: Message):
                 await media_command(
                     "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0",
                     "-map", "-0:s", "-c", "copy", str(output), timeout=900,
+                    progress=stage_progress(status, "Removing embedded subtitle tracks…"),
+                    duration=await media_duration(path),
                 )
                 await status.edit("Uploading the video without subtitle tracks…")
-                await m.reply_document(str(output))
+                upload = stage_progress(status, "Uploading the video without subtitle tracks…", unit="bytes")
+                await upload(0, output.stat().st_size)
+                await m.reply_document(str(output), progress=upload)
         await status.edit("Done. Embedded subtitles removed.")
     except (ValueError, OSError, TimeoutError, RPCError):
         if status:

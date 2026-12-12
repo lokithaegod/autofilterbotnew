@@ -12,6 +12,7 @@ from pyromod.types import ListenerTypes
 from pyromod.listen import Client
 
 from helpers import database
+from helpers.display_progress import stage_progress
 from helpers.subtitle_preview import subtitle_preview
 from helpers.utils import UserSettings
 from bot import (
@@ -82,13 +83,15 @@ async def request_subtitle_approval(c, cb, filename):
         await cb.message.edit("Preparing your 30-second subtitle sample…")
         movie = await c.get_messages(cb.message.chat.id, videos[0])
         tracks = await c.get_messages(cb.message.chat.id, list(subtitles))
-        async with subtitle_preview(c, movie, tracks) as (sample, start, existing):
+        async with subtitle_preview(c, movie, tracks, status=cb.message) as (sample, start, existing):
             if key not in pending_subtitle_previews or subtitle_queue(user_id) != (videos, subtitles):
                 pending_subtitle_previews.pop(key, None)
                 await cb.message.edit("The queue changed. Start a new preview.")
                 return
+            progress = stage_progress(cb.message, "Uploading the sample…", unit="bytes")
+            await progress(0, sample.stat().st_size)
             await cb.message.reply_document(
-                str(sample),
+                str(sample), progress=progress,
                 caption=f"Sample from {start}. Open the MKV and select a subtitle track to check sync.",
             )
         pending_subtitle_previews[key] = (filename, (videos, subtitles), existing, set())

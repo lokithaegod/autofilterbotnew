@@ -113,7 +113,7 @@ chat_id=cb.from_user.id, message_ids=list_message_ids ):
     with open(input_, "w") as _list:
         _list.write("\n".join(vid_list))
     merged_video_path = await MergeVideo(
-        input_file=input_, user_id=cb.from_user.id, message=cb.message, format_="mkv"
+        input_file=input_, user_id=cb.from_user.id, message=cb.message, format_="mkv", duration=duration
     )
     if merged_video_path is None:
         await cb.message.edit("❌ Failed to merge video !")

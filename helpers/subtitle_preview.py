@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from pyrogram.errors import RPCError
 
+from helpers.display_progress import stage_progress
+
 SUBTITLE_TITLE = "cinebuddy malayalam sub"
 PREVIEW_SECONDS = 30
 CHUNK_SIZE = 1024 * 1024
@@ -118,15 +120,40 @@ async def preview_video_source(client, message):
         await asyncio.gather(*clients, return_exceptions=True)
 
 
-async def media_command(*args, timeout=150):
+async def media_duration(path):
+    try:
+        value = await media_command(
+            "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path),
+            timeout=20,
+        )
+        return float(value)
+    except (ValueError, OSError, TimeoutError):
+        return None
+
+
+async def media_command(*args, timeout=150, progress=None, duration=None):
+    if progress is not None:
+        await progress(0, duration)
+        args = (args[0], "-nostats", "-progress", "pipe:1", *args[1:])
     process = await asyncio.create_subprocess_exec(
-        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        *args, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE if progress is None else asyncio.subprocess.DEVNULL,
     )
     try:
         async with asyncio.timeout(timeout):
-            stdout, _ = await process.communicate()
+            if progress is None:
+                stdout, _ = await process.communicate()
+            else:
+                stdout = b""
+                async for line in process.stdout:
+                    key, _, value = line.strip().partition(b"=")
+                    if key == b"out_time_us" and value.isdigit():
+                        await progress(int(value) / 1_000_000, duration)
+                await process.wait()
         if process.returncode:
             raise ValueError("FFmpeg could not create the sample from these files.")
+        if progress is not None and duration:
+            await progress(duration, duration)
         return stdout
     finally:
         if process.returncode is None:
@@ -135,7 +162,7 @@ async def media_command(*args, timeout=150):
 
 
 @asynccontextmanager
-async def subtitle_preview(client, movie, subtitles):
+async def subtitle_preview(client, movie, subtitles, status=None):
     with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
         folder = Path(directory)
         tracks = []
@@ -160,6 +187,8 @@ async def subtitle_preview(client, movie, subtitles):
                 inputs.extend(("-i", str(path)))
                 maps.extend(("-map", f"{len(inputs) // 2}:s:0"))
         sample = folder / "subtitle-preview.mkv"
+        if status is not None:
+            await status.edit("Reading existing subtitle tracks…")
         async with preview_video_source(client, movie) as url:
             raw = await media_command(
                 "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
@@ -175,5 +204,7 @@ async def subtitle_preview(client, movie, subtitles):
                 "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
                 "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
                 "-c:s", "srt", *metadata, str(sample),
+                progress=stage_progress(status, "Creating the sync sample…") if status else None,
+                duration=PREVIEW_SECONDS,
             )
         yield sample, timestamp(start), existing

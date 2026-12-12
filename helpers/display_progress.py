@@ -7,6 +7,7 @@ import math
 import os
 import time
 
+from pyrogram.errors import RPCError
 from pyrogram.errors.exceptions import FloodWait
 from __init__ import (
     FINISHED_PROGRESS_STR,
@@ -114,6 +115,38 @@ class Progress:
                 time.sleep(fd.x)
             except Exception as ou:
                 logger.info(ou)
+
+
+def stage_progress(message, label, *, unit="time"):
+    next_edit = 0.0
+    last_text = None
+
+    async def update(current, total):
+        nonlocal next_edit, last_text
+        now = time.monotonic()
+        if now < next_edit and not (total and current >= total):
+            return
+        if total and math.isfinite(total) and total > 0:
+            percent = min(100, max(0, int(100 * current / total)))
+            filled = percent // 10
+            status = f"{'█' * filled}{'░' * (10 - filled)} {percent}%"
+        else:
+            status = f"{current:.0f} s processed"
+        if unit == "bytes" and total:
+            status += f"\n{current / 1_000_000:.1f} / {total / 1_000_000:.1f} MB"
+        text = f"{label}\n{status}"
+        if text == last_text:
+            return
+        next_edit = now + 3
+        last_text = text
+        try:
+            await message.edit(text, parse_mode=None)
+        except FloodWait as exc:
+            next_edit = now + max(3, exc.value)
+        except (RPCError, OSError):
+            pass
+
+    return update
 
 
 def humanbytes(size):

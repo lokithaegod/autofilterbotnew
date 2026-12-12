@@ -9,9 +9,11 @@ from config import Config
 from pyrogram.types import Message
 from __init__ import LOGGER
 from helpers.utils import get_path_size
+from helpers.display_progress import stage_progress
+from helpers.subtitle_preview import media_command, media_duration
 
 
-async def MergeVideo(input_file: str, user_id: int, message: Message, format_: str):
+async def MergeVideo(input_file: str, user_id: int, message: Message, format_: str, duration=None):
     """
     This is for Merging Videos Together!
     :param `input_file`: input.txt file's location.
@@ -35,29 +37,14 @@ async def MergeVideo(input_file: str, user_id: int, message: Message, format_: s
         "copy",
         output_vid,
     ]
-    process = None
     try:
-        process = await asyncio.create_subprocess_exec(
-            *file_generator_command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        await media_command(
+            *file_generator_command, timeout=900, duration=duration,
+            progress=stage_progress(message, "Joining the videos…"),
         )
-    except NotImplementedError:
-        await message.edit(
-            text="Unable to Execute FFmpeg Command! Got `NotImplementedError` ...\n\nPlease run bot in a Linux/Unix Environment."
-        )
-        await asyncio.sleep(10)
+    except (ValueError, OSError, TimeoutError):
         return None
-    await message.edit("Merging Video Now ...\n\nPlease Keep Patience ...")
-    stdout, stderr = await process.communicate()
-    e_response = stderr.decode().strip()
-    t_response = stdout.decode().strip()
-    LOGGER.info(e_response)
-    LOGGER.info(t_response)
-    if os.path.lexists(output_vid):
-        return output_vid
-    else:
-        return None
+    return output_vid if os.path.isfile(output_vid) else None
 
 
 async def MergeSub(filePath: str, subPath: str, user_id):
@@ -112,7 +99,7 @@ async def MergeSub(filePath: str, subPath: str, user_id):
     return orgFilePath
 
 
-def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=()):
+async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None):
     from helpers.subtitle_preview import SUBTITLE_TITLE
 
     muxcmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
@@ -143,11 +130,17 @@ def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(
         return None
     output = f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
     muxcmd += ["-disposition:s", "-default", f"-disposition:s:{len(kept)}", "+default", output]
-    result = subprocess.run(muxcmd, check=False)
-    return output if result.returncode == 0 else None
+    try:
+        await media_command(
+            *muxcmd, timeout=900, duration=await media_duration(filePath),
+            progress=stage_progress(status, "Muxing subtitle tracks…") if status else None,
+        )
+    except (ValueError, OSError, TimeoutError):
+        return None
+    return output
 
 
-def MergeAudio(videoPath: str, files_list: list, user_id):
+async def MergeAudio(videoPath: str, files_list: list, user_id, status=None):
     LOGGER.info("Generating Mux Command")
     muxcmd = []
     muxcmd.append("ffmpeg")
@@ -188,9 +181,14 @@ def MergeAudio(videoPath: str, files_list: list, user_id):
     muxcmd.append(f"downloads/{str(user_id)}/[@yashoswalyo]_export.mkv")
 
     LOGGER.info(muxcmd)
-    process = subprocess.call(muxcmd)
-    LOGGER.info(process)
-    return f"downloads/{str(user_id)}/[@yashoswalyo]_export.mkv"
+    try:
+        await media_command(
+            *muxcmd, timeout=900, duration=await media_duration(videoPath),
+            progress=stage_progress(status, "Muxing audio tracks…") if status else None,
+        )
+    except (ValueError, OSError, TimeoutError):
+        return None
+    return muxcmd[-1]
 
 
 async def cult_small_video(video_file, output_directory, start_time, end_time, format_):

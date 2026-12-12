@@ -73,7 +73,7 @@ async def mergeAudio(c: Client, cb: CallbackQuery, new_file_name: str):
             continue
         files_list.append(f"{file_dl_path}")
 
-    muxed_video = MergeAudio(files_list[0], files_list, cb.from_user.id)
+    muxed_video = await MergeAudio(files_list[0], files_list, cb.from_user.id, status=cb.message)
     if muxed_video is None:
         await cb.message.edit("❌ Failed to add audio to video !")
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
