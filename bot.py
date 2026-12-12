@@ -5,6 +5,8 @@ load_dotenv(
     override=True,
 )
 import asyncio
+import tempfile
+from pathlib import Path
 import os
 import shutil
 import time
@@ -15,6 +17,7 @@ from PIL import Image
 from pyrogram import Client, filters,enums
 from pyrogram.errors import (
     FloodWait,
+    RPCError,
     InputUserDeactivated,
     PeerIdInvalid,
     UserIsBlocked,
@@ -47,6 +50,7 @@ from __init__ import (
 )
 from config import Config
 from helpers import database
+from helpers.subtitle_preview import media_command
 from helpers.utils import UserSettings, get_readable_file_size, get_readable_time
 
 botStartTime = time.time()
@@ -61,6 +65,7 @@ MEDIA_COMMANDS = {
 }
 BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
+    BotCommand("removesubs", "Reply to a video to remove embedded subtitles"),
     BotCommand("extract", "Reply to a video to extract audio or subtitles"),
     BotCommand("settings", "Choose a media mode"),
     BotCommand("login", "Sign in with the bot password"),
@@ -461,6 +466,66 @@ async def photo_handler(c: Client, m: Message):
     await c.download_media(message=m, file_name=LOCATION)
     await msg.edit_text(text="✅ Custom Thumbnail Saved!")
     del user
+
+
+subtitle_removals = set()
+
+
+@mergeApp.on_message(filters.command(["removesubs"]) & filters.private)
+async def remove_subtitle_tracks(c: Client, m: Message):
+    user_id = m.from_user.id
+    user = UserSettings(uid=user_id, name=m.from_user.first_name)
+    if user_id != int(Config.OWNER) and not user.allowed:
+        await m.reply("Use /login with the bot password first.")
+        return
+    source = m.reply_to_message
+    media = (source.video or source.document) if source else None
+    filename = Path(media.file_name or "video.mp4").name if media else ""
+    extension = Path(filename).suffix.lower()
+    if not media or extension not in (".mkv", ".mp4"):
+        await m.reply("Reply to an MKV or MP4 with /removesubs.")
+        return
+    if not media.file_size or media.file_size > 2_000_000_000:
+        await m.reply("Choose a video under 2,000 MB.")
+        return
+    if user_id in subtitle_removals:
+        await m.reply("A subtitle removal is already running.")
+        return
+    subtitle_removals.add(user_id)
+    status = None
+    try:
+        status = await m.reply("Downloading the video…")
+        async with asyncio.timeout(60 * 60):
+            with tempfile.TemporaryDirectory(prefix="merge-remove-subs-") as directory:
+                folder = Path(directory)
+                if shutil.disk_usage(folder).free < 2 * media.file_size:
+                    await status.edit("There is too little free storage for this video.")
+                    return
+                path = await c.download_media(source, file_name=str(folder / ("source" + extension)))
+                if not path:
+                    await status.edit("Could not download the video.")
+                    return
+                tracks = await media_command(
+                    "ffprobe", "-v", "error", "-select_streams", "s",
+                    "-show_entries", "stream=index", "-of", "csv=p=0", path,
+                )
+                if not tracks.strip():
+                    await status.edit("This file has no embedded subtitle tracks. Burned-in text is part of the picture.")
+                    return
+                output = folder / (Path(filename).stem[:150] + ".no-subs" + extension)
+                await status.edit("Removing embedded subtitle tracks…")
+                await media_command(
+                    "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0",
+                    "-map", "-0:s", "-c", "copy", str(output), timeout=900,
+                )
+                await status.edit("Uploading the video without subtitle tracks…")
+                await m.reply_document(str(output))
+        await status.edit("Done. Embedded subtitles removed.")
+    except (ValueError, OSError, TimeoutError, RPCError):
+        if status:
+            await status.edit("Subtitle removal failed. Try again or use a smaller video.")
+    finally:
+        subtitle_removals.discard(user_id)
 
 
 @mergeApp.on_message(filters.command(["extract"]) & filters.private)

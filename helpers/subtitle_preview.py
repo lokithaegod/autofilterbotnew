@@ -116,12 +116,12 @@ async def preview_video_source(client, message):
         await asyncio.gather(*clients, return_exceptions=True)
 
 
-async def media_command(*args):
+async def media_command(*args, timeout=150):
     process = await asyncio.create_subprocess_exec(
         *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
-        async with asyncio.timeout(150):
+        async with asyncio.timeout(timeout):
             stdout, _ = await process.communicate()
         if process.returncode:
             raise ValueError("FFmpeg could not create the sample from these files.")
