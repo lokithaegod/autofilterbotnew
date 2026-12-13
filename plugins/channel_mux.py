@@ -4,15 +4,17 @@ import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
+from PIL import Image
 from pymongo import ReturnDocument
 from pyrogram import Client, enums, filters
 from pyrogram.errors import RPCError
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
-from helpers.database import Database
+from helpers.database import Database, getUserMergeSettings
 from helpers.display_progress import stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS, suggested_name
@@ -218,6 +220,25 @@ async def download_post(client, post, folder, role, status):
     return str(path)
 
 
+async def channel_thumbnail(client, folder):
+    owner_settings = await asyncio.to_thread(getUserMergeSettings, int(Config.OWNER))
+    file_id = (owner_settings or {}).get("thumbnail")
+    if not file_id:
+        return None
+    try:
+        source = await client.download_media(str(file_id), file_name=str(folder / "thumbnail-original.jpg"))
+        if not source:
+            return None
+        thumbnail = folder / "thumbnail.jpg"
+        with Image.open(source) as image:
+            image.thumbnail((320, 320))
+            image.convert("RGB").save(thumbnail, "JPEG", quality=85, optimize=True)
+        return str(thumbnail) if thumbnail.stat().st_size < 200_000 else None
+    except (OSError, ValueError, RPCError):
+        logger.warning("Could not prepare the owner's channel mux thumbnail.")
+        return None
+
+
 async def process_job(client, video, subtitle):
     key = {"_id": video["_id"], "token": video["token"]}
     folder = Path("downloads/channel-mux") / f"{video['chat_id']}_{video['message_id']}"
@@ -225,10 +246,16 @@ async def process_job(client, video, subtitle):
     sending = False
     status = None
     try:
-        status = await client.send_message(
-            int(Config.OWNER), f"Channel mux · Post {video['message_id']}\n{video['name']}\nPreparing download…",
+        heading = f"Channel mux · Post {video['message_id']}\n{video['name']}"
+        message = await client.send_message(
+            int(Config.OWNER), f"{heading}\n\nPreparing download…",
             parse_mode=enums.ParseMode.DISABLED,
         )
+
+        async def edit_status(text, **_kwargs):
+            return await message.edit(f"{heading}\n\n{text}", parse_mode=enums.ParseMode.DISABLED)
+
+        status = SimpleNamespace(edit=edit_status)
         folder.mkdir(parents=True, exist_ok=True)
         source = await download_post(client, video, folder, "video", status)
         subs = await download_post(client, subtitle, folder, "subtitle", status)
@@ -238,6 +265,7 @@ async def process_job(client, video, subtitle):
             raise ValueError("FFmpeg could not mux the channel video.")
         if output.stat().st_size > MAX_FILE_BYTES:
             raise FileTooLarge("The finished MKV exceeds 2 GB.")
+        thumbnail = await channel_thumbnail(client, folder)
         update = await asyncio.to_thread(
             posts.update_one, {**key, "state": "processing"},
             {"$set": {"state": "sending", "lease_until": datetime.now(UTC) + LEASE}},
@@ -246,7 +274,8 @@ async def process_job(client, video, subtitle):
             return
         sending = True
         sent = await client.send_document(
-            int(Config.OWNER), str(output), caption=output.name, parse_mode=enums.ParseMode.DISABLED,
+            int(Config.OWNER), str(output), thumb=thumbnail,
+            caption=output.name, parse_mode=enums.ParseMode.DISABLED,
             progress=stage_progress(status, "Uploading MKV…", unit="bytes", transfer_details=True),
         )
         if not sent:
@@ -261,14 +290,14 @@ async def process_job(client, video, subtitle):
         except OSError:
             logger.warning("Could not clean the completed channel mux directory.")
         try:
-            await status.edit(f"Delivered · {output.name}", parse_mode=enums.ParseMode.DISABLED)
+            await status.edit("Delivered")
         except RPCError:
             logger.warning("Could not update the delivered channel mux status.")
     except FileTooLarge as exc:
         await asyncio.to_thread(posts.update_one, key, {"$set": {"state": "oversized"}})
         if folder.exists():
             await asyncio.to_thread(shutil.rmtree, folder)
-        await status.edit(f"Skipped · {exc}", parse_mode=enums.ParseMode.DISABLED)
+        await status.edit(f"Skipped · {exc}")
     except Exception:
         logger.exception("Channel mux failed for source message %s", video["message_id"])
         if not sending:
