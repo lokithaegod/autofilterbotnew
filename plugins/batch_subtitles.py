@@ -19,7 +19,7 @@ from helpers.utils import UserSettings
 
 logger = logging.getLogger(__name__)
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
-EPISODE_RANGE = re.compile(r"(?i)e\d{1,4}(?:[ ._]*-?[ ._]*e\d|[ ._]*-\d)")
+EPISODE_RANGE = re.compile(r"(?i)e\d{1,4}(?:[ ._]*-?[ ._]*e\d|[ ._]*-\d{1,4}(?![a-z0-9]))")
 batches = {}
 
 
