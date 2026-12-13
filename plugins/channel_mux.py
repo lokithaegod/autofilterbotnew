@@ -8,15 +8,18 @@ from uuid import uuid4
 
 from pymongo import ReturnDocument
 from pyrogram import Client, enums, filters
+from pyrogram.errors import RPCError
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
 from helpers.database import Database
+from helpers.display_progress import stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS, suggested_name
 
 
 SOURCE = "trymoviesgsllery"
+MAX_FILE_BYTES = 2_000_000_000
 logger = logging.getLogger(__name__)
 settings = Database.mergebot.channel_mux_settings
 posts = Database.mergebot.channel_mux_posts
@@ -62,16 +65,29 @@ async def record_channel_media(client, message):
     subtitle = extension in SUBTITLE_EXTENSIONS
     if not subtitle and extension not in SUBTITLE_VIDEO_EXTENSIONS:
         return
-    await asyncio.to_thread(
+    previous_key = f"{message.chat.id}:{message.id}"
+    if await asyncio.to_thread(posts.find_one, {"_id": previous_key}, {"_id": 1}):
+        return
+    identity = media.file_unique_id
+    post_id = f"{message.chat.id}:file:{identity}" if identity else previous_key
+    size = media.file_size or 0
+    oversized = size > MAX_FILE_BYTES
+    inserted = await asyncio.to_thread(
         posts.update_one,
-        {"_id": f"{message.chat.id}:{message.id}"},
+        {"_id": post_id},
         {"$setOnInsert": {
             "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
             "name": name, "subtitle": subtitle, "key": media_key(name, subtitle),
-            "state": "pending", "attempts": 0,
+            "state": "oversized" if oversized else "pending", "attempts": 0,
         }},
         upsert=True,
     )
+    if oversized and inserted.upserted_id is not None:
+        if await asyncio.to_thread(settings.find_one, {"_id": SOURCE, "enabled": True}):
+            await client.send_message(
+                int(Config.OWNER), f"Skipped channel file over the 2 GB limit.\n{name}",
+                parse_mode=enums.ParseMode.DISABLED,
+            )
 
 
 @Client.on_message(filters.private & filters.command("channelmux"))
@@ -126,8 +142,9 @@ def channel_status():
     counts = [
         posts.count_documents({**videos, "key": {"$ne": None}, "state": {"$in": ["pending", "processing"]}}),
         posts.count_documents({**videos, "state": "done"}),
-        posts.count_documents({**videos, "key": None}),
+        posts.count_documents({**videos, "key": None, "state": "pending"}),
         posts.count_documents(review),
+        posts.count_documents({"source": SOURCE, "state": "oversized"}),
     ]
     return active.get("enabled", False), counts, [
         str(post["message_id"]) for post in posts.find(review, {"message_id": 1}).limit(12)
@@ -146,6 +163,7 @@ def claim_job():
     for video in posts.find(query).sort("message_id", 1):
         matches = list(posts.find({
             "chat_id": video["chat_id"], "subtitle": True, "key": video["key"],
+            "state": {"$ne": "oversized"},
         }).limit(2))
         if len(matches) != 1:
             continue
@@ -169,18 +187,32 @@ async def renew_lease(job):
         )
 
 
-async def download_post(client, post, folder, role):
+class FileTooLarge(ValueError):
+    pass
+
+
+async def download_post(client, post, folder, role, status):
     path = folder / (f"{role}-{post['message_id']}" + Path(post["name"]).suffix.lower())
     marker = folder / f"{role}-{post['message_id']}.ready"
     if path.is_file() and marker.is_file():
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise FileTooLarge(f"The cached {role} exceeds 2 GB.")
         return str(path)
     message = await client.get_messages(post["chat_id"], post["message_id"])
     if message.empty:
         raise ValueError("The source post is unavailable.")
+    media = message.video or message.document
+    if (media.file_size or 0) > MAX_FILE_BYTES:
+        raise FileTooLarge(f"The source {role} exceeds 2 GB.")
     partial = path.with_name(path.name + ".partial")
-    result = await client.download_media(message, file_name=str(partial))
+    result = await client.download_media(
+        message, file_name=str(partial),
+        progress=stage_progress(status, f"Downloading {role}…", unit="bytes", transfer_details=True),
+    )
     if not result:
         raise ValueError("The source download failed.")
+    if Path(result).stat().st_size > MAX_FILE_BYTES:
+        raise FileTooLarge(f"The downloaded {role} exceeds 2 GB.")
     Path(result).replace(path)
     marker.touch()
     return str(path)
@@ -191,14 +223,21 @@ async def process_job(client, video, subtitle):
     folder = Path("downloads/channel-mux") / f"{video['chat_id']}_{video['message_id']}"
     lease = asyncio.create_task(renew_lease(video))
     sending = False
+    status = None
     try:
+        status = await client.send_message(
+            int(Config.OWNER), f"Channel mux · Post {video['message_id']}\n{video['name']}\nPreparing download…",
+            parse_mode=enums.ParseMode.DISABLED,
+        )
         folder.mkdir(parents=True, exist_ok=True)
-        source = await download_post(client, video, folder, "video")
-        subs = await download_post(client, subtitle, folder, "subtitle")
+        source = await download_post(client, video, folder, "video", status)
+        subs = await download_post(client, subtitle, folder, "subtitle", status)
         output = folder / suggested_name(video["name"])
-        result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], output_path=output)
+        result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], status=status, output_path=output)
         if not result:
             raise ValueError("FFmpeg could not mux the channel video.")
+        if output.stat().st_size > MAX_FILE_BYTES:
+            raise FileTooLarge("The finished MKV exceeds 2 GB.")
         update = await asyncio.to_thread(
             posts.update_one, {**key, "state": "processing"},
             {"$set": {"state": "sending", "lease_until": datetime.now(UTC) + LEASE}},
@@ -208,6 +247,7 @@ async def process_job(client, video, subtitle):
         sending = True
         sent = await client.send_document(
             int(Config.OWNER), str(output), caption=output.name, parse_mode=enums.ParseMode.DISABLED,
+            progress=stage_progress(status, "Uploading MKV…", unit="bytes", transfer_details=True),
         )
         if not sent:
             raise ValueError("Telegram did not confirm the upload.")
@@ -220,6 +260,15 @@ async def process_job(client, video, subtitle):
             await asyncio.to_thread(shutil.rmtree, folder)
         except OSError:
             logger.warning("Could not clean the completed channel mux directory.")
+        try:
+            await status.edit(f"Delivered · {output.name}", parse_mode=enums.ParseMode.DISABLED)
+        except RPCError:
+            logger.warning("Could not update the delivered channel mux status.")
+    except FileTooLarge as exc:
+        await asyncio.to_thread(posts.update_one, key, {"$set": {"state": "oversized"}})
+        if folder.exists():
+            await asyncio.to_thread(shutil.rmtree, folder)
+        await status.edit(f"Skipped · {exc}", parse_mode=enums.ParseMode.DISABLED)
     except Exception:
         logger.exception("Channel mux failed for source message %s", video["message_id"])
         if not sending:
@@ -230,6 +279,14 @@ async def process_job(client, video, subtitle):
                     "attempts": attempts, "retry_at": datetime.now(UTC) + timedelta(minutes=2),
                 }},
             )
+        if status:
+            try:
+                await status.edit(
+                    "Upload could not be confirmed. Check this chat before retrying."
+                    if sending else "Channel mux failed. Use /channelmux to check the queue."
+                )
+            except RPCError:
+                pass
     finally:
         lease.cancel()
         await asyncio.gather(lease, return_exceptions=True)

@@ -117,12 +117,14 @@ class Progress:
                 logger.info(ou)
 
 
-def stage_progress(message, label, *, unit="time"):
+def stage_progress(message, label, *, unit="time", transfer_details=False):
     next_edit = 0.0
     last_text = None
+    last_update = time.monotonic()
+    last_current = 0
 
     async def update(current, total):
-        nonlocal next_edit, last_text
+        nonlocal next_edit, last_text, last_update, last_current
         now = time.monotonic()
         if now < next_edit and not (total and current >= total):
             return
@@ -134,6 +136,12 @@ def stage_progress(message, label, *, unit="time"):
             status = f"{current:.0f} s processed"
         if unit == "bytes" and total:
             status += f"\n{current / 1_000_000:.1f} / {total / 1_000_000:.1f} MB"
+            if transfer_details:
+                speed = (current - last_current) / max(now - last_update, 0.001)
+                if speed > 0:
+                    remaining = max(0, math.ceil((total - current) / speed))
+                    status += f" · {speed / 1_000_000:.2f} MB/s · ETA {remaining // 60}m {remaining % 60:02d}s"
+                last_update, last_current = now, current
         text = f"{label}\n{status}"
         if text == last_text:
             return
