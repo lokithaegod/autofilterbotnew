@@ -226,19 +226,24 @@ func (c *Client) SearchMovieCandidates(ctx context.Context, query, year string, 
 
 // episodeTitleConstraint excludes matches found only in an episode name or
 // release tag after the episode number. Keep files that also match the show
-// title before that number.
+// title before that number or immediately after a leading episode tag.
 func episodeTitleConstraint(query string) bson.D {
 	title, _, _ := functions.SplitSeasonQuery(query)
 	if title == "" {
 		return nil
 	}
 	pattern := filenameTitlePattern(title)
-	episode := `(?:^|[^a-z0-9])(?:s[0-9]{1,2}[ ._-]*e[0-9]{1,3}|[0-9]{1,2}x[0-9]{1,3}|e[0-9]{1,3})`
+	episodeTag := `(?:s[0-9]{1,2}[ ._-]*e[0-9]{1,3}|[0-9]{1,2}x[0-9]{1,3}|e[0-9]{1,3})`
+	episode := `(?:^|[^a-z0-9])` + episodeTag
 	afterEpisode := "(?i)" + episode + "(?:[^a-z0-9].*)?" + pattern + "(?:[^a-z0-9]|$)"
 	beforeEpisode := pattern + "(?:[^a-z0-9].*)?" + episode + "(?:[^a-z0-9]|$)"
+	// A leading episode number can follow uploader or release-group tags.
+	leadingEpisode := `(?i)^[ ._-]*(?:(?:@?cine[ ._-]+budd[ ._-]+y[ ._-]+|@[a-z0-9_]+[ .-]+|\[[^\]]+\][ ._-]+))*` + episodeTag +
+		`[ ._-]+` + strings.TrimPrefix(pattern, `(?i)(^|[^a-z0-9])`) + `(?:[^a-z0-9]|$)`
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.M{"file_name": bson.M{"$not": bson.M{"$regex": afterEpisode}}},
 		bson.M{"file_name": bson.M{"$regex": beforeEpisode}},
+		bson.M{"file_name": bson.M{"$regex": leadingEpisode}},
 	}}}
 }
 
