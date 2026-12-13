@@ -40,6 +40,7 @@ func TestEpisodeTitleConstraint(t *testing.T) {
 	not := parts[0].(bson.M)["file_name"].(bson.M)["$not"].(bson.M)
 	after := regexp.MustCompile(not["$regex"].(string))
 	before := regexp.MustCompile(parts[1].(bson.M)["file_name"].(bson.M)["$regex"].(string))
+	leading := regexp.MustCompile(parts[2].(bson.M)["file_name"].(bson.M)["$regex"].(string))
 	title := regexp.MustCompile(filenameSearchPattern("Signal"))
 	for name, want := range map[string]bool{
 		"Signal.2016.S01E01.720p.mkv":           true,
@@ -50,8 +51,24 @@ func TestEpisodeTitleConstraint(t *testing.T) {
 		"Ted.Lasso.E06.Signal.mkv":              false,
 		"Signal.2024.1080p.mkv":                 true,
 	} {
-		if got := title.MatchString(name) && (!after.MatchString(name) || before.MatchString(name)); got != want {
+		if got := title.MatchString(name) && (!after.MatchString(name) || before.MatchString(name) || leading.MatchString(name)); got != want {
 			t.Errorf("Signal matches %q = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestLeadingEpisodeBeforeShowTitle(t *testing.T) {
+	parts := episodeTitleConstraint("Alice in Borderland").Map()["$or"].(bson.A)
+	pattern := regexp.MustCompile(parts[2].(bson.M)["file_name"].(bson.M)["$regex"].(string))
+	for name, want := range map[string]bool{
+		"@Cine_budd_y_E01_Alice_in_Borderland_2020_720p.mkv": true,
+		"@Cine_budd_y.E02.Alice.in.Borderland.2020.720p.mkv": true,
+		"E03.Alice.in.Borderland.2020.mkv":                   true,
+		"Cine budd y E03 Alice in Borderland 2020 720p":      true,
+		"Another.Series.E03.Alice.in.Borderland.mkv":         false,
+	} {
+		if got := pattern.MatchString(name); got != want {
+			t.Errorf("leading episode matches %q = %v, want %v", name, got, want)
 		}
 	}
 }
