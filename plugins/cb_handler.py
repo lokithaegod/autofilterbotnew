@@ -209,6 +209,16 @@ async def prepare_subtitle_approval(c, cb, position):
 async def callback_handler(c: Client, cb: CallbackQuery):
     #     await cb_handler.cb_handler(c, cb)
     # async def cb_handler(c: Client, cb: CallbackQuery):
+    if cb.data.startswith("batch:"):
+        from config import Config
+        from plugins.batch_subtitles import batch_callback
+
+        user = UserSettings(cb.from_user.id, cb.from_user.first_name)
+        if user.banned or (user.user_id != int(Config.OWNER) and not user.allowed):
+            await cb.answer("You need access to the bot.", show_alert=True)
+            return
+        await batch_callback(c, cb, user)
+        return
     if cb.data == "preview_generate":
         key = (cb.message.chat.id, cb.message.id, cb.from_user.id)
         queue = subtitle_preview_choices.get(key)

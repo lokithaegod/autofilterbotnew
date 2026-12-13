@@ -64,7 +64,7 @@ async def MergeSub(filePath: str, subPath: str, user_id):
     return shutil.move(output, filePath)
 
 
-async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None):
+async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None):
     from helpers.subtitle_preview import SUBTITLE_TITLE
 
     command = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
@@ -92,7 +92,7 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
         return None
     for index in kept:
         muxcmd += ["-map", f"0:{index}"]
-    output = f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
+    output = os.fspath(output_path) if output_path is not None else f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
     muxcmd += ["-disposition:s:0", "+default-forced"]
     for index in range(1, sub_track + len(kept)):
         muxcmd += [f"-disposition:s:{index}", "-default"]

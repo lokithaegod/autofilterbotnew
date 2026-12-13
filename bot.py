@@ -68,6 +68,7 @@ MEDIA_COMMANDS = {
 }
 BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
+    BotCommand("batchsubs", "Mux multiple episodes with matching subtitles"),
     BotCommand("removesubs", "Reply to a video to remove embedded subtitles"),
     BotCommand("extract", "Reply to a video to extract audio or subtitles"),
     BotCommand("settings", "Choose a media mode"),
@@ -270,6 +271,17 @@ async def select_media_mode(c: Client, m: Message):
     await m.reply(instructions)
 
 
+@mergeApp.on_message(filters.command("batchsubs") & filters.private)
+async def batch_subtitles_handler(c: Client, m: Message):
+    from plugins.batch_subtitles import start_batch
+
+    user = UserSettings(m.from_user.id, m.from_user.first_name)
+    if user.banned or (user.user_id != int(Config.OWNER) and not user.allowed):
+        await m.reply_text("Use /login with the bot password first.")
+        return
+    await start_batch(m)
+
+
 @mergeApp.on_message(
     (filters.document | filters.video | filters.audio) & filters.private
 )
@@ -284,6 +296,10 @@ async def files_handler(c: Client, m: Message):
                 quote=True,
             )
             return
+    from plugins.batch_subtitles import collect_batch_file
+
+    if not user.banned and await collect_batch_file(m):
+        return
     if user.merge_mode == 4: # extract_mode
         return
     input_ = f"downloads/{str(user_id)}/input.txt"
