@@ -12,6 +12,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from helpers.display_progress import stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
+from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
 from helpers.subtitle_preview import PreviewStreamError, subtitle_preview
 from helpers.utils import UserSettings
@@ -149,7 +150,7 @@ async def mux_batch(client, status, pairs, user):
                     except (OSError, RPCError):
                         logger.warning("Could not load batch thumbnail.")
                 sent = await status.reply_document(
-                    str(output), thumb=thumbnail, caption=output.name, parse_mode=enums.ParseMode.DISABLED,
+                    str(output), thumb=thumbnail, caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
                     progress=stage_progress(status, f"{label} · Uploading MKV…", unit="bytes"),
                 )
                 if not sent:

@@ -17,6 +17,7 @@ from config import Config
 from helpers.database import Database, getUserMergeSettings
 from helpers.display_progress import stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
+from helpers.mux_caption import mux_caption
 from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS, suggested_name
 
 
@@ -280,7 +281,7 @@ async def process_job(client, video, subtitle):
         sending = True
         sent = await client.send_document(
             int(Config.OWNER), str(output), thumb=thumbnail,
-            caption=output.name, parse_mode=enums.ParseMode.DISABLED,
+            caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
             progress=stage_progress(status, "Uploading MKV…", unit="bytes", transfer_details=True),
         )
         if not sent:

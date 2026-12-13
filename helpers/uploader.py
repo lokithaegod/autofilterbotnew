@@ -9,6 +9,7 @@ from pyrogram import Client, enums
 from pyrogram.types import CallbackQuery, Message
 
 from helpers.display_progress import Progress
+from helpers.mux_caption import mux_caption
 
 
 async def uploadVideo(
@@ -22,6 +23,7 @@ async def uploadVideo(
     file_size,
     upload_mode: bool,
 ):
+    filename = os.path.basename(merged_video_path)
     # Report your errors in telegram group (@yo_codes).
     if Config.IS_PREMIUM:
         sent_ = None
@@ -36,7 +38,7 @@ async def uploadVideo(
                     width=width,
                     duration=duration,
                     thumb=video_thumbnail,
-                    caption=f"`{merged_video_path.rsplit('/',1)[-1]}`\n\nMerged for: {cb.from_user.mention}",
+                    caption=f"{mux_caption(f'`{filename}`')}\n\nMerged for: {cb.from_user.mention}",
                     progress=prog.progress_for_pyrogram,
                     progress_args=(
                         f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
@@ -49,7 +51,7 @@ async def uploadVideo(
                     chat_id=int(LOGCHANNEL),
                     document=merged_video_path,
                     thumb=video_thumbnail,
-                    caption=f"`{merged_video_path.rsplit('/',1)[-1]}`\n\nMerged for: <a href='tg://user?id={cb.from_user.id}'>{cb.from_user.first_name}</a>",
+                    caption=f"{mux_caption(f'`{filename}`')}\n\nMerged for: <a href='tg://user?id={cb.from_user.id}'>{cb.from_user.first_name}</a>",
                     progress=prog.progress_for_pyrogram,
                     progress_args=(
                         f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
@@ -61,7 +63,7 @@ async def uploadVideo(
                     chat_id=cb.message.chat.id,
                     from_chat_id=sent_.chat.id,
                     message_id=sent_.id,
-                    caption=merged_video_path.rsplit('/',1)[-1],
+                    caption=mux_caption(filename),
                     parse_mode=enums.ParseMode.DISABLED,
                 )
                 # await sent_.delete()
@@ -78,7 +80,7 @@ async def uploadVideo(
                     width=width,
                     duration=duration,
                     thumb=video_thumbnail,
-                    caption=merged_video_path.rsplit('/',1)[-1],
+                    caption=mux_caption(filename),
                     parse_mode=enums.ParseMode.DISABLED,
                     progress=prog.progress_for_pyrogram,
                     progress_args=(
@@ -92,7 +94,7 @@ async def uploadVideo(
                     chat_id=cb.message.chat.id,
                     document=merged_video_path,
                     thumb=video_thumbnail,
-                    caption=merged_video_path.rsplit('/',1)[-1],
+                    caption=mux_caption(filename),
                     parse_mode=enums.ParseMode.DISABLED,
                     progress=prog.progress_for_pyrogram,
                     progress_args=(
@@ -108,7 +110,7 @@ async def uploadVideo(
                 media = sent_.video or sent_.document
                 await sent_.copy(
                     chat_id=int(LOGCHANNEL),
-                    caption=f"`{media.file_name}`\n\nMerged for: <a href='tg://user?id={cb.from_user.id}'>{cb.from_user.first_name}</a>",
+                    caption=f"{mux_caption(f'`{media.file_name}`')}\n\nMerged for: <a href='tg://user?id={cb.from_user.id}'>{cb.from_user.first_name}</a>",
                 )
 
 
