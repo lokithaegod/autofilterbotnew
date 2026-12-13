@@ -181,21 +181,43 @@ async def media_command(*args, timeout=150, progress=None, duration=None):
                 await process.wait()
 
 
-async def probe_subtitle_tracks(url):
+def parse_preview_time(text):
+    match = re.fullmatch(r"(?:(\d{1,4}):)?([0-5]?\d):([0-5]\d)(?:[.,](\d{1,3}))?", text.strip())
+    if not match:
+        raise ValueError("Enter a timestamp like 00:42:15 or 42:15.")
+    hours, minutes, seconds, fraction = match.groups()
+    return ((int(hours or 0) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int((fraction or "").ljust(3, "0"))
+
+
+def preview_start(cues, duration, position):
+    if isinstance(position, int):
+        if duration and position >= duration:
+            raise ValueError("The timestamp is past the end of the video.")
+        return position
+    starts = [begin for begin, end in cues if end > begin and (not duration or begin < duration)]
+    if not starts:
+        return 0 if position == "beginning" else (duration or 0) // 2
+    if position == "beginning":
+        return max(0, min(starts) - 2000)
+    midpoint = (duration or max(end for _, end in cues)) // 2
+    return max(0, min(starts, key=lambda start: abs(start - midpoint)) - 2000)
+
+
+async def probe_preview_source(url):
     raw = await media_command(
         "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
-        "stream=index:stream_tags=title,language", "-of", "json", url,
+        "stream=index:stream_tags=title,language:format=duration", "-of", "json", url,
     )
-    return json.loads(raw).get("streams", [])
+    return json.loads(raw)
 
 
 async def preview_subtitle_tracks(client, movie):
     async with preview_video_source(client, movie) as url:
-        return await probe_subtitle_tracks(url)
+        return (await probe_preview_source(url)).get("streams", [])
 
 
 @asynccontextmanager
-async def subtitle_preview(client, movie, subtitles, status=None):
+async def subtitle_preview(client, movie, subtitles, status=None, position="beginning"):
     with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
         folder = Path(directory)
         tracks = []
@@ -205,34 +227,41 @@ async def subtitle_preview(client, movie, subtitles, status=None):
                 raise ValueError("Could not download a subtitle file.")
             data = await media_command("ffmpeg", "-v", "error", "-i", file, "-map", "0:s:0", "-f", "srt", "-")
             tracks.append(list(srt_cues(data.decode("utf-8-sig"))))
-        starts = sorted(begin for track in tracks for begin, end, _ in track if end > begin)
-        if not starts:
-            raise ValueError("No timed subtitle cues were found.")
-        start = max(0, next((time for time in starts if time >= 60_000), starts[0]) - 2_000)
-        args = ["ffmpeg", "-nostdin", "-v", "error"]
-        maps = ["-map", "0:v:0", "-map", "0:a:0?"]
-        inputs = []
-        for track in tracks:
-            text = clip_cues(track, start)
-            if text:
-                path = folder / f"preview-{len(inputs)}.srt"
-                path.write_text(text, encoding="utf-8")
-                inputs.extend(("-i", str(path)))
-                maps.extend(("-map", f"{len(inputs) // 2}:s:0"))
-        sample = folder / "subtitle-preview.mkv"
         if status is not None:
-            await status.edit("Reading existing subtitle tracks…")
+            await status.edit("Reading video duration and existing subtitle tracks…")
         async with preview_video_source(client, movie) as url:
-            existing = await probe_subtitle_tracks(url)
+            info = await probe_preview_source(url)
+            existing = info.get("streams", [])
+            try:
+                duration = round(float(info.get("format", {}).get("duration")) * 1000)
+            except (ValueError, TypeError, OverflowError):
+                duration = None
+            cues = [(begin, end) for track in tracks for begin, end, _ in track]
+            if not any(end > begin for begin, end in cues):
+                raise ValueError("No timed subtitle cues were found.")
+            start = preview_start(cues, duration, position)
+            args = ["ffmpeg", "-nostdin", "-v", "error"]
+            maps = ["-map", "0:v:0", "-map", "0:a:0?"]
+            inputs = []
+            for track in tracks:
+                text = clip_cues(track, start)
+                if text:
+                    path = folder / f"preview-{len(inputs)}.srt"
+                    path.write_text(text, encoding="utf-8")
+                    inputs.extend(("-i", str(path)))
+                    maps.extend(("-map", f"{len(inputs) // 2}:s:0"))
+            sample = folder / "subtitle-preview.mkv"
             metadata = []
             for index in range(len(inputs) // 2):
                 metadata += [f"-metadata:s:s:{index}", f"title={SUBTITLE_TITLE}",
                              f"-metadata:s:s:{index}", "language=mal"]
+            if inputs:
+                metadata += ["-disposition:s:0", "default"]
             await media_command(
                 *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
                 "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
                 "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
-                "-c:s", "srt", *metadata, "-disposition:s:0", "default", str(sample),
+                "-c:s", "srt", *metadata, str(sample),
                 progress=stage_progress(status, "Creating the sync sample…") if status else None,
                 duration=PREVIEW_SECONDS,
             )
