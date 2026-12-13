@@ -1,6 +1,6 @@
 import asyncio
 import os
-from pyrogram import filters
+from pyrogram import enums, filters
 from pyrogram.errors import MessageNotModified
 from pyrogram.types import (
     CallbackQuery,
@@ -8,12 +8,14 @@ from pyrogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
+from pyromod.exceptions import ListenerStopped, ListenerTimeout
 from pyromod.types import ListenerTypes
 from pyromod.listen import Client
 
 from helpers import database
 from helpers.display_progress import stage_progress
 from helpers.media_cleanup import media_job
+from helpers.output_name import output_name, suggested_name
 from helpers.subtitle_preview import subtitle_preview
 from helpers.utils import UserSettings
 from bot import (
@@ -24,6 +26,8 @@ from bot import (
     formatDB,
     gDict,
     queueDB,
+    replyDB,
+    VIDEO_EXTENSIONS,
     showQueue,
 )
 from plugins.mergeVideo import mergeNow
@@ -34,6 +38,7 @@ from plugins.usettings import userSettings
 
 
 pending_subtitle_previews = {}
+active_subtitle_muxes = set()
 
 
 def subtitle_queue(user_id):
@@ -64,13 +69,46 @@ def subtitle_picker(tracks, removed, page=0):
             InlineKeyboardButton("Remove all", callback_data="subs_remove"),
         ])
     rows.append([
-        InlineKeyboardButton("Approve & mux", callback_data="approve_subtitle_mux"),
+        InlineKeyboardButton("Use this name & mux", callback_data="approve_subtitle_mux"),
+        InlineKeyboardButton("Rename", callback_data="subs_rename"),
         InlineKeyboardButton("Cancel", callback_data="cancel"),
     ])
     return InlineKeyboardMarkup(rows)
 
 
-async def request_subtitle_approval(c, cb, filename):
+def preview_prompt(filename, tracks):
+    prompt = "Watch the sample above to check subtitle sync."
+    if tracks:
+        prompt += " Tap any existing track to keep or remove it."
+    return f"{prompt}\n\nProposed filename\n{os.path.basename(filename)}"
+
+
+async def proposed_name(c, cb):
+    videos, _ = subtitle_queue(cb.from_user.id)
+    if videos:
+        movie = await c.get_messages(cb.message.chat.id, videos[0])
+        media = movie.video or movie.document
+        if media and media.file_name:
+            return suggested_name(media.file_name)
+    return suggested_name("Merged.Video")
+
+
+async def show_output_name(c, cb):
+    name = await proposed_name(c, cb)
+    await cb.message.edit(
+        f"Proposed filename\n{name}",
+        parse_mode=enums.ParseMode.DISABLED,
+        reply_markup=InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("Use this name", callback_data="rename_NO"),
+                InlineKeyboardButton("Rename", callback_data="rename_YES"),
+            ],
+            [InlineKeyboardButton("Cancel", callback_data="cancel")],
+        ]),
+    )
+
+
+async def request_subtitle_approval(c, cb):
     user_id = cb.from_user.id
     videos, subtitles = subtitle_queue(user_id)
     if not videos or not subtitles:
@@ -83,6 +121,8 @@ async def request_subtitle_approval(c, cb, filename):
     try:
         await cb.message.edit("Preparing your 30-second subtitle sample…")
         movie = await c.get_messages(cb.message.chat.id, videos[0])
+        media = movie.video or movie.document
+        filename = f"downloads/{user_id}/{suggested_name(media.file_name)}"
         tracks = await c.get_messages(cb.message.chat.id, list(subtitles))
         async with subtitle_preview(c, movie, tracks, status=cb.message) as (sample, start, existing):
             if key not in pending_subtitle_previews or subtitle_queue(user_id) != (videos, subtitles):
@@ -95,10 +135,12 @@ async def request_subtitle_approval(c, cb, filename):
                 str(sample), progress=progress,
                 caption=f"Sample from {start}. Open the MKV and select a subtitle track to check sync.",
             )
+        if key not in pending_subtitle_previews or subtitle_queue(user_id) != (videos, subtitles):
+            pending_subtitle_previews.pop(key, None)
+            return
         pending_subtitle_previews[key] = (filename, (videos, subtitles), existing, set())
         await cb.message.edit(
-            "Watch the sample above. Tap an existing track to toggle Keep or Remove before approving."
-            if existing else "Watch the sample above before approving. The original video has no subtitle tracks.",
+            preview_prompt(filename, existing), parse_mode=enums.ParseMode.DISABLED,
             reply_markup=subtitle_picker(existing, set()),
         )
     except (ValueError, OSError, TimeoutError) as exc:
@@ -111,18 +153,87 @@ async def request_subtitle_approval(c, cb, filename):
 async def callback_handler(c: Client, cb: CallbackQuery):
     #     await cb_handler.cb_handler(c, cb)
     # async def cb_handler(c: Client, cb: CallbackQuery):
+    if cb.data.startswith(("replace_sub_video:", "keep_sub_video:")):
+        user_id = cb.from_user.id
+        if cb.message.chat.id != user_id:
+            return
+        action, old_id, new_id = cb.data.split(":")
+        videos, _ = subtitle_queue(user_id)
+        user = UserSettings(user_id, cb.from_user.first_name)
+        if user_id in active_subtitle_muxes:
+            await cb.answer("The full mux is already running.", show_alert=True)
+            return
+        if user.merge_mode != 3 or videos != (int(old_id),):
+            await cb.answer("The queue changed. Send the video again.", show_alert=True)
+            return
+        if action == "keep_sub_video":
+            await cb.answer("Kept the current video.")
+            await cb.message.edit("Kept the current video. Send its subtitles or use its existing merge controls.")
+            return
+        video = await c.get_messages(user_id, int(new_id))
+        media = video.video or video.document
+        if not media or (media.file_name or "").rsplit(".", 1)[-1].lower() not in VIDEO_EXTENSIONS:
+            await cb.answer("Send an MKV, MP4, or WebM again.", show_alert=True)
+            return
+        if user_id in active_subtitle_muxes or subtitle_queue(user_id)[0] != videos:
+            await cb.answer("The queue changed. Send the video again.", show_alert=True)
+            return
+        queueDB[user_id]["videos"][:] = [video.id]
+        queueDB[user_id]["subtitles"].clear()
+        previous = replyDB.get(user_id)
+        replyDB[user_id] = cb.message.id
+        await cb.answer("Video replaced.")
+        if previous and previous != cb.message.id:
+            await c.delete_messages(user_id, previous)
+        await cb.message.edit(
+            f"Video replaced with {media.file_name}. Send the matching subtitles.",
+            parse_mode=enums.ParseMode.DISABLED,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="cancel")]]),
+        )
+        return
     if cb.data == "approve_subtitle_mux" or cb.data.startswith("subs_"):
         key = (cb.message.chat.id, cb.message.id, cb.from_user.id)
         request = pending_subtitle_previews.get(key)
         if request is None or subtitle_queue(cb.from_user.id) != request[1]:
-            pending_subtitle_previews.pop(key, None)
+            if request is not None:
+                pending_subtitle_previews.pop(key, None)
             await cb.answer("This preview expired or the queue changed. Start the preview again.", show_alert=True)
             return
         filename, _, tracks, removed = request
         if cb.data == "approve_subtitle_mux":
+            user_id = cb.from_user.id
+            if user_id in active_subtitle_muxes:
+                await cb.answer("The full mux is already running.", show_alert=True)
+                return
             pending_subtitle_previews.pop(key)
-            await cb.answer("Starting the full mux.")
-            await mergeSub(c, cb, filename, remove_tracks=tuple(sorted(removed)))
+            active_subtitle_muxes.add(user_id)
+            try:
+                await cb.answer("Starting the full mux.")
+                await mergeSub(c, cb, filename, remove_tracks=tuple(sorted(removed)))
+            finally:
+                active_subtitle_muxes.discard(user_id)
+            return
+        if cb.data == "subs_rename":
+            pending_subtitle_previews[key] = None
+            await cb.answer()
+            await cb.message.edit("Send the new filename within 2 minutes.")
+            try:
+                reply = await c.listen(
+                    chat_id=cb.message.chat.id, user_id=cb.from_user.id,
+                    filters=filters.text, listener_type=ListenerTypes.MESSAGE, timeout=120,
+                )
+                name = output_name(reply.text if reply else "")
+                filename = f"downloads/{cb.from_user.id}/{name}"
+            except (TimeoutError, ListenerTimeout, ListenerStopped, ValueError):
+                await cb.message.reply_text("The filename was not changed. You can try Rename again.")
+            if key not in pending_subtitle_previews or subtitle_queue(cb.from_user.id) != request[1]:
+                pending_subtitle_previews.pop(key, None)
+                return
+            pending_subtitle_previews[key] = (filename, request[1], tracks, removed)
+            await cb.message.edit(
+                preview_prompt(filename, tracks), parse_mode=enums.ParseMode.DISABLED,
+                reply_markup=subtitle_picker(tracks, removed),
+            )
             return
         page = 0
         indices = {track["index"] for track in tracks}
@@ -178,18 +289,10 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             formatDB.update({cb.from_user.id: None})
             return
         UPLOAD_TO_DRIVE.update({f"{cb.from_user.id}": True})
-        await cb.message.edit(
-            text="Okay I'll upload to drive\nDo you want to rename? Default file name is **[@yashoswalyo]_merged.mkv**",
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton("👆 Default", callback_data="rename_NO"),
-                        InlineKeyboardButton("✍️ Rename", callback_data="rename_YES"),
-                    ],
-                    [InlineKeyboardButton("⛔ Cancel ⛔", callback_data="cancel")],
-                ]
-            ),
-        )
+        if UserSettings(cb.from_user.id, cb.from_user.first_name).merge_mode == 3:
+            await request_subtitle_approval(c, cb)
+            return
+        await show_output_name(c, cb)
         return
 
     elif cb.data == "to_telegram":
@@ -210,34 +313,18 @@ async def callback_handler(c: Client, cb: CallbackQuery):
 
     elif cb.data == "document":
         UPLOAD_AS_DOC.update({f"{cb.from_user.id}": True})
-        await cb.message.edit(
-            text="Do you want to rename? Default file name is **[@yashoswalyo]_merged.mkv**",
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton("👆 Default", callback_data="rename_NO"),
-                        InlineKeyboardButton("✍️ Rename", callback_data="rename_YES"),
-                    ],
-                    [InlineKeyboardButton("⛔ Cancel ⛔", callback_data="cancel")],
-                ]
-            ),
-        )
+        if UserSettings(cb.from_user.id, cb.from_user.first_name).merge_mode == 3:
+            await request_subtitle_approval(c, cb)
+            return
+        await show_output_name(c, cb)
         return
 
     elif cb.data == "video":
         UPLOAD_AS_DOC.update({f"{cb.from_user.id}": False})
-        await cb.message.edit(
-            text="Do you want to rename? Default file name is **[@yashoswalyo]_merged.mkv**",
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton("👆 Default", callback_data="rename_NO"),
-                        InlineKeyboardButton("✍️ Rename", callback_data="rename_YES"),
-                    ],
-                    [InlineKeyboardButton("⛔ Cancel ⛔", callback_data="cancel")],
-                ]
-            ),
-        )
+        if UserSettings(cb.from_user.id, cb.from_user.first_name).merge_mode == 3:
+            await request_subtitle_approval(c, cb)
+            return
+        await show_output_name(c, cb)
         return
 
     elif cb.data.startswith("rclone_"):
@@ -257,30 +344,36 @@ async def callback_handler(c: Client, cb: CallbackQuery):
         user = UserSettings(cb.from_user.id, cb.from_user.first_name)
         if "YES" in cb.data:
             await cb.message.edit(
-                "Current filename: **[@yashoswalyo]_merged.mkv**\n\nSend me new file name without extension: You have 1 minute"
+                "Send the new filename within 2 minutes."
             )
-            res: Message = await c.listen(chat_id=cb.message.chat.id, filters=filters.text, listener_type=ListenerTypes.MESSAGE, timeout=120, user_id=cb.from_user.id)
-            if res.text:
-                new_file_name = f"downloads/{str(cb.from_user.id)}/{res.text}.mkv"
-                await res.delete(True)
+            try:
+                res = await c.listen(
+                    chat_id=cb.message.chat.id, user_id=cb.from_user.id,
+                    filters=filters.text, listener_type=ListenerTypes.MESSAGE, timeout=120,
+                )
+                name = output_name(res.text if res else "")
+            except (TimeoutError, ListenerTimeout, ListenerStopped, ValueError):
+                await show_output_name(c, cb)
+                return
+            new_file_name = f"downloads/{cb.from_user.id}/{name}"
             if user.merge_mode == 1:
                 await mergeNow(c, cb, new_file_name)
             elif user.merge_mode == 2:
                 await mergeAudio(c, cb, new_file_name)
             elif user.merge_mode == 3:
-                await request_subtitle_approval(c, cb, new_file_name)
+                await request_subtitle_approval(c, cb)
             return
 
         if "NO" in cb.data:
             new_file_name = (
-                f"downloads/{str(cb.from_user.id)}/[@yashoswalyo]_merged.mkv"
+                f"downloads/{cb.from_user.id}/{await proposed_name(c, cb)}"
             )
             if user.merge_mode == 1:
                 await mergeNow(c, cb, new_file_name)
             elif user.merge_mode == 2:
                 await mergeAudio(c, cb, new_file_name)
             elif user.merge_mode == 3:
-                await request_subtitle_approval(c, cb, new_file_name)
+                await request_subtitle_approval(c, cb)
 
     elif cb.data == "cancel":
         pending_subtitle_previews.pop((cb.message.chat.id, cb.message.id, cb.from_user.id), None)

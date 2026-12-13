@@ -418,11 +418,15 @@ async def files_handler(c: Client, m: Message):
 
     elif user.merge_mode == 3:
 
-        editable = await m.reply_text("Please Wait ...", quote=True)
         MessageText = "Okay,\nNow Send Me Some More <u>Subtitles</u> or Press **Merge Now** Button!"
         if queueDB.get(user_id, None) is None:
             queueDB.update({user_id: {"videos": [], "subtitles": [], "audios": []}})
-        if len(queueDB.get(user_id)["videos"]) == 0:
+        videos = queueDB[user_id]["videos"]
+        if not videos:
+            if currentFileNameExt not in VIDEO_EXTENSIONS:
+                await m.reply("Send the video first, then the subtitle files.")
+                return
+            editable = await m.reply_text("Please wait…", quote=True)
             queueDB.get(user_id)["videos"].append(m.id)
             # if len(queueDB.get(user_id)["videos"])==1:
             reply_ = await editable.edit(
@@ -437,6 +441,7 @@ async def files_handler(c: Client, m: Message):
             len(queueDB.get(user_id)["videos"]) >= 1
             and currentFileNameExt in SUBTITLE_EXTENSIONS
         ):
+            editable = await m.reply_text("Please wait…", quote=True)
             queueDB.get(user_id)["subtitles"].append(m.id)
             if replyDB.get(user_id, None) is not None:
                 await c.delete_messages(
@@ -448,9 +453,23 @@ async def files_handler(c: Client, m: Message):
                 text=MessageText, reply_markup=InlineKeyboardMarkup(markup)
             )
             replyDB.update({user_id: reply_.id})
+        elif currentFileNameExt in VIDEO_EXTENSIONS:
+            current_id = videos[0]
+            current = await c.get_messages(m.chat.id, current_id)
+            current_media = current.video or current.document
+            current_name = current_media.file_name if current_media else "the previous video"
+            await m.reply_text(
+                f"Already queued: {current_name}\n\n"
+                "Replace it with this video or keep it? Replacing also clears its queued subtitles.",
+                parse_mode=enums.ParseMode.DISABLED,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Replace video", callback_data=f"replace_sub_video:{current_id}:{m.id}"),
+                    InlineKeyboardButton("Keep current video", callback_data=f"keep_sub_video:{current_id}:{m.id}"),
+                ]]),
+                quote=True,
+            )
         else:
-            await m.reply("This Filetype is not valid")
-            return
+            await m.reply("Send a supported subtitle file for the currently queued video.")
 
 
 @mergeApp.on_message(filters.photo & filters.private)

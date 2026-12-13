@@ -36,7 +36,6 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
     duration = 0
     video_mess = queueDB.get(cb.from_user.id)["videos"][0]
     list_message_ids = [video_mess, *queueDB.get(cb.from_user.id)["subtitles"]]
-    list_message_ids.sort()
     if list_message_ids is None:
         await cb.answer("Queue Empty", show_alert=True)
         await cb.message.delete(True)
@@ -46,9 +45,11 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
     msgs: list[Message] = await c.get_messages(
         chat_id=cb.from_user.id, message_ids=list_message_ids
     )
+    messages = {message.id: message for message in msgs}
     all = len(msgs)
     n=1
-    for i in msgs:
+    for message_id in list_message_ids:
+        i = messages[message_id]
         media = i.video or i.document
         await cb.message.edit(f"📥 Starting Download of ... `{media.file_name}`")
         LOGGER.info(f"📥 Starting Download of ... {media.file_name}")
