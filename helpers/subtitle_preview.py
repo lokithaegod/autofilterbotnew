@@ -203,7 +203,7 @@ async def subtitle_preview(client, movie, subtitles, status=None):
                 *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
                 "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
                 "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
-                "-c:s", "srt", *metadata, str(sample),
+                "-c:s", "srt", *metadata, "-disposition:s:0", "default", str(sample),
                 progress=stage_progress(status, "Creating the sync sample…") if status else None,
                 duration=PREVIEW_SECONDS,
             )

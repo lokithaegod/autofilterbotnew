@@ -58,45 +58,10 @@ async def MergeSub(filePath: str, subPath: str, user_id):
 
     returns: Merged Video File Path
     """
-    LOGGER.info("Generating mux command")
-    muxcmd = []
-    muxcmd.append("ffmpeg")
-    muxcmd.append("-hide_banner")
-    muxcmd.append("-i")
-    muxcmd.append(filePath)
-    muxcmd.append("-i")
-    muxcmd.append(subPath)
-    muxcmd.append("-map")
-    muxcmd.append("0:v:0")
-    muxcmd.append("-map")
-    muxcmd.append("0:a:?")
-    muxcmd.append("-map")
-    muxcmd.append("0:s:?")
-    muxcmd.append("-map")
-    muxcmd.append("1:s")
-    videoData = ffmpeg.probe(filename=filePath)
-    videoStreamsData = videoData.get("streams")
-    subTrack = 0
-    for i in range(len(videoStreamsData)):
-        if videoStreamsData[i]["codec_type"] == "subtitle":
-            subTrack += 1
-    muxcmd.append(f"-metadata:s:s:{subTrack}")
-    subTrack += 1
-    subTitle = f"Track {subTrack} - tg@yashoswalyo"
-    muxcmd.append(f"title={subTitle}")
-    muxcmd.append("-c:v")
-    muxcmd.append("copy")
-    muxcmd.append("-c:a")
-    muxcmd.append("copy")
-    muxcmd.append("-c:s")
-    muxcmd.append("srt")
-    muxcmd.append(f"./downloads/{str(user_id)}/[@yashoswalyo]_softmuxed_video.mkv")
-    LOGGER.info("Muxing subtitles")
-    subprocess.call(muxcmd)
-    orgFilePath = shutil.move(
-        f"downloads/{str(user_id)}/[@yashoswalyo]_softmuxed_video.mkv", filePath
-    )
-    return orgFilePath
+    output = await MergeSubNew(filePath, subPath, user_id, [filePath, subPath])
+    if output is None:
+        raise ValueError("Could not mux subtitles into the video.")
+    return shutil.move(output, filePath)
 
 
 async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None):
@@ -113,9 +78,7 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
     if not set(remove_tracks).issubset(existing):
         return None
     kept = [index for index in existing if index not in remove_tracks]
-    for index in kept:
-        muxcmd += ["-map", f"0:{index}"]
-    sub_track = len(kept)
+    sub_track = 0
     for input_index, path in enumerate(file_list[1:], 1):
         for stream in ffmpeg.probe(filename=path)["streams"]:
             if stream["codec_type"] != "subtitle":
@@ -126,10 +89,15 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
                 f"-metadata:s:s:{sub_track}", "language=mal",
             ]
             sub_track += 1
-    if sub_track == len(kept):
+    if not sub_track:
         return None
+    for index in kept:
+        muxcmd += ["-map", f"0:{index}"]
     output = f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
-    muxcmd += ["-disposition:s", "-default", f"-disposition:s:{len(kept)}", "+default", output]
+    muxcmd += ["-disposition:s:0", "+default-forced"]
+    for index in range(1, sub_track + len(kept)):
+        muxcmd += [f"-disposition:s:{index}", "-default"]
+    muxcmd.append(output)
     try:
         await media_command(
             *muxcmd, timeout=900, duration=await media_duration(filePath),
