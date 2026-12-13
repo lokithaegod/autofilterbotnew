@@ -47,7 +47,8 @@ async def userSettings(
     ┣**{'🚫' if usettings.banned else '🫡'} Ban Status: <u>{usettings.banned}</u>**
     ┣**{'⚡' if usettings.allowed else '❗'} Allowed: <u>{usettings.allowed}</u>**
     ┣**{'✅' if usettings.edit_metadata else '❌'} Edit Metadata: <u>{usettings.edit_metadata}</u>**
-    ┗**Ⓜ️ Merge mode: <u>{userMergeModeStr}</u>**
+    ┣**Ⓜ️ Merge mode: <u>{userMergeModeStr}</u>**
+    ┗**🖼 Thumbnail: {"Custom" if usettings.thumbnail else "Automatic"}**
 """
         markup = b.makebuttons(
             [
@@ -55,6 +56,7 @@ async def userSettings(
                 userMergeModeStr,
                 "Edit Metadata",
                 editMetadataStr,
+                "Set Thumbnail",
                 "Close",
             ],
             [
@@ -62,6 +64,7 @@ async def userSettings(
                 f"ch@ng3M0de_{uid}_{(userMergeModeId%4)+1}",
                 "tryotherbutton",
                 f"toggleEdit_{uid}",
+                f"setThumbnail_{uid}",
                 "close",
             ],
             rows=2,

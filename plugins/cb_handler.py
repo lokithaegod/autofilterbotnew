@@ -507,6 +507,21 @@ async def callback_handler(c: Client, cb: CallbackQuery):
         await cb.answer(text="Try other button → ☛")
         return
 
+    elif cb.data.startswith("setThumbnail_"):
+        uid = int(cb.data.split("_")[1])
+        if cb.from_user.id != uid or cb.message.chat.id != uid:
+            await cb.answer("Open /settings in your private chat with the bot.", show_alert=True)
+            return
+        user = UserSettings(uid, cb.from_user.first_name)
+        if not user.allowed or user.banned:
+            await cb.answer("You need access to the bot to set a thumbnail.", show_alert=True)
+            return
+        await cb.answer()
+        await cb.message.reply_text(
+            "Send an image as a Telegram photo to save it as your upload thumbnail."
+        )
+        return
+
     elif cb.data.startswith("toggleEdit_"):
         uid = int(cb.data.split("_")[1])
         user = UserSettings(uid, cb.from_user.first_name)

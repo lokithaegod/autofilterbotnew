@@ -5,7 +5,7 @@ import time
 from __init__ import LOGGER
 from bot import LOGCHANNEL, userBot
 from config import Config
-from pyrogram import Client
+from pyrogram import Client, enums
 from pyrogram.types import CallbackQuery, Message
 
 from helpers.display_progress import Progress
@@ -61,7 +61,8 @@ async def uploadVideo(
                     chat_id=cb.message.chat.id,
                     from_chat_id=sent_.chat.id,
                     message_id=sent_.id,
-                    caption=f"`{merged_video_path.rsplit('/',1)[-1]}`",
+                    caption=merged_video_path.rsplit('/',1)[-1],
+                    parse_mode=enums.ParseMode.DISABLED,
                 )
                 # await sent_.delete()
     else:
@@ -77,7 +78,8 @@ async def uploadVideo(
                     width=width,
                     duration=duration,
                     thumb=video_thumbnail,
-                    caption=f"`{merged_video_path.rsplit('/',1)[-1]}`",
+                    caption=merged_video_path.rsplit('/',1)[-1],
+                    parse_mode=enums.ParseMode.DISABLED,
                     progress=prog.progress_for_pyrogram,
                     progress_args=(
                         f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
@@ -90,7 +92,8 @@ async def uploadVideo(
                     chat_id=cb.message.chat.id,
                     document=merged_video_path,
                     thumb=video_thumbnail,
-                    caption=f"`{merged_video_path.rsplit('/',1)[-1]}`",
+                    caption=merged_video_path.rsplit('/',1)[-1],
+                    parse_mode=enums.ParseMode.DISABLED,
                     progress=prog.progress_for_pyrogram,
                     progress_args=(
                         f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
@@ -123,7 +126,8 @@ async def uploadFiles(
         sent_: Message = await c.send_document(
             chat_id=cb.message.chat.id,
             document=up_path,
-            caption=f"`{up_path.rsplit('/',1)[-1]}`",
+            caption=up_path.rsplit('/',1)[-1],
+            parse_mode=enums.ParseMode.DISABLED,
             progress=prog.progress_for_pyrogram,
             progress_args=(
                 f"Uploading: `{up_path.rsplit('/',1)[-1]}`",
