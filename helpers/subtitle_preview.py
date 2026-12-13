@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import tempfile
 from contextlib import asynccontextmanager
@@ -9,6 +10,8 @@ from uuid import uuid4
 from pyrogram.errors import RPCError
 
 from helpers.display_progress import stage_progress
+
+logger = logging.getLogger(__name__)
 
 SUBTITLE_TITLE = "cinebuddy malayalam sub"
 PREVIEW_SECONDS = 30
@@ -135,30 +138,35 @@ async def media_command(*args, timeout=150, progress=None, duration=None):
     if progress is not None:
         await progress(0, duration)
         args = (args[0], "-nostats", "-progress", "pipe:1", *args[1:])
-    process = await asyncio.create_subprocess_exec(
-        *args, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE if progress is None else asyncio.subprocess.DEVNULL,
-    )
-    try:
-        async with asyncio.timeout(timeout):
-            if progress is None:
-                stdout, _ = await process.communicate()
-            else:
-                stdout = b""
-                async for line in process.stdout:
-                    key, _, value = line.strip().partition(b"=")
-                    if key == b"out_time_us" and value.isdigit():
-                        await progress(int(value) / 1_000_000, duration)
+    with tempfile.TemporaryFile() as error_log:
+        process = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE,
+            stderr=error_log,
+        )
+        try:
+            async with asyncio.timeout(timeout):
+                if progress is None:
+                    stdout, _ = await process.communicate()
+                else:
+                    stdout = b""
+                    async for line in process.stdout:
+                        key, _, value = line.strip().partition(b"=")
+                        if key == b"out_time_us" and value.isdigit():
+                            await progress(int(value) / 1_000_000, duration)
+                    await process.wait()
+            if process.returncode:
+                error_log.seek(max(0, error_log.tell() - 4096))
+                detail = error_log.read().decode("utf-8", errors="replace").strip()
+                detail = re.sub(r"https?://[^\s'\"]+", "[redacted URL]", detail)
+                logger.warning("%s exited with status %s: %s", args[0], process.returncode, detail or "(no stderr)")
+                raise ValueError("FFmpeg could not create the sample from these files.")
+            if progress is not None and duration:
+                await progress(duration, duration)
+            return stdout
+        finally:
+            if process.returncode is None:
+                process.kill()
                 await process.wait()
-        if process.returncode:
-            raise ValueError("FFmpeg could not create the sample from these files.")
-        if progress is not None and duration:
-            await progress(duration, duration)
-        return stdout
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
 
 
 @asynccontextmanager
