@@ -81,10 +81,16 @@ BOT_MENU = [
 class MergeBot(Client):
     def start(self):
         super().start()
+        from plugins.channel_mux import channel_mux_worker
+
+        self.channel_mux_task = self.loop.create_task(channel_mux_worker(self))
         self.media_cleanup_task = self.loop.create_task(daily_media_cleanup())
         try:
             self.set_bot_commands(BOT_MENU, scope=BotCommandScopeAllPrivateChats())
-            self.set_bot_commands(BOT_MENU, scope=BotCommandScopeChat(chat_id=int(Config.OWNER)))
+            self.set_bot_commands(
+                [*BOT_MENU, BotCommand("channelmux", "Turn channel muxing on or off and check status")],
+                scope=BotCommandScopeChat(chat_id=int(Config.OWNER)),
+            )
         except Exception:
             LOGGER.warning("Could not register the Telegram command menu.")
         try:
@@ -94,9 +100,10 @@ class MergeBot(Client):
         return LOGGER.info("Bot Started!")
 
     def stop(self):
-        cleanup = getattr(self, "media_cleanup_task", None)
-        if cleanup is not None:
-            cleanup.cancel()
+        for name in ("media_cleanup_task", "channel_mux_task"):
+            task = getattr(self, name, None)
+            if task is not None:
+                task.cancel()
         super().stop()
         return LOGGER.info("Bot Stopped")
 
