@@ -27,7 +27,7 @@ from bot import (
     gDict,
     queueDB,
     replyDB,
-    VIDEO_EXTENSIONS,
+    SUBTITLE_VIDEO_EXTENSIONS,
     showQueue,
 )
 from plugins.mergeVideo import mergeNow
@@ -211,8 +211,8 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             return
         video = await c.get_messages(user_id, int(new_id))
         media = video.video or video.document
-        if not media or (media.file_name or "").rsplit(".", 1)[-1].lower() not in VIDEO_EXTENSIONS:
-            await cb.answer("Send an MKV, MP4, or WebM again.", show_alert=True)
+        if not media or (media.file_name or "").rsplit(".", 1)[-1].lower() not in SUBTITLE_VIDEO_EXTENSIONS:
+            await cb.answer("Send a supported video again, such as MKV, MP4, WebM, or AVI.", show_alert=True)
             return
         if user_id in active_subtitle_muxes or subtitle_queue(user_id)[0] != videos:
             await cb.answer("The queue changed. Send the video again.", show_alert=True)

@@ -39,6 +39,7 @@ from __init__ import (
     LOGGER,
     MERGE_MODE,
     SUBTITLE_EXTENSIONS,
+    SUBTITLE_VIDEO_EXTENSIONS,
     UPLOAD_AS_DOC,
     UPLOAD_TO_DRIVE,
     VIDEO_EXTENSIONS,
@@ -423,8 +424,8 @@ async def files_handler(c: Client, m: Message):
             queueDB.update({user_id: {"videos": [], "subtitles": [], "audios": []}})
         videos = queueDB[user_id]["videos"]
         if not videos:
-            if currentFileNameExt not in VIDEO_EXTENSIONS:
-                await m.reply("Send the video first, then the subtitle files.")
+            if currentFileNameExt not in SUBTITLE_VIDEO_EXTENSIONS:
+                await m.reply("Send a video (such as MKV, MP4, or AVI) first, then the subtitle files.")
                 return
             editable = await m.reply_text("Please wait…", quote=True)
             queueDB.get(user_id)["videos"].append(m.id)
@@ -453,7 +454,7 @@ async def files_handler(c: Client, m: Message):
                 text=MessageText, reply_markup=InlineKeyboardMarkup(markup)
             )
             replyDB.update({user_id: reply_.id})
-        elif currentFileNameExt in VIDEO_EXTENSIONS:
+        elif currentFileNameExt in SUBTITLE_VIDEO_EXTENSIONS:
             current_id = videos[0]
             current = await c.get_messages(m.chat.id, current_id)
             current_media = current.video or current.document

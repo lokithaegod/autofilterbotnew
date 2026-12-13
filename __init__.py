@@ -20,6 +20,7 @@ formatDB = {}
 replyDB = {}
 
 VIDEO_EXTENSIONS = ["mkv", "mp4", "webm", "ts", "wav", "mov"]
+SUBTITLE_VIDEO_EXTENSIONS = (*VIDEO_EXTENSIONS, "avi")
 AUDIO_EXTENSIONS = ["aac", "ac3", "eac3", "m4a", "mka", "thd", "dts", "mp3"]
 SUBTITLE_EXTENSIONS = ["srt", "ass", "mka", "mks"]
 

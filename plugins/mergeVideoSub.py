@@ -7,7 +7,7 @@ from bot import (
     SUBTITLE_EXTENSIONS,
     UPLOAD_AS_DOC,
     UPLOAD_TO_DRIVE,
-    VIDEO_EXTENSIONS,
+    SUBTITLE_VIDEO_EXTENSIONS,
     delete_all,
     formatDB,
     gDict,
@@ -54,8 +54,8 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         await cb.message.edit(f"📥 Starting Download of ... `{media.file_name}`")
         LOGGER.info(f"📥 Starting Download of ... {media.file_name}")
         currentFileNameExt = media.file_name.rsplit(sep=".")[-1].lower()
-        if currentFileNameExt in VIDEO_EXTENSIONS:
-            tmpFileName = "vid.mkv"
+        if currentFileNameExt in SUBTITLE_VIDEO_EXTENSIONS:
+            tmpFileName = f"vid.{currentFileNameExt}"
         elif currentFileNameExt in SUBTITLE_EXTENSIONS:
             tmpFileName = "sub." + currentFileNameExt
         await asyncio.sleep(5)
