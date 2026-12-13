@@ -10,7 +10,7 @@ from pyrogram.types import Message
 from __init__ import LOGGER
 from helpers.utils import get_path_size
 from helpers.display_progress import stage_progress
-from helpers.subtitle_preview import media_command, media_duration
+from helpers.subtitle_preview import MissingPacketTimestamp, media_command, media_duration
 
 
 async def MergeVideo(input_file: str, user_id: int, message: Message, format_: str, duration=None):
@@ -67,10 +67,9 @@ async def MergeSub(filePath: str, subPath: str, user_id):
 async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None):
     from helpers.subtitle_preview import SUBTITLE_TITLE
 
-    muxcmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
-    for path in file_list:
-        muxcmd += ["-i", path]
-    muxcmd += ["-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
+    inputs = [arg for path in file_list for arg in ("-i", path)]
+    muxcmd = ["-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
     existing = [
         stream["index"] for stream in ffmpeg.probe(filename=filePath)["streams"]
         if stream["codec_type"] == "subtitle"
@@ -99,10 +98,20 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
         muxcmd += [f"-disposition:s:{index}", "-default"]
     muxcmd.append(output)
     try:
-        await media_command(
-            *muxcmd, timeout=900, duration=await media_duration(filePath),
-            progress=stage_progress(status, "Muxing subtitle tracks…") if status else None,
-        )
+        duration = await media_duration(filePath)
+        try:
+            await media_command(
+                *command, *inputs, *muxcmd, timeout=900, duration=duration,
+                progress=stage_progress(status, "Muxing subtitle tracks…") if status else None,
+            )
+        except MissingPacketTimestamp:
+            retry_inputs = [
+                arg for path in file_list for arg in ("-fflags", "+genpts", "-i", path)
+            ]
+            await media_command(
+                *command, *retry_inputs, *muxcmd, timeout=900, duration=duration,
+                progress=stage_progress(status, "Retrying mux with generated timestamps…") if status else None,
+            )
     except (ValueError, OSError, TimeoutError):
         return None
     return output

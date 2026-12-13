@@ -138,6 +138,10 @@ class PreviewStreamError(ValueError):
     pass
 
 
+class MissingPacketTimestamp(ValueError):
+    pass
+
+
 async def media_command(*args, timeout=150, progress=None, duration=None):
     if progress is not None:
         await progress(0, duration)
@@ -165,6 +169,8 @@ async def media_command(*args, timeout=150, progress=None, duration=None):
                 logger.warning("%s exited with status %s: %s", args[0], process.returncode, detail or "(no stderr)")
                 if "Stream ends prematurely" in detail:
                     raise PreviewStreamError("The video stream ended early.")
+                if "Can't write packet with unknown timestamp" in detail:
+                    raise MissingPacketTimestamp("The muxer could not write a packet without a timestamp.")
                 raise ValueError("FFmpeg could not create the sample from these files.")
             if progress is not None and duration:
                 await progress(duration, duration)
