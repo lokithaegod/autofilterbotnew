@@ -200,10 +200,15 @@ async def download_post(client, post, folder, role, status):
         if path.stat().st_size > MAX_FILE_BYTES:
             raise FileTooLarge(f"The cached {role} exceeds 2 GB.")
         return str(path)
-    message = await client.get_messages(post["chat_id"], post["message_id"])
+    # Resolve the public username so a cold session can fetch the channel.
+    message = await client.get_messages(SOURCE, post["message_id"])
     if message.empty:
         raise ValueError("The source post is unavailable.")
+    if message.chat is None or message.chat.id != post["chat_id"]:
+        raise ValueError("The source channel does not match the queued post.")
     media = message.video or message.document
+    if media is None:
+        raise ValueError("The source post no longer contains a video or document.")
     if (media.file_size or 0) > MAX_FILE_BYTES:
         raise FileTooLarge(f"The source {role} exceeds 2 GB.")
     partial = path.with_name(path.name + ".partial")
