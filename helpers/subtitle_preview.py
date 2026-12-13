@@ -134,6 +134,10 @@ async def media_duration(path):
         return None
 
 
+class PreviewStreamError(ValueError):
+    pass
+
+
 async def media_command(*args, timeout=150, progress=None, duration=None):
     if progress is not None:
         await progress(0, duration)
@@ -159,6 +163,8 @@ async def media_command(*args, timeout=150, progress=None, duration=None):
                 detail = error_log.read().decode("utf-8", errors="replace").strip()
                 detail = re.sub(r"https?://[^\s'\"]+", "[redacted URL]", detail)
                 logger.warning("%s exited with status %s: %s", args[0], process.returncode, detail or "(no stderr)")
+                if "Stream ends prematurely" in detail:
+                    raise PreviewStreamError("The video stream ended early.")
                 raise ValueError("FFmpeg could not create the sample from these files.")
             if progress is not None and duration:
                 await progress(duration, duration)
@@ -167,6 +173,19 @@ async def media_command(*args, timeout=150, progress=None, duration=None):
             if process.returncode is None:
                 process.kill()
                 await process.wait()
+
+
+async def probe_subtitle_tracks(url):
+    raw = await media_command(
+        "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
+        "stream=index:stream_tags=title,language", "-of", "json", url,
+    )
+    return json.loads(raw).get("streams", [])
+
+
+async def preview_subtitle_tracks(client, movie):
+    async with preview_video_source(client, movie) as url:
+        return await probe_subtitle_tracks(url)
 
 
 @asynccontextmanager
@@ -198,11 +217,7 @@ async def subtitle_preview(client, movie, subtitles, status=None):
         if status is not None:
             await status.edit("Reading existing subtitle tracks…")
         async with preview_video_source(client, movie) as url:
-            raw = await media_command(
-                "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
-                "stream=index:stream_tags=title,language", "-of", "json", url,
-            )
-            existing = json.loads(raw).get("streams", [])
+            existing = await probe_subtitle_tracks(url)
             metadata = []
             for index in range(len(inputs) // 2):
                 metadata += [f"-metadata:s:s:{index}", f"title={SUBTITLE_TITLE}",
