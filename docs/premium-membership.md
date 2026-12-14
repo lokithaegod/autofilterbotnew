@@ -1,9 +1,9 @@
 # Premium membership
 
 The premium source is the private Telegram channel `-1001639304104`.
-Give the bot channel administrator rights to manage join requests, create
-invite links, and remove expired subscribers. Review any existing invite links
-and memberships before enabling access for paying subscribers.
+Give the bot access to read and index posts in the channel. Subscribers
+receive premium files through the bot's private chat. The source channel
+stays private and the bot does not manage its membership.
 
 Subscribers open `/premium` and use **Request Premium**. The bot records the
 transaction reference after payment and sends it to configured admins for
@@ -24,8 +24,6 @@ shows matching premium files above free results when membership is active.
 The first ten premium results are shown per search. Search a specific title,
 season, or episode to narrow a larger result set.
 
-Before release, verify a current subscriber can redeem or be approved, open
-a premium result, and join the private channel. Check that a free test
-account cannot see premium results, use a copied premium link, or join the
-channel. Verify expiry removes a member admitted by the bot. Existing channel
-members admitted outside this flow require separate channel administration.
+Before release, verify a current subscriber can redeem or be approved and
+open a premium result. Check that a free or expired account cannot see
+premium results or use a copied premium download link.

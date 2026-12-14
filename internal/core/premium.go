@@ -132,15 +132,6 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_, err := bot.SendMessage(cb.From.Id, "Send a movie or series name to search.", nil)
 		return err
 	}
-	if len(parts) == 2 && parts[1] == "join" {
-		_, _ = cb.Answer(bot, nil)
-		if err := sendPremiumJoinLink(bot, cb.From.Id); err != nil {
-			_, sendErr := bot.SendMessage(cb.From.Id, "Could not prepare the premium channel link. Please contact an admin.", nil)
-			return sendErr
-		}
-		return nil
-	}
-
 	if len(parts) == 2 && parts[1] == "request" {
 		_, _ = cb.Answer(bot, nil)
 		_, err := bot.SendMessage(cb.From.Id, "Already paid? Send /premiumrequest followed by your 12-digit transaction reference.", nil)
@@ -183,7 +174,6 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 func premiumActiveButtons() gotgbot.InlineKeyboardMarkup {
 	return premiumButtons(
-		gotgbot.InlineKeyboardButton{Text: "Join Premium Channel", CallbackData: "premium|join"},
 		gotgbot.InlineKeyboardButton{Text: "Search Files", CallbackData: "premium|search"},
 	)
 }

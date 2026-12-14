@@ -178,7 +178,6 @@ func Run(opts RunAppOptions) {
 
 	go _app.RestartActiveIndexOperations(ctx)
 	go runAvailabilityAlerts(ctx, bot)
- go removeExpiredPremiumMembers(ctx, bot)
 
 	if appConfig.FileCollectionUpdater {
 		_app.DB.RunCollectionUpdater(ctx, logger)
@@ -316,7 +315,7 @@ func botPollingOptions() *ext.PollingOpts {
 		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
 			Timeout:        25,
 			RequestOpts:    &gotgbot.RequestOpts{Timeout: 35 * time.Second},
-			AllowedUpdates: []string{"message", "channel_post", "edited_channel_post", "inline_query", "chosen_inline_result", "callback_query", "chat_join_request"},
+			AllowedUpdates: []string{"message", "channel_post", "edited_channel_post", "inline_query", "chosen_inline_result", "callback_query"},
 		},
 	}
 }

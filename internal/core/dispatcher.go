@@ -54,7 +54,6 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, PrivateLastFile), autofilterHandlerGroup)
 
 	d.AddHandlerToGroup(handlers.NewCommand("start", StartCommand), commandHandlerGroup)
- d.AddHandlerToGroup(handlers.NewChatJoinRequest(nil, premiumChannelJoin), miscHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsub", CheckForceSub), commandHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"premiumcode", "redeem", "premium", "premiumrequest"}, managePremium), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsubdirect", CheckForceSubDirect), commandHandlerGroup)
