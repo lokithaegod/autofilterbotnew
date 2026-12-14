@@ -16,7 +16,6 @@ import pyromod
 from PIL import Image
 from pyrogram import Client, filters,enums
 from pyrogram.errors import (
-    FloodWait,
     RPCError,
     InputUserDeactivated,
     PeerIdInvalid,
@@ -51,7 +50,8 @@ from __init__ import (
 )
 from config import Config
 from helpers import database
-from helpers.display_progress import stage_progress
+from helpers.display_progress import edit_mux_progress, stage_progress
+from helpers.telegram_flood import retry_flood_wait
 from helpers.media_cleanup import daily_media_cleanup, media_job
 from helpers.subtitle_preview import media_command, media_duration
 from helpers.utils import UserSettings, get_readable_file_size, get_readable_time
@@ -192,41 +192,31 @@ async def stats_handler(c: Client, m: Message):
 )
 async def broadcast_handler(c: Client, m: Message):
     msg = m.reply_to_message
-    userList = await database.broadcast()
-    len = userList.collection.count_documents({})
-    status = await m.reply_text(text=BROADCAST_MSG.format(str(len), "0"), quote=True)
+    if msg is None:
+        await m.reply_text("Reply to the message you want to broadcast.")
+        return
+    cursor = await database.broadcast()
+    recipients = await asyncio.to_thread(list, cursor)
+    recipients = [user for user in recipients if user["_id"] != int(Config.OWNER)]
+    total = len(recipients)
+    status = await m.reply_text(BROADCAST_MSG.format(total, 0), quote=True)
     success = 0
-    for i in range(len):
+    for user in recipients:
+        uid = user["_id"]
         try:
-            uid = userList[i]["_id"]
-            if uid != int(Config.OWNER):
-                await msg.copy(chat_id=uid)
-            success = i + 1
-            await status.edit_text(text=BROADCAST_MSG.format(len, success))
-            LOGGER.info(f"Message sent to {userList[i]['name']} ")
-        except FloodWait as e:
-            await asyncio.sleep(e.x)
-            await msg.copy(chat_id=userList[i]["_id"])
-            LOGGER.info(f"Message sent to {userList[i]['name']} ")
-        except InputUserDeactivated:
-            await database.deleteUser(userList[i]["_id"])
-            LOGGER.info(f"{userList[i]['_id']} - {userList[i]['name']} : deactivated\n")
-        except UserIsBlocked:
-            await database.deleteUser(userList[i]["_id"])
-            LOGGER.info(
-                f"{userList[i]['_id']} - {userList[i]['name']} : blocked the bot\n"
-            )
-        except PeerIdInvalid:
-            await database.deleteUser(userList[i]["_id"])
-            LOGGER.info(
-                f"{userList[i]['_id']} - {userList[i]['name']} : user id invalid\n"
-            )
-        except Exception as err:
-            LOGGER.warning(f"{err}\n")
+            await retry_flood_wait("broadcast-copy", msg.copy, chat_id=uid)
+        except (InputUserDeactivated, UserIsBlocked, PeerIdInvalid):
+            await database.deleteUser(uid)
+            LOGGER.info("Removed unavailable broadcast recipient %s.", uid)
+        except Exception:
+            LOGGER.exception("Broadcast copy failed for recipient %s.", uid)
+        else:
+            success += 1
+        await edit_mux_progress(status, BROADCAST_MSG.format(total, success))
         await asyncio.sleep(3)
-    await status.edit_text(
-        text=BROADCAST_MSG.format(len, success)
-        + f"**Failed: {str(len-success)}**\n\n__🤓 Broadcast completed sucessfully__",
+    await edit_mux_progress(
+        status, BROADCAST_MSG.format(total, success) + f"**Failed: {total - success}**\n\nBroadcast completed.",
+        final=True,
     )
 
 

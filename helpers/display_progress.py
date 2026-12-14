@@ -16,6 +16,7 @@ from __init__ import (
     LOGGER,
 )
 from pyrogram import Client
+from helpers.telegram_flood import cooldown_remaining, remember_flood_wait
 
 logging.basicConfig(
     level=logging.DEBUG, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -25,26 +26,30 @@ logger = logging.getLogger(__name__)
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 
-edit_cooldowns = {}
+next_chat_edit = {}
+editing_chats = set()
 
 
-async def edit_mux_progress(message, text, *, caption=False, **kwargs):
+async def edit_mux_progress(message, text, *, caption=False, final=False, **kwargs):
     chat_id = message.chat.id
-    now = time.monotonic()
-    if now < edit_cooldowns.get(chat_id, 0):
+    if chat_id in editing_chats or (not final and time.monotonic() < next_chat_edit.get(chat_id, 0)):
         return
-    edit_cooldowns.pop(chat_id, None)
+    editing_chats.add(chat_id)
+    key = f"edit:{chat_id}"
     try:
+        if await cooldown_remaining(key):
+            return
+        next_chat_edit[chat_id] = time.monotonic() + 15
         if caption:
             await message.edit_caption(caption=text, **kwargs)
         else:
             await message.edit(text, **kwargs)
     except FloodWait as exc:
-        deadline = time.monotonic() + max(1, exc.value)
-        edit_cooldowns[chat_id] = max(deadline, edit_cooldowns.get(chat_id, 0))
-        logger.warning("Paused mux status edits in chat %s for %s seconds.", chat_id, exc.value)
+        await remember_flood_wait(key, exc)
     except (RPCError, OSError):
         logger.debug("Could not edit mux progress.", exc_info=True)
+    finally:
+        editing_chats.discard(chat_id)
 
 
 class Progress:
