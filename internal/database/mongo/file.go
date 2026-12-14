@@ -159,7 +159,7 @@ func seasonFilenameSuffix(season string) string {
 
 // Fringe episodes have both "fri.s01e01..." and "Fringe.S04E13..."
 // names. The alias is intentionally limited to the short episode prefix.
-var fringeAlias = regexp.MustCompile(`(?i)^fringe(?:[ ._-]+s([0-9]{1,2})[ ._-]*e([0-9]{1,3}))?$`)
+var fringeAlias = regexp.MustCompile(`(?i)^(?:fringe|fri)(?:[ ._-]+s([0-9]{1,2})[ ._-]*e([0-9]{1,3}))?$`)
 
 // Goat is both a movie title and an uploader name. Require it in the
 // title position, including for older rows whose sanitization removed the @ marker.
@@ -187,21 +187,26 @@ func fileSearchFilter(query string) bson.D {
 			bson.D{{Key: "original_file_name", Value: bson.D{{Key: "$in", Value: bson.A{nil, ""}}}}, {Key: "file_name", Value: match}},
 		}}}
 	}
-	original := bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern(query)}}}}
-	title, _, season := functions.SplitSeasonQuery(query)
-	if season != "" && strings.EqualFold(title, "fringe") {
-		return bson.D{{Key: "$or", Value: bson.A{original, bson.D{
-			{Key: "file_name", Value: bson.D{{Key: "$regex", Value: "(?i)^fri" + seasonFilenameSuffix(season)}}},
-		}}}}
+	title, suffix, season := functions.SplitSeasonQuery(query)
+	const fringeShortPrefix = `(?i)^[ ._-]*(?:(?:@?cine[ ._-]+budd[ ._-]+y[ ._-]+|@[a-z0-9_]+[ .-]+|\[[^\]]+\][ ._-]+))*fri`
+	if season != "" && (strings.EqualFold(title, "fringe") || strings.EqualFold(title, "fri")) {
+		return bson.D{{Key: "$or", Value: bson.A{
+			bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern("fringe " + suffix)}}}},
+			bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: fringeShortPrefix + seasonFilenameSuffix(season)}}}},
+		}}}
 	}
-	parts := fringeAlias.FindStringSubmatch(strings.TrimSpace(query))
+	query = strings.TrimSpace(query)
+	parts := fringeAlias.FindStringSubmatch(query)
 	if parts == nil {
-		return original
+		return bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern(query)}}}}
 	}
-	alias := `(?i)^fri[._ -]*s[0-9]{1,2}[ ._-]*e[0-9]{1,3}(?:[^a-z0-9]|$)`
+	canonical := "fringe"
+	alias := fringeShortPrefix + `[._ -]+s[0-9]{1,2}[ ._-]*e[0-9]{1,3}(?:[^a-z0-9]|$)`
 	if parts[1] != "" {
-		alias = "(?i)^fri[._ -]*s" + regexp.QuoteMeta(parts[1]) + "[ ._-]*e" + regexp.QuoteMeta(parts[2]) + "(?:[^a-z0-9]|$)"
+		canonical += " s" + parts[1] + "e" + parts[2]
+		alias = fringeShortPrefix + "[._ -]+s" + regexp.QuoteMeta(parts[1]) + "[ ._-]*e" + regexp.QuoteMeta(parts[2]) + "(?:[^a-z0-9]|$)"
 	}
+	original := bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern(canonical)}}}}
 	return bson.D{{Key: "$or", Value: bson.A{
 		original,
 		bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: alias}}}},
