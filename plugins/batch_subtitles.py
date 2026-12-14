@@ -51,7 +51,7 @@ async def start_batch(message, *, direct=False):
         return
     instructions = (
         "Send movie or episode videos and their subtitles, then tap Review batch."
-        if direct else "Send episode videos and matching subtitle files, then tap Review batch."
+        if direct else "Send movies or episodes and their subtitles, then tap Review batch. Finished files come back to this chat."
     )
     if direct:
         instructions += "\nCommands: /dmmux review, /dmmux approve, /dmmuxcancel."
@@ -149,6 +149,16 @@ def match_direct_files(files):
     return pairs, issues
 
 
+def match_private_batch(files):
+    episodes, movies = [], []
+    for item in files:
+        name = item[1]
+        (episodes if EPISODE.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
+    episode_pairs, episode_issues = match_episodes(episodes)
+    movie_pairs, movie_issues = match_direct_files(movies)
+    return episode_pairs + movie_pairs, episode_issues + movie_issues
+
+
 async def send_summary(message, lines):
     chunk = ""
     for line in lines:
@@ -241,7 +251,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
         except Exception:
             logger.exception("Batch episode failed (%s)", episode)
             failures.append(episode)
-    unit = "files" if direct else "episodes"
+    unit = "files"
     await edit_mux_progress(status, f"Batch finished. Sent {len(pairs) - len(failures)} of {len(pairs)} {unit}.")
     if failures:
         await send_summary(status, [f"Failed {unit}", *failures])
@@ -320,7 +330,7 @@ async def batch_callback(client, callback, user):
         await callback.answer()
         await status.edit("Batch cancelled.")
     elif action == "review" and batch.stage == "collect":
-        pairs, issues = match_episodes(batch.files.values())
+        pairs, issues = match_private_batch(batch.files.values())
         if not pairs:
             await callback.answer("No unambiguous pairs yet.", show_alert=True)
             if issues:
@@ -328,7 +338,7 @@ async def batch_callback(client, callback, user):
             return
         batch.pairs, batch.stage = pairs, "reviewing"
         await callback.answer()
-        lines = ["Matched episodes"]
+        lines = ["Matched files"]
         lines.extend(f"{episode} · {video[1][:180]} → {sub[1][:180]}" for episode, video, sub in pairs)
         if issues:
             lines.extend(["", "Files that will be skipped", *issues])
@@ -336,7 +346,7 @@ async def batch_callback(client, callback, user):
         if batches.get(user_id) is not batch:
             return
         batch.stage = "choice"
-        await status.edit("Choose whether to create one sample from the first matched episode.",
+        await status.edit("Choose whether to create one sample from the first matched file.",
                           reply_markup=controls(("Generate one 30-second sample", "sample"),
                                                 ("Skip sample", "skip"), ("Cancel batch", "cancel")))
     elif action in ("sample", "skip") and batch.stage == "choice":
@@ -351,7 +361,7 @@ async def batch_callback(client, callback, user):
             else:
                 note = "Sample sent. Check the sync before approving."
         batch.stage = "approve"
-        await status.edit(f"{note}\nApprove to mux {len(batch.pairs)} matched episode(s).",
+        await status.edit(f"{note}\nApprove to mux {len(batch.pairs)} matched file(s).",
                           reply_markup=controls(("Approve batch", "approve"), ("Cancel batch", "cancel")))
     elif action == "approve" and batch.stage == "approve":
         batch.stage = "running"

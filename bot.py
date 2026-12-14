@@ -68,7 +68,7 @@ MEDIA_COMMANDS = {
 }
 BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
-    BotCommand("batchsubs", "Mux multiple episodes with matching subtitles"),
+    BotCommand("batchsubs", "Mux movies or episodes with matching subtitles"),
     BotCommand("removesubs", "Reply to a video to remove embedded subtitles"),
     BotCommand("extract", "Reply to a video to extract audio or subtitles"),
     BotCommand("settings", "Choose a media mode"),
