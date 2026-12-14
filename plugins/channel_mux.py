@@ -22,6 +22,8 @@ from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS, suggested_name
 
 
 SOURCE = "trymoviesgsllery"
+DESTINATION_CHANNEL_ID = -1001639304104
+DESTINATION_LINK = f"https://t.me/c/{str(DESTINATION_CHANNEL_ID)[4:]}"
 MAX_FILE_BYTES = 2_000_000_000
 logger = logging.getLogger(__name__)
 settings = Database.mergebot.channel_mux_settings
@@ -107,7 +109,7 @@ async def channel_mux_command(client, message):
                 {"$set": {"state": "pending", "attempts": 0}, "$unset": {"retry_at": ""}},
             )
         reply = (
-            f"Channel mux is on for @{SOURCE}. Finished MKVs will come to this chat."
+            f"Channel mux is on for @{SOURCE}. Finished MKVs will be posted to channel {DESTINATION_CHANNEL_ID}."
             if enabled else "Channel mux is off. New posts are still recorded. The current job can finish."
         )
         await message.reply_text(reply)
@@ -130,7 +132,7 @@ async def channel_mux_command(client, message):
         f"Waiting or processing: {counts[0]}\nDelivered: {counts[1]}\n"
         f"Unmatched filenames: {counts[2]}\nNeed review: {counts[3]}\n\n"
         "Use /channelmux on to resume or /channelmux off to pause."
-        + (f"\n\nReview post IDs: {', '.join(review)}. If a file never arrived in this chat, use /channelmux retry POST_ID." if review else "")
+        + (f"\n\nReview post IDs: {', '.join(review)}. If a file never arrived in the destination channel, use /channelmux retry POST_ID." if review else "")
     )
 
 
@@ -280,7 +282,7 @@ async def process_job(client, video, subtitle):
             return
         sending = True
         sent = await client.send_document(
-            int(Config.OWNER), str(output), thumb=thumbnail,
+            DESTINATION_CHANNEL_ID, str(output), thumb=thumbnail,
             caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
             progress=stage_progress(status, "Uploading MKV…", unit="bytes", transfer_details=True),
         )
@@ -288,7 +290,8 @@ async def process_job(client, video, subtitle):
             raise ValueError("Telegram did not confirm the upload.")
         await asyncio.to_thread(
             posts.update_one, key, {"$set": {
-                "state": "done", "dm_message_id": sent.id, "completed_at": datetime.now(UTC),
+                "state": "done", "delivery_chat_id": DESTINATION_CHANNEL_ID,
+                "delivery_message_id": sent.id, "completed_at": datetime.now(UTC),
             }},
         )
         try:
@@ -296,7 +299,7 @@ async def process_job(client, video, subtitle):
         except OSError:
             logger.warning("Could not clean the completed channel mux directory.")
         try:
-            await status.edit("Delivered")
+            await status.edit(f"Delivered to channel\n{DESTINATION_LINK}/{sent.id}")
         except RPCError:
             logger.warning("Could not update the delivered channel mux status.")
     except FileTooLarge as exc:
@@ -317,7 +320,7 @@ async def process_job(client, video, subtitle):
         if status:
             try:
                 await status.edit(
-                    "Upload could not be confirmed. Check this chat before retrying."
+                    "Upload could not be confirmed. Check the destination channel before retrying."
                     if sending else "Channel mux failed. Use /channelmux to check the queue."
                 )
             except RPCError:
