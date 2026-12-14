@@ -64,3 +64,60 @@ func (c *Client) PremiumExpiry(ctx context.Context, userID int64) (time.Time, er
 	}
 	return result.ExpiresAt, err
 }
+
+// SubmitPremiumRequest reserves a payment reference for one subscriber.
+func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, reference string) (bool, error) {
+	filter := bson.M{"_id": premiumCodeHash(reference), "user_id": userID, "status": "pending"}
+	_, err := c.db.Collection("PremiumRequests").UpdateOne(ctx, filter,
+		bson.M{"$setOnInsert": bson.M{"created_at": time.Now()}}, options.Update().SetUpsert(true))
+	if mongo.IsDuplicateKeyError(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ResolvePremiumRequest finalizes a request exactly once. Approval and the
+// membership extension commit together.
+func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, approve bool, now time.Time) (int64, time.Time, error) {
+	session, err := c.client.StartSession()
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer session.EndSession(ctx)
+	type resolution struct {
+		UserID int64 `bson:"user_id"`
+		Expiry time.Time
+	}
+	result, err := session.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
+		var resolved resolution
+		status := "declined"
+		if approve {
+			status = "approved"
+		}
+		err := c.db.Collection("PremiumRequests").FindOneAndUpdate(sc,
+			bson.M{"_id": premiumCodeHash(reference), "status": "pending"},
+			bson.M{"$set": bson.M{"status": status, "resolved_at": now}}).Decode(&resolved)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return resolution{}, nil
+		}
+		if err != nil || !approve {
+			return resolved, err
+		}
+		var membership struct {
+			ExpiresAt time.Time `bson:"expires_at"`
+		}
+		base := bson.M{"$max": bson.A{now, "$expires_at"}}
+		update := mongo.Pipeline{
+			{{Key: "$set", Value: bson.M{"expires_at": bson.M{"$add": bson.A{base, premiumDuration.Milliseconds()}}}}},
+		}
+		err = c.db.Collection("PremiumMemberships").FindOneAndUpdate(sc, bson.M{"_id": resolved.UserID},
+			update, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&membership)
+		resolved.Expiry = membership.ExpiresAt
+		return resolved, err
+	})
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	resolved := result.(resolution)
+	return resolved.UserID, resolved.Expiry, nil
+}
