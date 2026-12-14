@@ -170,21 +170,15 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		})
 	}
 
-	var premiumRows [][]gotgbot.InlineKeyboardButton
+	var premiumPages []autofilter.Files
 	if inputMessage.GetChat().Type == "private" {
 		var premiumErr error
-		premiumRows, premiumErr = premiumSearchRows(searchContext, bot, fromUser.Id, search)
+		premiumPages, premiumErr = premiumSearchPages(searchContext, fromUser.Id, search, options.GetMaxPerPage())
 		if premiumErr != nil {
 			_app.Log.Warn("premium search unavailable")
 		}
 	}
-	if len(files) == 0 && len(premiumRows) > 0 {
-		return bot.SendMessage(inputMessage.GetChat().Id, "Premium search results", &gotgbot.SendMessageOpts{
-			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: premiumRows},
-		})
-	}
-
-	if len(files) == 0 {
+	if len(files) == 0 && len(premiumPages) == 0 {
 		if search.audio == "" && search.year == "" {
 			suggestions, suggestErr := SuggestTitles(search.title)
 			if suggestErr == nil && len(suggestions) > 0 {
@@ -226,11 +220,11 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	}
 
 	var (
-		buttons  = make([][]gotgbot.InlineKeyboardButton, 0, len(files[0])+2)
+		buttons  = make([][]gotgbot.InlineKeyboardButton, 0, options.GetMaxPerPage()+2)
 		uniqueId = functions.RandString(15)
 	)
 
-	if !hasEpisodes(files) {
+	if len(premiumPages) == 0 && !hasEpisodes(files) {
         // Movie results open directly with approved Malayalam videos, then
         // separate subtitle documents. English claims require explicit labels.
         groups,groupErr:=directMovieGroupsFromDB(files)
@@ -251,7 +245,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             }
             buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config,originalLanguage)
         }
-    } else {
+    } else if len(premiumPages) == 0 {
         buttons = append(buttons, headerRow(uniqueId, 0))
         buttons = append(buttons, downloadHelpButton())
         buttons = append(buttons, filterButtons(uniqueId)...)
@@ -259,7 +253,14 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
         buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
     }
 
-	buttons = append(premiumRows, buttons...)
+	result := &autofilter.SearchResult{
+		UniqueId: uniqueId, Query: query, FromUser: fromUser.Id,
+		ChatID: inputMessage.GetChat().Id, OriginalLanguage: originalLanguage,
+		Files: files, PremiumFiles: premiumPages,
+	}
+	if len(premiumPages) > 0 {
+		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config)
+	}
 
 	text := format.KeyValueFormat(_app.Config.GetResultTemplate(), _app.BasicMessageValues(ctx, map[string]any{"query": query, "warn": warn}))
 
@@ -278,14 +279,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		maybeSendAdsGram(bot,ctx,fromUser.Id)
 	}
 
-	err = _app.Cache.Autofilter.Save(&autofilter.SearchResult{
-		UniqueId: uniqueId,
-		Query:    query,
-		FromUser: fromUser.Id,
-		ChatID:   ctx.EffectiveChat.Id,
-		OriginalLanguage: originalLanguage,
-		Files:    files,
-	})
+	err = _app.Cache.Autofilter.Save(result)
 	if err != nil {
 		_app.Log.Warn("autfilter: save cache failed", zap.Error(err), zap.String("query", query))
 	}
