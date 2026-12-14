@@ -40,7 +40,7 @@ func replyToForwardedMalayalam(bot *gotgbot.Bot, m *gotgbot.Message, text string
 }
 
 // ForwardedMalayalamKind recognizes videos and subtitle documents or archives.
-// Forwarding is an explicit manual assertion by the admin, not audio verification.
+// A forward is tagged only when the caption explicitly identifies Malayalam subtitles.
 func ForwardedMalayalamKind(name string,video bool) string{
  if captiontags.IsVideoUpload(name,video){return "video"}
  switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
@@ -55,7 +55,7 @@ func ForwardedMalayalamKind(name string,video bool) string{
 // second file or changes an existing download ID.
 func MarkForwardedMalayalam(bot *gotgbot.Bot,ctx *ext.Context)error{
  m:=ctx.Message
- if m==nil||m.From==nil||m.Chat.Type!="private"||m.ForwardOrigin==nil{return nil}
+ if m==nil||m.From==nil||m.Chat.Type!="private"||m.ForwardOrigin==nil||!captiontags.IsTagged(m.Caption){return nil}
  // Ordinary users must never be able to label a movie release.
  if !_app.AuthAdmin(ctx){return nil}
  origin,ok:=m.ForwardOrigin.(gotgbot.MessageOriginChannel)

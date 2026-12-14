@@ -54,15 +54,20 @@ func refreshForwardedMalayalamVideo(bot *gotgbot.Bot,m *gotgbot.Message,channels
  if err != nil {
   return err
  }
- if !captiontags.IsTagged(forwarded.Caption) {
-  _, err := m.Reply(bot, fmt.Sprintf("Caption metadata refreshed for %d indexed file(s).", refreshed), nil)
-  return err
- }
- linked,err:=_app.DB.SetMalayalamCaptionTagForMedia(uniqueID,name,size,true)
+ enabled:=captiontags.IsTagged(forwarded.Caption)
+ linked,err:=_app.DB.SetMalayalamCaptionTagForMedia(uniqueID,name,size,enabled)
  if err!=nil{
   _app.Log.Warn("manual Malayalam caption refresh failed",zap.Error(err))
   _,sendErr:=m.Reply(bot,"❌ Refresh failed while saving the caption tag. Please check the bot logs.",nil)
   return sendErr
+ }
+ if !enabled {
+  status:="No matching indexed video found. Check that this is the original forwarded video."
+  if refreshed>0 || linked>1 {
+   status=fmt.Sprintf("Malayalam Sub tag cleared for %s. Search again to refresh the results.",name)
+  }
+  _,err=m.Reply(bot,status,nil)
+  return err
  }
  // One result can be only the forwarded Telegram ID, without a matching
  // indexed record; don't misreport it as a movie-file success.
