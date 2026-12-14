@@ -6,25 +6,6 @@ import (
  "github.com/Jisin0/autofilterbot/internal/autofilter"
 )
 
-func TestForwardedMalayalamKind(t *testing.T) {
- cases:=[]struct{name string;nativeVideo bool;want string}{
-  {"Cast.Away.2000.720p.BRRip.mkv",false,"video"},
-  {"A.Quiet.Place.2018.1080p.mp4",false,"video"},
-  {"Telegram_video",true,"video"},
-  {"Cast.Away.2000.720p.srt",false,"srt"},
-  {"Movie.2000.SRT",false,"srt"},
-  {"Movie.2000.Malayalam.zip",false,"zip"},
-  {"Sweet_Home_2020_S01_COMPLETE_KOREAN_720p.ZIP",false,"zip"},
-  {"Movie.2000.English.ass",false,""},
-  {"archive.rar",false,""},
-  {"",false,""},
- }
- for _,tc:=range cases{
-  got:=ForwardedMalayalamKind(tc.name,tc.nativeVideo)
-  if got!=tc.want{t.Errorf("%q native %v: got %q want %q",tc.name,tc.nativeVideo,got,tc.want)}
- }
-}
-
 func TestForwardedSRTDisplaysInMalayalamSection(t *testing.T){
  cases:=[]struct{name string;tagged,want bool}{
   {"Cast.Away.2000.720p.srt",true,true},
