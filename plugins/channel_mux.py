@@ -323,6 +323,13 @@ async def process_job(client, video, subtitle):
             await status.edit(f"Delivered to channel\n{DESTINATION_LINK}/{sent.id}")
         except RPCError:
             logger.warning("Could not update the delivered channel mux status.")
+    except asyncio.CancelledError:
+        state = "sending" if sending else "processing"
+        changes = {"lease_until": datetime.now(UTC)} if sending else {"state": "pending"}
+        await asyncio.to_thread(
+            posts.update_one, {**key, "state": state}, {"$set": changes},
+        )
+        raise
     except FloodWait as exc:
         until = await save_cooldown(exc)
         if not sending:
@@ -368,3 +375,16 @@ async def channel_mux_worker(client):
         except Exception:
             logger.exception("Channel mux worker could not access its queue.")
         await asyncio.sleep(15)
+
+
+async def pause_and_stop_channel_mux(client):
+    await asyncio.to_thread(
+        settings.update_one, {"_id": SOURCE}, {"$set": {"enabled": False}}, upsert=True,
+    )
+    worker = getattr(client, "channel_mux_task", None)
+    if worker is not None:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        if client.channel_mux_task is not worker:
+            return
+    client.channel_mux_task = asyncio.create_task(channel_mux_worker(client))

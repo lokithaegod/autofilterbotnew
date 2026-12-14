@@ -88,7 +88,9 @@ class MergeBot(Client):
         try:
             self.set_bot_commands(BOT_MENU, scope=BotCommandScopeAllPrivateChats())
             self.set_bot_commands(
-                [*BOT_MENU, BotCommand("channelmux", "Turn channel muxing on or off and check status")],
+                [*BOT_MENU, BotCommand("channelmux", "Turn channel muxing on or off and check status"),
+                 BotCommand("dmmux", "Mux private batches to Muxed files"),
+                 BotCommand("cancelall", "Stop active muxes and pause channel muxing")],
                 scope=BotCommandScopeChat(chat_id=int(Config.OWNER)),
             )
         except Exception:
@@ -293,12 +295,36 @@ async def batch_subtitles_handler(c: Client, m: Message):
 async def direct_mux_handler(c: Client, m: Message):
     if m.from_user.id != int(Config.OWNER):
         return
-    from plugins.batch_subtitles import cancel_direct_batch, start_batch
+    from plugins.batch_subtitles import cancel_direct_batch, direct_batch_action, start_batch
 
-    if m.command[0].lower() == "dmmuxcancel" or m.command[1:] == ["cancel"]:
+    args = m.command[1:]
+    if m.command[0].lower() == "dmmuxcancel" or args == ["cancel"]:
         await m.reply_text(await cancel_direct_batch(m.from_user.id))
-    else:
+    elif args in (["review"], ["approve"]):
+        await direct_batch_action(c, m, UserSettings(m.from_user.id, m.from_user.first_name), args[0])
+    elif not args:
         await start_batch(m, direct=True)
+    else:
+        await m.reply_text("Use /dmmux, /dmmux review, /dmmux approve, or /dmmuxcancel.")
+
+
+@mergeApp.on_message(filters.command(["cancelall", "cancel"]) & filters.private)
+async def cancel_all_muxes_handler(c: Client, m: Message):
+    if m.from_user.id != int(Config.OWNER):
+        return
+    from helpers.media_cleanup import cancel_manual_muxes
+    from plugins.batch_subtitles import cancel_all_batches
+    from plugins.channel_mux import pause_and_stop_channel_mux
+
+    await asyncio.gather(
+        pause_and_stop_channel_mux(c),
+        cancel_manual_muxes(),
+        cancel_all_batches(),
+    )
+    await m.reply_text(
+        "Active muxes stopped. Channel mux is paused. Files already posted remain in the channel."
+        "\nUse /channelmux on to resume the saved channel queue."
+    )
 
 
 @mergeApp.on_message(

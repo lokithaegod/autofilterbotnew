@@ -14,7 +14,7 @@ from pyromod.listen import Client
 
 from helpers import database
 from helpers.display_progress import stage_progress
-from helpers.media_cleanup import media_job
+from helpers.media_cleanup import media_job, run_manual_mux
 from helpers.output_name import output_name, suggested_name
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, preview_subtitle_tracks, subtitle_preview
 from helpers.utils import UserSettings
@@ -287,7 +287,7 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             active_subtitle_muxes.add(user_id)
             try:
                 await cb.answer("Starting the full mux.")
-                await mergeSub(c, cb, filename, remove_tracks=tuple(sorted(removed)))
+                await run_manual_mux(mergeSub(c, cb, filename, remove_tracks=tuple(sorted(removed))))
             finally:
                 active_subtitle_muxes.discard(user_id)
             return
@@ -435,9 +435,9 @@ async def callback_handler(c: Client, cb: CallbackQuery):
                 return
             new_file_name = f"downloads/{cb.from_user.id}/{name}"
             if user.merge_mode == 1:
-                await mergeNow(c, cb, new_file_name)
+                await run_manual_mux(mergeNow(c, cb, new_file_name))
             elif user.merge_mode == 2:
-                await mergeAudio(c, cb, new_file_name)
+                await run_manual_mux(mergeAudio(c, cb, new_file_name))
             elif user.merge_mode == 3:
                 await request_subtitle_approval(c, cb)
             return
@@ -447,9 +447,9 @@ async def callback_handler(c: Client, cb: CallbackQuery):
                 f"downloads/{cb.from_user.id}/{await proposed_name(c, cb)}"
             )
             if user.merge_mode == 1:
-                await mergeNow(c, cb, new_file_name)
+                await run_manual_mux(mergeNow(c, cb, new_file_name))
             elif user.merge_mode == 2:
-                await mergeAudio(c, cb, new_file_name)
+                await run_manual_mux(mergeAudio(c, cb, new_file_name))
             elif user.merge_mode == 3:
                 await request_subtitle_approval(c, cb)
 

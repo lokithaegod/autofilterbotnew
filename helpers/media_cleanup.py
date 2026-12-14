@@ -10,6 +10,7 @@ import time
 MAX_AGE = 24 * 60 * 60
 logger = logging.getLogger(__name__)
 active_media_jobs = Counter()
+active_manual_muxes = set()
 DOWNLOADS = Path("downloads")
 
 
@@ -25,6 +26,26 @@ def media_job(handler):
             if not active_media_jobs[user_id]:
                 del active_media_jobs[user_id]
     return protected
+
+
+async def run_manual_mux(operation):
+    task = asyncio.create_task(operation)
+    active_manual_muxes.add(task)
+    try:
+        result, = await asyncio.gather(task, return_exceptions=True)
+        if isinstance(result, Exception):
+            raise result
+        return result
+    finally:
+        active_manual_muxes.discard(task)
+
+
+async def cancel_manual_muxes():
+    tasks = tuple(task for task in active_manual_muxes if not task.done())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    return len(tasks)
 
 
 def remove_expired_media(folder=DOWNLOADS, now=None):

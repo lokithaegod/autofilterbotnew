@@ -53,19 +53,21 @@ async def start_batch(message, *, direct=False):
         "Send movie or episode videos and their subtitles, then tap Review batch."
         if direct else "Send episode videos and matching subtitle files, then tap Review batch."
     )
-    control = await message.reply_text(instructions)
+    if direct:
+        instructions += "\nCommands: /dmmux review, /dmmux approve, /dmmuxcancel."
+    control = await message.reply_text(
+        instructions,
+        reply_markup=controls(("Review batch", "review"), ("Cancel All" if direct else "Cancel batch", "cancel")),
+    )
     if user_id in batches:
         await control.delete()
         return
     batches[user_id] = Batch(control.id, direct=direct)
-    await control.edit_reply_markup(controls(
-        ("Review batch", "review"), ("Cancel All" if direct else "Cancel batch", "cancel"),
-    ))
 
 
-async def cancel_direct_batch(user_id):
+async def cancel_direct_batch(user_id, *, any_batch=False):
     batch = batches.get(user_id)
-    if batch is None or not batch.direct:
+    if batch is None or (not batch.direct and not any_batch):
         return "No direct mux batch is open."
     if batch.stage == "cancelling":
         return "Cancellation is already in progress."
@@ -76,6 +78,10 @@ async def cancel_direct_batch(user_id):
     if batches.get(user_id) is batch:
         batches.pop(user_id)
     return "Batch cancelled. Files already posted remain in Muxed files."
+
+
+async def cancel_all_batches():
+    await asyncio.gather(*(cancel_direct_batch(user_id, any_batch=True) for user_id in tuple(batches)))
 
 
 async def collect_batch_file(message):
@@ -252,6 +258,45 @@ async def run_direct_batch(client, status, batch, user):
             batches.pop(user.user_id)
 
 
+async def direct_batch_action(client, message, user, action):
+    batch = batches.get(user.user_id)
+    if batch is None or not batch.direct:
+        await message.reply_text("Open a direct batch with /dmmux first.")
+        return
+    if action == "review" and batch.stage in ("collect", "approve"):
+        pairs, issues = match_direct_files(batch.files.values())
+        batch.pairs = pairs
+        batch.stage = "approve" if pairs else "collect"
+        lines = [f"{video[1][:180]} → {sub[1][:180]}" for _, video, sub in pairs]
+        if issues:
+            lines.extend(["Files that will be skipped", *issues])
+        await send_summary(message, lines)
+        if batches.get(user.user_id) is batch and batch.stage == "approve":
+            control = await message.reply_text(
+                f"Approve to mux {len(pairs)} file(s), or send /dmmux approve.",
+                reply_markup=controls(("Approve batch", "approve"), ("Cancel All", "cancel")),
+            )
+            if batches.get(user.user_id) is batch and batch.stage == "approve":
+                batch.control = control.id
+        elif not pairs:
+            await message.reply_text("No unambiguous video and subtitle pairs yet.")
+    elif action == "approve" and batch.stage == "approve":
+        batch.stage = "running"
+        try:
+            status = await message.reply_text(
+                "Starting batch mux…", reply_markup=controls(("Cancel All", "cancel")),
+            )
+        except Exception:
+            if batches.get(user.user_id) is batch and batch.stage == "running":
+                batch.stage = "approve"
+            raise
+        if batches.get(user.user_id) is batch and batch.stage == "running":
+            batch.control = status.id
+            batch.task = asyncio.create_task(run_direct_batch(client, status, batch, user))
+    else:
+        await message.reply_text("Send /dmmux review before approving, or /dmmuxcancel to stop.")
+
+
 async def batch_callback(client, callback, user):
     status = callback.message
     user_id = callback.from_user.id
@@ -260,17 +305,21 @@ async def batch_callback(client, callback, user):
         await callback.answer("This batch has expired.", show_alert=True)
         return
     action = callback.data.split(":", 1)[1]
-    if action == "cancel" and batch.direct:
-        result = await cancel_direct_batch(user_id)
-        await callback.answer()
-        await status.edit(result)
-    elif action == "cancel" and batch.stage in ("collect", "choice", "approve"):
+    if batch.direct:
+        if action == "cancel":
+            result = await cancel_direct_batch(user_id)
+            await callback.answer()
+            await status.edit(result)
+        else:
+            await callback.answer()
+            await direct_batch_action(client, status, user, action)
+        return
+    if action == "cancel" and batch.stage in ("collect", "choice", "approve"):
         batches.pop(user_id)
         await callback.answer()
         await status.edit("Batch cancelled.")
     elif action == "review" and batch.stage == "collect":
-        matcher = match_direct_files if batch.direct else match_episodes
-        pairs, issues = matcher(batch.files.values())
+        pairs, issues = match_episodes(batch.files.values())
         if not pairs:
             await callback.answer("No unambiguous pairs yet.", show_alert=True)
             if issues:
@@ -278,20 +327,12 @@ async def batch_callback(client, callback, user):
             return
         batch.pairs, batch.stage = pairs, "reviewing"
         await callback.answer()
-        lines = ["Matched files" if batch.direct else "Matched episodes"]
-        if batch.direct:
-            lines.extend(f"{video[1][:180]} → {sub[1][:180]}" for _, video, sub in pairs)
-        else:
-            lines.extend(f"{episode} · {video[1][:180]} → {sub[1][:180]}" for episode, video, sub in pairs)
+        lines = ["Matched episodes"]
+        lines.extend(f"{episode} · {video[1][:180]} → {sub[1][:180]}" for episode, video, sub in pairs)
         if issues:
             lines.extend(["", "Files that will be skipped", *issues])
         await send_summary(status, lines)
         if batches.get(user_id) is not batch:
-            return
-        if batch.direct:
-            batch.stage = "approve"
-            await status.edit(f"Approve to mux {len(pairs)} file(s) and post them to Muxed files.",
-                              reply_markup=controls(("Approve batch", "approve"), ("Cancel All", "cancel")))
             return
         batch.stage = "choice"
         await status.edit("Choose whether to create one sample from the first matched episode.",
@@ -313,16 +354,15 @@ async def batch_callback(client, callback, user):
                           reply_markup=controls(("Approve batch", "approve"), ("Cancel batch", "cancel")))
     elif action == "approve" and batch.stage == "approve":
         batch.stage = "running"
-        if batch.direct:
-            await callback.answer("Starting batch mux.")
-            await status.edit("Starting batch mux…", reply_markup=controls(("Cancel All", "cancel")))
-            if batches.get(user_id) is batch and batch.stage == "running":
-                batch.task = asyncio.create_task(run_direct_batch(client, status, batch, user))
-            return
         try:
             await callback.answer("Starting batch mux.")
-            await mux_batch(client, status, batch.pairs, user)
+            if batches.get(user_id) is batch and batch.stage == "running":
+                batch.task = asyncio.create_task(mux_batch(client, status, batch.pairs, user))
+                result, = await asyncio.gather(batch.task, return_exceptions=True)
+                if isinstance(result, Exception):
+                    raise result
         finally:
-            batches.pop(user_id, None)
+            if batches.get(user_id) is batch and batch.stage != "cancelling":
+                batches.pop(user_id)
     else:
         await callback.answer("This batch action is no longer available.", show_alert=True)
