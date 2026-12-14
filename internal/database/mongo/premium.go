@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -103,16 +105,8 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, ap
 		if err != nil || !approve {
 			return resolved, err
 		}
-		var membership struct {
-			ExpiresAt time.Time `bson:"expires_at"`
-		}
-		base := bson.M{"$max": bson.A{now, "$expires_at"}}
-		update := mongo.Pipeline{
-			{{Key: "$set", Value: bson.M{"expires_at": bson.M{"$add": bson.A{base, premiumDuration.Milliseconds()}}}}},
-		}
-		err = c.db.Collection("PremiumMemberships").FindOneAndUpdate(sc, bson.M{"_id": resolved.UserID},
-			update, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&membership)
-		resolved.Expiry = membership.ExpiresAt
+		expiry, err := c.extendPremiumMembership(sc, resolved.UserID, now)
+		resolved.Expiry = expiry
 		return resolved, err
 	})
 	if err != nil {
@@ -120,4 +114,54 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, ap
 	}
 	resolved := result.(resolution)
 	return resolved.UserID, resolved.Expiry, nil
+}
+
+func (c *Client) extendPremiumMembership(ctx context.Context, userID int64, now time.Time) (time.Time, error) {
+	var membership struct {
+		ExpiresAt time.Time `bson:"expires_at"`
+	}
+	base := bson.M{"$max": bson.A{now, "$expires_at"}}
+	update := mongo.Pipeline{
+		{{Key: "$set", Value: bson.M{"expires_at": bson.M{"$add": bson.A{base, premiumDuration.Milliseconds()}}}}},
+	}
+	err := c.db.Collection("PremiumMemberships").FindOneAndUpdate(ctx, bson.M{"_id": userID},
+		update, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&membership)
+	return membership.ExpiresAt, err
+}
+
+func (c *Client) IssueShareablePremiumCode(ctx context.Context, label string) (string, error) {
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	code := label + "-" + base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random[:])
+	_, err := c.db.Collection("PremiumShareableCodes").InsertOne(ctx, bson.M{
+		"_id": premiumCodeHash(strings.ToLower(code)), "issued_at": time.Now(),
+	})
+	if err != nil {
+		return "", err
+	}
+	return code, nil
+}
+
+// ClaimShareablePremiumCode grants the first claimant access exactly once.
+func (c *Client) ClaimShareablePremiumCode(ctx context.Context, userID int64, code string, now time.Time) (time.Time, error) {
+	session, err := c.client.StartSession()
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer session.EndSession(ctx)
+	result, err := session.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
+		claim, err := c.db.Collection("PremiumShareableCodes").UpdateOne(sc,
+			bson.M{"_id": premiumCodeHash(strings.ToLower(code)), "claimed_by": bson.M{"$exists": false}},
+			bson.M{"$set": bson.M{"claimed_by": userID, "claimed_at": now}})
+		if err != nil || claim.MatchedCount == 0 {
+			return time.Time{}, err
+		}
+		return c.extendPremiumMembership(sc, userID, now)
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return result.(time.Time), nil
 }

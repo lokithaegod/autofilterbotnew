@@ -59,7 +59,14 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 			return nil
 		}
 		if len(args) != 2 {
-			return reply("Usage: /premiumcode <subscriber Telegram user ID>")
+			return reply("Usage: /premiumcode Codemux1 or /premiumcode <subscriber Telegram user ID>")
+		}
+		if shareablePremiumLabel.MatchString(args[1]) {
+			code, err := _app.DB.IssueShareablePremiumCode(work, args[1])
+			if err != nil {
+				return err
+			}
+			return reply("One-time premium code. Send it privately to one subscriber. The first account to redeem it gets 30 days.\n\n/redeem " + code)
 		}
 		userID, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil || userID <= 0 {
@@ -71,10 +78,19 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		return reply(fmt.Sprintf("One-time code for Telegram user %d. Send this privately to that subscriber.\n\n/redeem %s", userID, code))
 	case "/redeem":
-		if len(args) != 2 || len(args[1]) != 32 {
+		if len(args) != 2 {
 			return reply("Usage: /redeem <premium code>")
 		}
-		expiry, err := _app.DB.RedeemPremiumCode(work, msg.From.Id, strings.ToLower(args[1]), now)
+		var expiry time.Time
+		var err error
+		switch {
+		case shareablePremiumCode.MatchString(args[1]):
+			expiry, err = _app.DB.ClaimShareablePremiumCode(work, msg.From.Id, args[1], now)
+		case len(args[1]) == 32:
+			expiry, err = _app.DB.RedeemPremiumCode(work, msg.From.Id, strings.ToLower(args[1]), now)
+		default:
+			return reply("Usage: /redeem <premium code>")
+		}
 		if err != nil {
 			return err
 		}
@@ -98,6 +114,9 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 func premiumExpiryText(expiry time.Time) string {
 	return expiry.In(time.FixedZone("IST", (5*60+30)*60)).Format("02 Jan 2006 at 15:04 MST")
 }
+
+var shareablePremiumLabel = regexp.MustCompile(`(?i)^codemux[0-9]{1,9}$`)
+var shareablePremiumCode = regexp.MustCompile(`(?i)^codemux[0-9]{1,9}-[a-z2-7]{13}$`)
 
 var premiumReference = regexp.MustCompile(`^[0-9]{12}$`)
 
