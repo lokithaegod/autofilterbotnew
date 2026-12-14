@@ -98,7 +98,7 @@ async def collect_batch_file(message):
     if ext not in SUBTITLE_VIDEO_EXTENSIONS and ext not in SUBTITLE_EXTENSIONS:
         await message.reply_text("Send a supported video, SRT, or ASS file.")
         return True
-    identity = (media.file_unique_id or message.id) if batch.direct else message.id
+    identity = media.file_unique_id or message.id
     batch.files.setdefault(identity, (message, name, ext in SUBTITLE_EXTENSIONS))
     if not batch.direct:
         await message.reply_text(f"Added to batch ({len(batch.files)} files).")
@@ -119,10 +119,19 @@ def match_episodes(files):
     pairs = []
     for (season, episode), (videos, subtitles) in sorted(groups.items()):
         label = f"S{season:02d}E{episode:02d}"
-        if len(videos) == len(subtitles) == 1:
-            pairs.append((label, videos[0], subtitles[0]))
-        else:
-            issues.append(f"{label} · {len(videos)} video(s), {len(subtitles)} subtitle file(s)")
+        if videos and len(subtitles) == 1:
+            subtitle = subtitles[0]
+            if len(videos) == 1:
+                pairs.append((label, videos[0], subtitle))
+                continue
+            video_keys = {media_key(video[1]) for video in videos}
+            subtitle_key = media_key(subtitle[1], subtitle=True)
+            if len(video_keys) == 1 and None not in video_keys and (
+                subtitle_key is None or subtitle_key in video_keys
+            ):
+                pairs.extend((label, video, subtitle) for video in videos)
+                continue
+        issues.append(f"{label} · {len(videos)} video(s), {len(subtitles)} subtitle file(s)")
     return pairs, issues
 
 
