@@ -12,7 +12,8 @@ type SearchResult struct {
 	ChatID           int64  `json:"chat_id,omitempty"`
 	OriginalLanguage string `json:"original_language,omitempty"`
 	// Files are the files fetched from the database.
-	Files []Files `json:"files,omitempty"`
+	Files        []Files `json:"files,omitempty"`
+	PremiumFiles []Files `json:"premium_files,omitempty"`
 }
 
 // SelectFile sets the IsSelected field of the file on given page.

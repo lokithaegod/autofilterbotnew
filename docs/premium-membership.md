@@ -21,7 +21,7 @@ this bot. The cards fall back to text if no photo is configured.
 New premium uploads go to a dedicated catalog. Admins can use `/index` with
 the original premium-channel post links to import history. Private search
 shows matching premium files above free results when membership is active.
-The first ten premium results are shown per search. Search a specific title,
+Premium results use the normal page size and appear before free pages. Search a specific title,
 season, or episode to narrow a larger result set.
 
 Before release, verify a current subscriber can redeem or be approved and

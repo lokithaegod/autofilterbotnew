@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"strconv"
+	"time"
 
 	"github.com/Jisin0/autofilterbot/pkg/callbackdata"
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -43,6 +45,26 @@ func Navigate(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
+	if pageIndex < 0 && len(r.PremiumFiles) > 0 {
+		premiumPage := -(pageIndex + 1)
+		if c.Message == nil || c.Message.GetChat().Type != "private" || c.Message.GetChat().Id != r.ChatID || premiumPage >= len(r.PremiumFiles) {
+			_, err := c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Result page not found.", ShowAlert: true})
+			return err
+		}
+		work, cancel := context.WithTimeout(_app.Ctx, 5*time.Second)
+		defer cancel()
+		expiry, err := _app.DB.PremiumExpiry(work, c.From.Id)
+		if err != nil || !expiry.After(time.Now()) {
+			_, answerErr := c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Active premium membership is required.", ShowAlert: true})
+			return answerErr
+		}
+		_, _ = c.Answer(bot, nil)
+		_, _, err = c.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{
+			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: premiumSearchKeyboard(r, premiumPage, bot.Username, _app.Config)},
+		})
+		return err
+	}
+
 	files := r.Files
 
 	if pageIndex < 0 || pageIndex > len(files)-1 {
@@ -59,12 +81,12 @@ func Navigate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	)
 
 	if !hasEpisodes(files) {
-        buttons=append(buttons,[]gotgbot.InlineKeyboardButton{{Text:"🎬 Movie cards",CallbackData:cardsCallback(r.UniqueId,0)}})
-    }
+		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: "🎬 Movie cards", CallbackData: cardsCallback(r.UniqueId, 0)}})
+	}
 	buttons = append(buttons, headerRow(r.UniqueId, pageIndex))
 	buttons = append(buttons, filterButtons(r.UniqueId)...)
-	buttons = append(buttons, searchFileRows(r.UniqueId,r.OriginalLanguage,pageFiles,pageIndex==len(files)-1,chatId,bot.Username,_app.Config)...)
-	buttons = append(buttons, footerRow(r.UniqueId, pageIndex, len(files)))
+	buttons = append(buttons, searchFileRows(r.UniqueId, r.OriginalLanguage, pageFiles, pageIndex == len(files)-1, chatId, bot.Username, _app.Config)...)
+	buttons = append(buttons, premiumAwareFooter(r, len(r.PremiumFiles)+pageIndex))
 
 	_, _, err = c.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{
 		ChatId:    chatId,
