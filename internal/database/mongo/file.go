@@ -15,6 +15,9 @@ import (
 )
 
 func (c *Client) SaveFile(f *model.File) error {
+	if f.ChatId == model.PremiumChannelID {
+		return c.savePremiumFile(f)
+	}
 	// Find any with matching file_id
 	byID := fileIdFilter(f.FileId)
 	if err := c.fileCollection.FindOne(c.ctx, byID).Err(); err != mongo.ErrNoDocuments {
@@ -206,7 +209,7 @@ func fileSearchFilter(query string) bson.D {
 }
 
 func (c *Client) SearchFiles(query string) (database.Cursor, error) {
-	return c.fileCollection.Find(context.Background(), fileSearchFilter(query),
+	return c.fileCollection.Find(context.Background(), bson.M{"$and": bson.A{fileSearchFilter(query), visibleFiles()}},
 		options.Find().SetSort(bson.M{"time": -1}).SetLimit(500))
 }
 

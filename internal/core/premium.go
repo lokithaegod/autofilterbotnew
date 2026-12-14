@@ -1,0 +1,179 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+)
+
+func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
+	msg := ctx.Message
+	if msg == nil || msg.From == nil || msg.Chat.Type != "private" {
+		return nil
+	}
+	reply := func(text string) error {
+		_, err := msg.Reply(bot, text, nil)
+		return err
+	}
+	work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
+	defer cancel()
+	args := ctx.Args()
+	command, _, _ := strings.Cut(strings.ToLower(args[0]), "@")
+	now := time.Now()
+	switch command {
+	case "/premiumrequest":
+		if len(args) != 2 || !premiumReference.MatchString(args[1]) {
+			return reply("Send /premiumrequest followed by your 12-digit transaction reference.")
+		}
+		accepted, err := _app.DB.SubmitPremiumRequest(work, msg.From.Id, args[1])
+		if err != nil {
+			return err
+		}
+		if !accepted {
+			return reply("This transaction reference cannot be submitted again.")
+		}
+		var delivered bool
+		for _, admin := range _app.Admins {
+			text := fmt.Sprintf("New Premium Request\nSubscriber: %s\nUPI reference: %s", msg.From.FirstName, args[1])
+			_, err := bot.SendMessage(admin, text, &gotgbot.SendMessageOpts{
+				ReplyMarkup: premiumButtons(
+					gotgbot.InlineKeyboardButton{Text: "Approve 30 Days", CallbackData: "premium|approve|" + args[1]},
+					gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + args[1]},
+				),
+			})
+			delivered = delivered || err == nil
+		}
+		if !delivered {
+			return reply("Your request was saved, but the admin notification failed. Send the same command to retry.")
+		}
+		return reply("Request received. The admin will verify your payment.")
+	case "/premiumcode":
+		if !privateAdminOnly(bot, ctx) {
+			return nil
+		}
+		if len(args) != 2 {
+			return reply("Usage: /premiumcode <subscriber Telegram user ID>")
+		}
+		userID, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil || userID <= 0 {
+			return reply("Enter the subscriber’s numeric Telegram user ID.")
+		}
+		code, err := _app.DB.IssuePremiumCode(work, userID)
+		if err != nil {
+			return err
+		}
+		return reply(fmt.Sprintf("One-time code for Telegram user %d. Send this privately to that subscriber.\n\n/redeem %s", userID, code))
+	case "/redeem":
+		if len(args) != 2 || len(args[1]) != 32 {
+			return reply("Usage: /redeem <premium code>")
+		}
+		expiry, err := _app.DB.RedeemPremiumCode(work, msg.From.Id, strings.ToLower(args[1]), now)
+		if err != nil {
+			return err
+		}
+		if expiry.IsZero() {
+			return reply("This code is invalid, has been used, or belongs to a different Telegram account.")
+		}
+		return sendPremiumCard(bot, msg.Chat.Id, "Premium is active\nValid until "+premiumExpiryText(expiry), "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
+	default:
+		expiry, err := _app.DB.PremiumExpiry(work, msg.From.Id)
+		if err != nil {
+			return err
+		}
+		if !expiry.After(now) {
+			return sendPremiumCard(bot, msg.Chat.Id, "Premium Membership\n30 days of access", "PREMIUM_REQUEST_PHOTO",
+				premiumButtons(gotgbot.InlineKeyboardButton{Text: "Request Premium", CallbackData: "premium|request"}))
+		}
+		return sendPremiumCard(bot, msg.Chat.Id, "Premium is active\nValid until "+premiumExpiryText(expiry), "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
+	}
+}
+
+func premiumExpiryText(expiry time.Time) string {
+	return expiry.In(time.FixedZone("IST", (5*60+30)*60)).Format("02 Jan 2006 at 15:04 MST")
+}
+
+var premiumReference = regexp.MustCompile(`^[0-9]{12}$`)
+
+func premiumButtons(buttons ...gotgbot.InlineKeyboardButton) gotgbot.InlineKeyboardMarkup {
+	rows := make([][]gotgbot.InlineKeyboardButton, 0, len(buttons))
+	for _, button := range buttons {
+		rows = append(rows, []gotgbot.InlineKeyboardButton{button})
+	}
+	return gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func sendPremiumCard(bot *gotgbot.Bot, chatID int64, caption, photoEnv string, buttons gotgbot.InlineKeyboardMarkup) error {
+	if photo := strings.TrimSpace(os.Getenv(photoEnv)); photo != "" {
+		if _, err := bot.SendPhoto(chatID, gotgbot.InputFileByID(photo), &gotgbot.SendPhotoOpts{
+			Caption: caption, ReplyMarkup: buttons,
+		}); err == nil {
+			return nil
+		}
+	}
+	_, err := bot.SendMessage(chatID, caption, &gotgbot.SendMessageOpts{ReplyMarkup: buttons})
+	return err
+}
+
+func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
+	cb := ctx.CallbackQuery
+	if cb == nil || cb.Message == nil || cb.Message.GetChat().Type != "private" {
+		return nil
+	}
+	parts := strings.Split(cb.Data, "|")
+	if len(parts) == 2 && parts[1] == "search" {
+		_, _ = cb.Answer(bot, nil)
+		_, err := bot.SendMessage(cb.From.Id, "Send a movie or series name to search.", nil)
+		return err
+	}
+	if len(parts) == 2 && parts[1] == "request" {
+		_, _ = cb.Answer(bot, nil)
+		_, err := bot.SendMessage(cb.From.Id, "Already paid? Send /premiumrequest followed by your 12-digit transaction reference.", nil)
+		return err
+	}
+	if len(parts) != 3 || !premiumReference.MatchString(parts[2]) ||
+		(parts[1] != "approve" && parts[1] != "decline") || !privateAdminOnly(bot, ctx) {
+		return nil
+	}
+	_, _ = cb.Answer(bot, nil)
+	work, cancel := context.WithTimeout(_app.Ctx, 15*time.Second)
+	defer cancel()
+	approve := parts[1] == "approve"
+	userID, expiry, err := _app.DB.ResolvePremiumRequest(work, parts[2], approve, time.Now())
+	if err != nil {
+		_, sendErr := bot.SendMessage(cb.From.Id, "Could not confirm the decision. Tap again to check.", nil)
+		return sendErr
+	}
+	if userID == 0 {
+		_, err := bot.SendMessage(cb.From.Id, "This request has already been handled.", nil)
+		return err
+	}
+	status := "Premium request declined."
+	if approve {
+		status = "Premium is active\nValid until " + premiumExpiryText(expiry)
+	}
+	var deliveryErr error
+	if approve {
+		deliveryErr = sendPremiumCard(bot, userID, status, "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
+	} else {
+		_, deliveryErr = bot.SendMessage(userID, status, nil)
+	}
+	_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{})
+	if deliveryErr != nil {
+		status += "\nThe decision was saved, but Telegram could not notify the subscriber."
+	}
+	_, err = bot.SendMessage(cb.From.Id, status, nil)
+	return err
+}
+
+func premiumActiveButtons() gotgbot.InlineKeyboardMarkup {
+	return premiumButtons(
+		gotgbot.InlineKeyboardButton{Text: "Search Files", CallbackData: "premium|search"},
+	)
+}
