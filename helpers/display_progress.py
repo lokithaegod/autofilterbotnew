@@ -117,7 +117,7 @@ class Progress:
                 logger.info(ou)
 
 
-def stage_progress(message, label, *, unit="time", transfer_details=False):
+def stage_progress(message, label, *, unit="time", transfer_details=False, edit_interval=3):
     next_edit = 0.0
     last_text = None
     last_update = time.monotonic()
@@ -145,12 +145,12 @@ def stage_progress(message, label, *, unit="time", transfer_details=False):
         text = f"{label}\n{status}"
         if text == last_text:
             return
-        next_edit = now + 3
+        next_edit = now + edit_interval
         last_text = text
         try:
             await message.edit(text, parse_mode=None)
         except FloodWait as exc:
-            next_edit = now + max(3, exc.value)
+            next_edit = now + max(edit_interval, exc.value)
         except (RPCError, OSError):
             pass
 

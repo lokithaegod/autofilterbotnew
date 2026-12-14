@@ -10,7 +10,7 @@ from uuid import uuid4
 from PIL import Image
 from pymongo import ReturnDocument
 from pyrogram import Client, enums, filters
-from pyrogram.errors import RPCError
+from pyrogram.errors import FloodWait, RPCError
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
@@ -157,9 +157,11 @@ def channel_status():
 
 
 def claim_job():
-    if not settings.find_one({"_id": SOURCE, "enabled": True}):
-        return None
     now = datetime.now(UTC)
+    if not settings.find_one({
+        "_id": SOURCE, "enabled": True, "cooldown_until": {"$not": {"$gt": now}},
+    }):
+        return None
     eligible = {"$or": [
         {"state": "pending", "retry_at": {"$not": {"$gt": now}}},
         {"state": "processing", "lease_until": {"$lte": now}},
@@ -217,7 +219,7 @@ async def download_post(client, post, folder, role, status):
     partial = path.with_name(path.name + ".partial")
     result = await client.download_media(
         message, file_name=str(partial),
-        progress=stage_progress(status, f"Downloading {role}…", unit="bytes", transfer_details=True),
+        progress=stage_progress(status, f"Downloading {role}…", unit="bytes", transfer_details=True, edit_interval=15),
     )
     if not result:
         raise ValueError("The source download failed.")
@@ -242,9 +244,20 @@ async def channel_thumbnail(client, folder):
             image.thumbnail((320, 320))
             image.convert("RGB").save(thumbnail, "JPEG", quality=85, optimize=True)
         return str(thumbnail) if thumbnail.stat().st_size < 200_000 else None
+    except FloodWait:
+        raise
     except (OSError, ValueError, RPCError):
         logger.warning("Could not prepare the owner's channel mux thumbnail.")
         return None
+
+
+async def save_cooldown(error):
+    until = datetime.now(UTC) + timedelta(seconds=max(1, error.value))
+    await asyncio.to_thread(
+        settings.update_one, {"_id": SOURCE}, {"$max": {"cooldown_until": until}},
+    )
+    logger.warning("Telegram rate limited channel mux until %s.", until.isoformat())
+    return until
 
 
 async def process_job(client, video, subtitle):
@@ -260,8 +273,16 @@ async def process_job(client, video, subtitle):
             parse_mode=enums.ParseMode.DISABLED,
         )
 
+        status_cooldown = None
+
         async def edit_status(text, **_kwargs):
-            return await message.edit(f"{heading}\n\n{text}", parse_mode=enums.ParseMode.DISABLED)
+            nonlocal status_cooldown
+            if status_cooldown and datetime.now(UTC) < status_cooldown:
+                return
+            try:
+                return await message.edit(f"{heading}\n\n{text}", parse_mode=enums.ParseMode.DISABLED)
+            except FloodWait as exc:
+                status_cooldown = await save_cooldown(exc)
 
         status = SimpleNamespace(edit=edit_status)
         folder.mkdir(parents=True, exist_ok=True)
@@ -284,7 +305,7 @@ async def process_job(client, video, subtitle):
         sent = await client.send_document(
             DESTINATION_CHANNEL_ID, str(output), thumb=thumbnail,
             caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
-            progress=stage_progress(status, "Uploading MKV…", unit="bytes", transfer_details=True),
+            progress=stage_progress(status, "Uploading MKV…", unit="bytes", transfer_details=True, edit_interval=15),
         )
         if not sent:
             raise ValueError("Telegram did not confirm the upload.")
@@ -302,6 +323,13 @@ async def process_job(client, video, subtitle):
             await status.edit(f"Delivered to channel\n{DESTINATION_LINK}/{sent.id}")
         except RPCError:
             logger.warning("Could not update the delivered channel mux status.")
+    except FloodWait as exc:
+        until = await save_cooldown(exc)
+        if not sending:
+            await asyncio.to_thread(
+                posts.update_one, {**key, "state": "processing"},
+                {"$set": {"state": "pending", "retry_at": until}},
+            )
     except FileTooLarge as exc:
         await asyncio.to_thread(posts.update_one, key, {"$set": {"state": "oversized"}})
         if folder.exists():
