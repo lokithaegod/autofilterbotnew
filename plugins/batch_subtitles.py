@@ -25,6 +25,7 @@ from helpers.utils import UserSettings
 
 logger = logging.getLogger(__name__)
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
+EPISODE_ONLY = re.compile(r"(?i)(?<![a-z0-9])e(\d{1,4})(?![a-z0-9])")
 EPISODE_RANGE = re.compile(r"(?i)e\d{1,4}(?:[ ._]*-?[ ._]*e\d|[ ._]*-\d{1,4}(?![a-z0-9]))")
 batches = {}
 
@@ -108,12 +109,29 @@ async def collect_batch_file(message):
     return True
 
 
+def assume_season_one(name):
+    if EPISODE.search(name) or EPISODE_RANGE.search(name):
+        return name
+    matches = list(EPISODE_ONLY.finditer(name))
+    if len(matches) != 1:
+        return name
+    match = matches[0]
+    return f"{name[:match.start()]}S01E{match[1]}{name[match.end():]}"
+
+
+def batch_media_key(name, subtitle=False):
+    normalized = assume_season_one(name)
+    if normalized == name and not EPISODE.search(name) and EPISODE_ONLY.search(name):
+        return None
+    return media_key(normalized, subtitle)
+
+
 def match_episodes(files):
     groups = defaultdict(lambda: ([], []))
     issues = []
     for item in files:
         _, name, is_subtitle = item
-        matches = EPISODE.findall(name)
+        matches = EPISODE.findall(assume_season_one(name))
         if len(matches) != 1 or EPISODE_RANGE.search(name):
             issues.append(f"Missing or ambiguous episode number · {name[:140]}")
             continue
@@ -127,8 +145,8 @@ def match_episodes(files):
             if len(videos) == 1:
                 pairs.append((label, videos[0], subtitle))
                 continue
-            video_keys = {media_key(video[1]) for video in videos}
-            subtitle_key = media_key(subtitle[1], subtitle=True)
+            video_keys = {batch_media_key(video[1]) for video in videos}
+            subtitle_key = batch_media_key(subtitle[1], subtitle=True)
             if len(video_keys) == 1 and None not in video_keys and (
                 subtitle_key is None or subtitle_key in video_keys
             ):
@@ -144,7 +162,7 @@ def match_direct_files(files):
     for item in files:
         message, name, is_subtitle = item
         media = message.video or message.document
-        key = media_key(name, is_subtitle)
+        key = batch_media_key(name, is_subtitle)
         if (media.file_size or 0) > MAX_FILE_BYTES:
             issues.append(f"Over 2 GB · {name[:180]}")
         elif key is None:
@@ -165,7 +183,7 @@ def match_private_batch(files):
     episodes, movies = [], []
     for item in files:
         name = item[1]
-        (episodes if EPISODE.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
+        (episodes if EPISODE.search(name) or EPISODE_ONLY.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
     episode_pairs, episode_issues = match_episodes(episodes)
     movie_pairs, movie_issues = match_direct_files(movies)
     return episode_pairs + movie_pairs, episode_issues + movie_issues
@@ -281,6 +299,31 @@ async def run_direct_batch(client, status, batch, user):
             batches.pop(user.user_id)
 
 
+async def confirm_inferred_seasons(batch, message):
+    inferred = {
+        item[1]: assume_season_one(item[1])
+        for _, video, subtitle in batch.pairs
+        for item in (video, subtitle)
+        if assume_season_one(item[1]) != item[1]
+    }
+    if not inferred:
+        return False
+    batch.stage = "confirm_season"
+    await send_summary(message, ["Files interpreted as Season 1", *(
+        f"{name[:150]} → {normalized[:150]}" for name, normalized in inferred.items()
+    )])
+    if batches.get(message.chat.id) is batch and batch.stage == "confirm_season":
+        await batch_prompt(batch, message, "confirm_season", "Confirm Season 1 for the files listed above.",
+                           [("Confirm Season 1", "confirm_season"), ("Cancel batch", "cancel")])
+    return True
+
+
+async def direct_approval_prompt(batch, message):
+    await batch_prompt(batch, message, "approve",
+                       f"Approve to mux {len(batch.pairs)} file(s), or send /dmmux approve.",
+                       [("Approve batch", "approve"), ("Cancel All", "cancel")])
+
+
 async def direct_batch_action(client, message, user, action):
     batch = batches.get(user.user_id)
     if batch is None or not batch.direct:
@@ -289,20 +332,21 @@ async def direct_batch_action(client, message, user, action):
     if action == "review" and batch.stage in ("collect", "approve"):
         pairs, issues = match_direct_files(batch.files.values())
         batch.pairs = pairs
-        batch.stage = "approve" if pairs else "collect"
+        batch.stage = "reviewing" if pairs else "collect"
         lines = [f"{video[1][:180]} → {sub[1][:180]}" for _, video, sub in pairs]
         if issues:
             lines.extend(["Files that will be skipped", *issues])
         await send_summary(message, lines)
-        if batches.get(user.user_id) is batch and batch.stage == "approve":
-            control = await message.reply_text(
-                f"Approve to mux {len(pairs)} file(s), or send /dmmux approve.",
-                reply_markup=controls(("Approve batch", "approve"), ("Cancel All", "cancel")),
-            )
-            if batches.get(user.user_id) is batch and batch.stage == "approve":
-                batch.control = control.id
+        if batches.get(user.user_id) is batch and batch.stage == "reviewing":
+            if not await confirm_inferred_seasons(batch, message):
+                await direct_approval_prompt(batch, message)
         elif not pairs:
             await message.reply_text("No unambiguous video and subtitle pairs yet.")
+    elif action == "confirm_season" and batch.stage == "confirm_season":
+        batch.stage = "reviewing"
+        await direct_approval_prompt(batch, message)
+    elif action == "approve" and batch.stage == "confirm_season":
+        await message.reply_text("Tap Confirm Season 1 before approving this batch.")
     elif action == "approve" and batch.stage == "approve":
         batch.stage = "running"
         try:
@@ -324,6 +368,12 @@ async def batch_prompt(batch, message, stage, text, buttons):
     prompt = await message.reply_text(text, reply_markup=controls(*buttons), parse_mode=enums.ParseMode.DISABLED)
     if batches.get(message.chat.id) is batch:
         batch.control, batch.stage = prompt.id, stage
+
+
+async def batch_sample_prompt(batch, message):
+    await batch_prompt(batch, message, "choice", "Choose a sample or continue to batch approval.",
+                       [("Generate 30-second sample", "sample"), ("Skip sample", "skip"),
+                        ("Cancel batch", "cancel")])
 
 
 async def batch_approval_prompt(batch, message, note):
@@ -365,7 +415,7 @@ async def batch_callback(client, callback, user):
             await callback.answer()
             await direct_batch_action(client, status, user, action)
         return
-    if action == "cancel" and batch.stage in ("collect", "choice", "approve", "sample_file", "sample_position"):
+    if action == "cancel" and batch.stage in ("collect", "choice", "approve", "sample_file", "sample_position", "confirm_season"):
         batches.pop(user_id)
         await callback.answer()
         await status.edit("Batch cancelled.")
@@ -385,9 +435,12 @@ async def batch_callback(client, callback, user):
         await send_summary(status, lines)
         if batches.get(user_id) is not batch:
             return
-        await batch_prompt(batch, status, "choice", "Choose a sample or continue to batch approval.",
-                           [("Generate 30-second sample", "sample"), ("Skip sample", "skip"),
-                            ("Cancel batch", "cancel")])
+        if not await confirm_inferred_seasons(batch, status):
+            await batch_sample_prompt(batch, status)
+    elif action == "confirm_season" and batch.stage == "confirm_season":
+        batch.stage = "reviewing"
+        await callback.answer()
+        await batch_sample_prompt(batch, status)
     elif (action == "sample" and batch.stage in ("choice", "approve")) or (
         action == "sample_page" and batch.stage == "sample_file"
         and argument.isascii() and argument.isdigit() and int(argument) * 8 < len(batch.pairs)
