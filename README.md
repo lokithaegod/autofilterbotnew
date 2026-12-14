@@ -47,6 +47,7 @@ Commands depend on the chat and the account's permissions. Run private admin too
 | Start and help | `/start`, `/about`, `/help`, `/privacy`, `/howtodownload` |
 | Search and browse | `/find`, `/browse`, `/movie`, `/thisweek` |
 | Availability alerts | `/notify`, `/alerts`, `/unnotify` |
+| Optional support | `/donate` |
 | Membership diagnostics | `/checkfsub`, admin `/checkfsubdirect` |
 | Settings and status | `/settings` (`/configs`, `/configpanel`), `/admin`, `/dashboard`, `/alive`, `/health`, `/stats`, `/logs` |
 | File links and delivery | `/batch`, `/genlink`, `/broadcast` |

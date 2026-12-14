@@ -20,6 +20,7 @@ var publicBotCommands = []gotgbot.BotCommand{
 }
 
 var privateBotCommands = append(append([]gotgbot.BotCommand{},publicBotCommands...),
+ gotgbot.BotCommand{Command:"donate",Description:"Optional support for Cine Buddy"},
  gotgbot.BotCommand{Command:"notify",Description:"Get an alert when a file is available"},
  gotgbot.BotCommand{Command:"alerts",Description:"List your pending availability alerts"},
  gotgbot.BotCommand{Command:"unnotify",Description:"Cancel an availability alert"},
