@@ -289,6 +289,18 @@ async def batch_subtitles_handler(c: Client, m: Message):
     await start_batch(m)
 
 
+@mergeApp.on_message(filters.command(["dmmux", "dmmuxcancel"]) & filters.private)
+async def direct_mux_handler(c: Client, m: Message):
+    if m.from_user.id != int(Config.OWNER):
+        return
+    from plugins.batch_subtitles import cancel_direct_batch, start_batch
+
+    if m.command[0].lower() == "dmmuxcancel" or m.command[1:] == ["cancel"]:
+        await m.reply_text(await cancel_direct_batch(m.from_user.id))
+    else:
+        await start_batch(m, direct=True)
+
+
 @mergeApp.on_message(
     (filters.document | filters.video | filters.audio) & filters.private
 )

@@ -1,12 +1,14 @@
+import asyncio
 import logging
 import re
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 from pyrogram import enums
-from pyrogram.errors import RPCError
+from pyrogram.errors import FloodWait, RPCError
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
@@ -16,6 +18,7 @@ from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
 from helpers.subtitle_preview import PreviewStreamError, subtitle_preview
 from helpers.utils import UserSettings
+from plugins.channel_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, channel_thumbnail, media_key
 
 
 logger = logging.getLogger(__name__)
@@ -30,6 +33,8 @@ class Batch:
     files: dict = field(default_factory=dict)
     pairs: list = field(default_factory=list)
     stage: str = "collect"
+    direct: bool = False
+    task: asyncio.Task | None = None
 
 
 def controls(*options):
@@ -39,17 +44,38 @@ def controls(*options):
     ])
 
 
-async def start_batch(message):
+async def start_batch(message, *, direct=False):
     user_id = message.from_user.id
     if user_id in batches:
         await message.reply_text("A batch is already open. Use its buttons to continue or cancel.")
         return
-    control = await message.reply_text("Send episode videos and matching subtitle files, then tap Review batch.")
+    instructions = (
+        "Send movie or episode videos and their subtitles, then tap Review batch."
+        if direct else "Send episode videos and matching subtitle files, then tap Review batch."
+    )
+    control = await message.reply_text(instructions)
     if user_id in batches:
         await control.delete()
         return
-    batches[user_id] = Batch(control.id)
-    await control.edit_reply_markup(controls(("Review batch", "review"), ("Cancel batch", "cancel")))
+    batches[user_id] = Batch(control.id, direct=direct)
+    await control.edit_reply_markup(controls(
+        ("Review batch", "review"), ("Cancel All" if direct else "Cancel batch", "cancel"),
+    ))
+
+
+async def cancel_direct_batch(user_id):
+    batch = batches.get(user_id)
+    if batch is None or not batch.direct:
+        return "No direct mux batch is open."
+    if batch.stage == "cancelling":
+        return "Cancellation is already in progress."
+    batch.stage = "cancelling"
+    if batch.task is not None:
+        batch.task.cancel()
+        await asyncio.gather(batch.task, return_exceptions=True)
+    if batches.get(user_id) is batch:
+        batches.pop(user_id)
+    return "Batch cancelled. Files already posted remain in Muxed files."
 
 
 async def collect_batch_file(message):
@@ -57,7 +83,8 @@ async def collect_batch_file(message):
     if batch is None:
         return False
     if batch.stage != "collect":
-        await message.reply_text("Finish or cancel the current batch before adding more files.")
+        if not batch.direct:
+            await message.reply_text("Finish or cancel the current batch before adding more files.")
         return True
     media = message.video or message.document
     name = (media.file_name or "") if media else ""
@@ -65,8 +92,10 @@ async def collect_batch_file(message):
     if ext not in SUBTITLE_VIDEO_EXTENSIONS and ext not in SUBTITLE_EXTENSIONS:
         await message.reply_text("Send a supported video, SRT, or ASS file.")
         return True
-    batch.files[message.id] = (message, name, ext in SUBTITLE_EXTENSIONS)
-    await message.reply_text(f"Added to batch ({len(batch.files)} files).")
+    identity = (media.file_unique_id or message.id) if batch.direct else message.id
+    batch.files.setdefault(identity, (message, name, ext in SUBTITLE_EXTENSIONS))
+    if not batch.direct:
+        await message.reply_text(f"Added to batch ({len(batch.files)} files).")
     return True
 
 
@@ -88,6 +117,29 @@ def match_episodes(files):
             pairs.append((label, videos[0], subtitles[0]))
         else:
             issues.append(f"{label} · {len(videos)} video(s), {len(subtitles)} subtitle file(s)")
+    return pairs, issues
+
+
+def match_direct_files(files):
+    groups = defaultdict(lambda: ([], []))
+    issues = []
+    for item in files:
+        message, name, is_subtitle = item
+        media = message.video or message.document
+        key = media_key(name, is_subtitle)
+        if (media.file_size or 0) > MAX_FILE_BYTES:
+            issues.append(f"Over 2 GB · {name[:180]}")
+        elif key is None:
+            issues.append(f"Missing title, year, or episode number · {name[:180]}")
+        else:
+            groups[key][is_subtitle].append(item)
+    pairs = []
+    for videos, subtitles in groups.values():
+        if videos and len(subtitles) == 1:
+            pairs.extend((video[1][:100], video, subtitles[0]) for video in videos)
+        else:
+            reason = "No matching video" if not videos else "No subtitle" if not subtitles else "Multiple subtitle matches"
+            issues.extend(f"{reason} · {item[1][:180]}" for item in [*videos, *subtitles])
     return pairs, issues
 
 
@@ -118,8 +170,14 @@ async def send_sample(client, status, pair):
             await status.edit("The video stream ended early. Retrying the batch sample…")
 
 
-async def mux_batch(client, status, pairs, user):
+async def mux_batch(client, status, pairs, user, *, direct=False):
     failures = []
+    edit_interval = 15 if direct else 3
+
+    async def edit_direct_progress(text, **_kwargs):
+        await status.edit(text, reply_markup=controls(("Cancel All", "cancel")))
+
+    progress_status = SimpleNamespace(edit=edit_direct_progress) if direct else status
     for position, (episode, video, subtitle) in enumerate(pairs, 1):
         label = f"{episode} ({position}/{len(pairs)})"
         try:
@@ -127,40 +185,71 @@ async def mux_batch(client, status, pairs, user):
                 folder = Path(temp)
                 video_path = await client.download_media(
                     video[0], file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
-                    progress=stage_progress(status, f"{label} · Downloading video…", unit="bytes"),
+                    progress=stage_progress(progress_status, f"{label} · Downloading video…", unit="bytes", edit_interval=edit_interval),
                 )
-                await status.edit(f"{label} · Downloading subtitles…")
+                await progress_status.edit(f"{label} · Downloading subtitles…")
                 subtitle_path = await client.download_media(
                     subtitle[0], file_name=str(folder / f"sub{Path(subtitle[1]).suffix.lower()}"),
                 )
                 if not video_path or not subtitle_path:
                     raise ValueError("Download failed.")
+                if direct and any(Path(path).stat().st_size > MAX_FILE_BYTES for path in (video_path, subtitle_path)):
+                    raise ValueError("Downloaded file exceeds 2 GB.")
                 output = folder / suggested_name(video[1])
-                await status.edit(f"{label} · Muxing…")
+                await progress_status.edit(f"{label} · Muxing…")
                 result = await MergeSubNew(
                     video_path, subtitle_path, user.user_id, [video_path, subtitle_path],
-                    status=status, output_path=output,
+                    status=progress_status, output_path=output,
                 )
                 if not result:
                     raise ValueError("Mux failed.")
+                if direct and output.stat().st_size > MAX_FILE_BYTES:
+                    raise ValueError("Finished MKV exceeds 2 GB.")
                 thumbnail = None
-                if user.thumbnail:
+                if direct:
+                    thumbnail = await channel_thumbnail(client, folder)
+                elif user.thumbnail:
                     try:
                         thumbnail = await client.download_media(str(user.thumbnail), file_name=str(folder / "thumb.jpg"))
                     except (OSError, RPCError):
                         logger.warning("Could not load batch thumbnail.")
-                sent = await status.reply_document(
-                    str(output), thumb=thumbnail, caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
-                    progress=stage_progress(status, f"{label} · Uploading MKV…", unit="bytes"),
-                )
+                upload = {
+                    "thumb": thumbnail,
+                    "caption": mux_caption(output.name),
+                    "parse_mode": enums.ParseMode.DISABLED,
+                    "progress": stage_progress(progress_status, f"{label} · Uploading MKV…",
+                                               unit="bytes", edit_interval=edit_interval),
+                }
+                if direct:
+                    sent = await client.send_document(DESTINATION_CHANNEL_ID, str(output), **upload)
+                else:
+                    sent = await status.reply_document(str(output), **upload)
                 if not sent:
                     raise ValueError("Upload failed.")
+        except FloodWait:
+            if direct:
+                raise
+            logger.exception("Batch episode rate limited (%s)", episode)
+            failures.append(episode)
         except Exception:
             logger.exception("Batch episode failed (%s)", episode)
             failures.append(episode)
-    await status.edit(f"Batch finished. Sent {len(pairs) - len(failures)} of {len(pairs)} episodes.")
+    unit = "files" if direct else "episodes"
+    await status.edit(f"Batch finished. Sent {len(pairs) - len(failures)} of {len(pairs)} {unit}.")
     if failures:
-        await send_summary(status, ["Failed episodes", *failures])
+        await send_summary(status, [f"Failed {unit}", *failures])
+
+
+async def run_direct_batch(client, status, batch, user):
+    try:
+        await mux_batch(client, status, batch.pairs, user, direct=True)
+    except FloodWait as exc:
+        logger.warning("Direct mux batch stopped after Telegram requested a wait of %s seconds.", exc.value)
+    except Exception:
+        logger.exception("Direct mux batch failed.")
+    finally:
+        if batches.get(user.user_id) is batch and batch.stage != "cancelling":
+            batches.pop(user.user_id)
 
 
 async def batch_callback(client, callback, user):
@@ -171,24 +260,39 @@ async def batch_callback(client, callback, user):
         await callback.answer("This batch has expired.", show_alert=True)
         return
     action = callback.data.split(":", 1)[1]
-    if action == "cancel" and batch.stage in ("collect", "choice", "approve"):
+    if action == "cancel" and batch.direct:
+        result = await cancel_direct_batch(user_id)
+        await callback.answer()
+        await status.edit(result)
+    elif action == "cancel" and batch.stage in ("collect", "choice", "approve"):
         batches.pop(user_id)
         await callback.answer()
         await status.edit("Batch cancelled.")
     elif action == "review" and batch.stage == "collect":
-        pairs, issues = match_episodes(batch.files.values())
+        matcher = match_direct_files if batch.direct else match_episodes
+        pairs, issues = matcher(batch.files.values())
         if not pairs:
-            await callback.answer("No unambiguous episode pairs yet.", show_alert=True)
+            await callback.answer("No unambiguous pairs yet.", show_alert=True)
             if issues:
                 await send_summary(status, issues)
             return
         batch.pairs, batch.stage = pairs, "reviewing"
         await callback.answer()
-        lines = ["Matched episodes"]
-        lines.extend(f"{episode} · {video[1][:180]} → {sub[1][:180]}" for episode, video, sub in pairs)
+        lines = ["Matched files" if batch.direct else "Matched episodes"]
+        if batch.direct:
+            lines.extend(f"{video[1][:180]} → {sub[1][:180]}" for _, video, sub in pairs)
+        else:
+            lines.extend(f"{episode} · {video[1][:180]} → {sub[1][:180]}" for episode, video, sub in pairs)
         if issues:
             lines.extend(["", "Files that will be skipped", *issues])
         await send_summary(status, lines)
+        if batches.get(user_id) is not batch:
+            return
+        if batch.direct:
+            batch.stage = "approve"
+            await status.edit(f"Approve to mux {len(pairs)} file(s) and post them to Muxed files.",
+                              reply_markup=controls(("Approve batch", "approve"), ("Cancel All", "cancel")))
+            return
         batch.stage = "choice"
         await status.edit("Choose whether to create one sample from the first matched episode.",
                           reply_markup=controls(("Generate one 30-second sample", "sample"),
@@ -209,6 +313,12 @@ async def batch_callback(client, callback, user):
                           reply_markup=controls(("Approve batch", "approve"), ("Cancel batch", "cancel")))
     elif action == "approve" and batch.stage == "approve":
         batch.stage = "running"
+        if batch.direct:
+            await callback.answer("Starting batch mux.")
+            await status.edit("Starting batch mux…", reply_markup=controls(("Cancel All", "cancel")))
+            if batches.get(user_id) is batch and batch.stage == "running":
+                batch.task = asyncio.create_task(run_direct_batch(client, status, batch, user))
+            return
         try:
             await callback.answer("Starting batch mux.")
             await mux_batch(client, status, batch.pairs, user)
