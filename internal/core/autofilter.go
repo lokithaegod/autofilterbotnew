@@ -170,6 +170,20 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		})
 	}
 
+	var premiumRows [][]gotgbot.InlineKeyboardButton
+	if inputMessage.GetChat().Type == "private" {
+		var premiumErr error
+		premiumRows, premiumErr = premiumSearchRows(searchContext, bot, fromUser.Id, search)
+		if premiumErr != nil {
+			_app.Log.Warn("premium search unavailable")
+		}
+	}
+	if len(files) == 0 && len(premiumRows) > 0 {
+		return bot.SendMessage(inputMessage.GetChat().Id, "Premium search results", &gotgbot.SendMessageOpts{
+			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: premiumRows},
+		})
+	}
+
 	if len(files) == 0 {
 		if search.audio == "" && search.year == "" {
 			suggestions, suggestErr := SuggestTitles(search.title)
@@ -244,6 +258,8 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
         buttons = append(buttons, searchFileRows(uniqueId,originalLanguage,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
         buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
     }
+
+	buttons = append(premiumRows, buttons...)
 
 	text := format.KeyValueFormat(_app.Config.GetResultTemplate(), _app.BasicMessageValues(ctx, map[string]any{"query": query, "warn": warn}))
 

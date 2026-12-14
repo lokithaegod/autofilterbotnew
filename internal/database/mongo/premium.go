@@ -121,3 +121,37 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, ap
 	resolved := result.(resolution)
 	return resolved.UserID, resolved.Expiry, nil
 }
+
+func (c *Client) TrackPremiumAdmission(ctx context.Context, userID int64, now time.Time) (bool, error) {
+	result, err := c.db.Collection("PremiumMemberships").UpdateOne(ctx,
+		bson.M{"_id": userID, "expires_at": bson.M{"$gt": now}},
+		bson.M{"$set": bson.M{"channel_admission": true}})
+	return err == nil && result.MatchedCount == 1, err
+}
+
+func (c *Client) ExpiredPremiumAdmissions(ctx context.Context, now time.Time) ([]int64, error) {
+	cursor, err := c.db.Collection("PremiumMemberships").Find(ctx,
+		bson.M{"channel_admission": true, "expires_at": bson.M{"$lte": now}},
+		options.Find().SetLimit(50).SetProjection(bson.M{"_id": 1}))
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		ID int64 `bson:"_id"`
+	}
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return ids, nil
+}
+
+func (c *Client) ClearExpiredPremiumAdmission(ctx context.Context, userID int64, now time.Time) error {
+	_, err := c.db.Collection("PremiumMemberships").UpdateOne(ctx,
+		bson.M{"_id": userID, "expires_at": bson.M{"$lte": now}},
+		bson.M{"$unset": bson.M{"channel_admission": ""}})
+	return err
+}

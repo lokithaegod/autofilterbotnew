@@ -10,6 +10,7 @@ import (
  "github.com/Jisin0/autofilterbot/internal/captiontags"
 	"github.com/Jisin0/autofilterbot/internal/database"
 	"github.com/Jisin0/autofilterbot/internal/functions"
+ "github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/Jisin0/autofilterbot/pkg/conversation"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -32,6 +33,10 @@ func NewFile(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if file.FileName == "" {
 		_app.Log.Debug("newfile: empty file name after sanitization", zap.String("file_id", file.FileName), zap.String("file_type", file.FileType))
 		return nil
+	}
+
+	if file.ChatId == model.PremiumChannelID {
+		return _app.DB.SaveFile(file)
 	}
 
     // Caption suitability is an optional overlay on existing movie records.

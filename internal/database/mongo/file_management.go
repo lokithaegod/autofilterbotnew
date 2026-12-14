@@ -12,7 +12,7 @@ import (
 )
 
 func visibleFiles() bson.M {
-	return bson.M{"hidden": bson.M{"$ne": true}}
+	return bson.M{"hidden": bson.M{"$ne": true}, "chat_id": bson.M{"$ne": model.PremiumChannelID}}
 }
 
 // FindManagedFiles includes hidden entries so an administrator can restore them.

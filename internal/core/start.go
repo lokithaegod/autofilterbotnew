@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -97,7 +98,19 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 			return nil
 		}
 
-		f, err := _app.DB.GetFile(d.FileUniqueId)
+		var f *model.File
+		if strings.HasPrefix(d.FileUniqueId, model.PremiumFilePrefix) {
+			work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
+			defer cancel()
+			expiry, lookupErr := _app.DB.PremiumExpiry(work, chatID)
+			if lookupErr != nil || !expiry.After(time.Now()) {
+				_, sendErr := bot.SendMessage(chatID, "An active premium membership is required for this file. Use /premium to check your status.", nil)
+				return sendErr
+			}
+			f, err = _app.DB.GetPremiumFile(work, d.FileUniqueId)
+		} else {
+			f, err = _app.DB.GetFile(d.FileUniqueId)
+		}
 		if err != nil {
 			_app.Log.Warn("start: get file failed", zap.Error(err))
 			bot.SendMessage(chatID, "<i>📛 I Couldn't File the File You're Looking for, Please Report This to Admins :/</i>", &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})

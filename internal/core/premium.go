@@ -81,7 +81,7 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 		if expiry.IsZero() {
 			return reply("This code is invalid, has been used, or belongs to a different Telegram account.")
 		}
-		return reply("Premium active until " + premiumExpiryText(expiry) + ".")
+		return sendPremiumCard(bot, msg.Chat.Id, "Premium is active\nValid until "+premiumExpiryText(expiry), "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
 	default:
 		expiry, err := _app.DB.PremiumExpiry(work, msg.From.Id)
 		if err != nil {
@@ -91,7 +91,7 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 			return sendPremiumCard(bot, msg.Chat.Id, "Premium Membership\n30 days of access", "PREMIUM_REQUEST_PHOTO",
 				premiumButtons(gotgbot.InlineKeyboardButton{Text: "Request Premium", CallbackData: "premium|request"}))
 		}
-		return reply("Premium active until " + premiumExpiryText(expiry) + ".")
+		return sendPremiumCard(bot, msg.Chat.Id, "Premium is active\nValid until "+premiumExpiryText(expiry), "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
 	}
 }
 
@@ -127,6 +127,20 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	parts := strings.Split(cb.Data, "|")
+	if len(parts) == 2 && parts[1] == "search" {
+		_, _ = cb.Answer(bot, nil)
+		_, err := bot.SendMessage(cb.From.Id, "Send a movie or series name to search.", nil)
+		return err
+	}
+	if len(parts) == 2 && parts[1] == "join" {
+		_, _ = cb.Answer(bot, nil)
+		if err := sendPremiumJoinLink(bot, cb.From.Id); err != nil {
+			_, sendErr := bot.SendMessage(cb.From.Id, "Could not prepare the premium channel link. Please contact an admin.", nil)
+			return sendErr
+		}
+		return nil
+	}
+
 	if len(parts) == 2 && parts[1] == "request" {
 		_, _ = cb.Answer(bot, nil)
 		_, err := bot.SendMessage(cb.From.Id, "Already paid? Send /premiumrequest followed by your 12-digit transaction reference.", nil)
@@ -153,11 +167,23 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if approve {
 		status = "Premium is active\nValid until " + premiumExpiryText(expiry)
 	}
-	deliveryErr := sendPremiumCard(bot, userID, status, map[bool]string{true: "PREMIUM_APPROVED_PHOTO"}[approve], gotgbot.InlineKeyboardMarkup{})
+	var deliveryErr error
+	if approve {
+		deliveryErr = sendPremiumCard(bot, userID, status, "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
+	} else {
+		_, deliveryErr = bot.SendMessage(userID, status, nil)
+	}
 	_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{})
 	if deliveryErr != nil {
 		status += "\nThe decision was saved, but Telegram could not notify the subscriber."
 	}
 	_, err = bot.SendMessage(cb.From.Id, status, nil)
 	return err
+}
+
+func premiumActiveButtons() gotgbot.InlineKeyboardMarkup {
+	return premiumButtons(
+		gotgbot.InlineKeyboardButton{Text: "Join Premium Channel", CallbackData: "premium|join"},
+		gotgbot.InlineKeyboardButton{Text: "Search Files", CallbackData: "premium|search"},
+	)
 }
