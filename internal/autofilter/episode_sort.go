@@ -53,7 +53,7 @@ func parseEpisode(name string) episodeKey {
 		return episodeKey{}
 	}
 	// Only the exact three-letter series code is a verified alias for Fringe.
-	if title == "fri" {
+	if title == "fri" || title == "cine budd y fri" || title == "cine budd y fringe" {
 		title = "fringe"
 	}
 	return episodeKey{title: title, season: season, episode: episode, valid: true}
