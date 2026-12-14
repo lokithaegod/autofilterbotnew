@@ -15,7 +15,7 @@ func Donate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.Message == nil || ctx.Message.Chat.Type != "private" {
 		return nil
 	}
-	const caption = "Support Cine Buddy\n\nDonations are optional. They do not unlock premium or change your access to files.\n\nUPI ID: cinebuddy@naviaxis\nPhone: 7907566586\n\nIf you donate, send your receipt privately to @Lo_ki_here."
+	const caption = "⭐ Support Cine Buddy Through small donations\n\nUPI ID: cinebuddy@naviaxis\nPhone: 7907566586\n\nIf you donate, send your receipt privately to @Lo_ki_here."
 	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
 		{Text: "Send Proof to @Lo_ki_here", Url: "https://t.me/Lo_ki_here"},
 	}}}
