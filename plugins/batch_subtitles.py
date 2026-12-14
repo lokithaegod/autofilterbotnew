@@ -7,9 +7,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
-from pyrogram import enums
+from pyrogram import enums, filters
 from pyrogram.errors import FloodWait, RPCError
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from pyromod.exceptions import ListenerStopped, ListenerTimeout
+from pyromod.types import ListenerTypes
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail
@@ -17,7 +19,7 @@ from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
-from helpers.subtitle_preview import PreviewStreamError, subtitle_preview
+from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, subtitle_preview
 from helpers.utils import UserSettings
 
 
@@ -35,6 +37,7 @@ class Batch:
     stage: str = "collect"
     direct: bool = False
     task: asyncio.Task | None = None
+    sample_index: int = 0
 
 
 def controls(*options):
@@ -179,20 +182,20 @@ async def send_summary(message, lines):
         await message.reply_text(chunk, parse_mode=enums.ParseMode.DISABLED)
 
 
-async def send_sample(client, status, pair):
-    episode, video, subtitle = pair
+async def send_sample(client, status, pair, position):
+    _, video, subtitle = pair
     for attempt in range(2):
         try:
-            async with subtitle_preview(client, video[0], [subtitle[0]], status=status) as (sample, start, _):
+            async with subtitle_preview(client, video[0], [subtitle[0]], status=status, position=position) as (sample, start, _):
                 await status.reply_document(
-                    str(sample), caption=f"{episode} sample from {start}",
+                    str(sample), caption=f"{video[1][:180]}\nSample from {start}",
                     progress=stage_progress(status, "Uploading the batch sample…", unit="bytes"),
                 )
             return
         except PreviewStreamError:
             if attempt:
                 raise
-            await status.edit("The video stream ended early. Retrying the batch sample…")
+            await edit_mux_progress(status, "The video stream ended early. Retrying the batch sample…")
 
 
 async def mux_batch(client, status, pairs, user, *, direct=False):
@@ -317,6 +320,34 @@ async def direct_batch_action(client, message, user, action):
         await message.reply_text("Send /dmmux review before approving, or /dmmuxcancel to stop.")
 
 
+async def batch_prompt(batch, message, stage, text, buttons):
+    prompt = await message.reply_text(text, reply_markup=controls(*buttons), parse_mode=enums.ParseMode.DISABLED)
+    if batches.get(message.chat.id) is batch:
+        batch.control, batch.stage = prompt.id, stage
+
+
+async def batch_approval_prompt(batch, message, note):
+    await batch_prompt(batch, message, "approve",
+                       f"{note}\nApprove to mux {len(batch.pairs)} matched file(s).",
+                       [("Approve batch", "approve"), ("Generate another sample", "sample"),
+                        ("Cancel batch", "cancel")])
+
+
+async def choose_sample_file(batch, message, page):
+    page_size = 8
+    start = page * page_size
+    buttons = [
+        (f"{index + 1}. {pair[1][1][:55]}", f"sample_file:{index}")
+        for index, pair in enumerate(batch.pairs[start:start + page_size], start)
+    ]
+    if page:
+        buttons.append(("Previous page", f"sample_page:{page - 1}"))
+    if start + page_size < len(batch.pairs):
+        buttons.append(("Next page", f"sample_page:{page + 1}"))
+    buttons.extend([("Back to approval", "skip"), ("Cancel batch", "cancel")])
+    await batch_prompt(batch, message, "sample_file", "Choose a video version for the 30-second sample.", buttons)
+
+
 async def batch_callback(client, callback, user):
     status = callback.message
     user_id = callback.from_user.id
@@ -324,7 +355,7 @@ async def batch_callback(client, callback, user):
     if status.chat.id != user_id or batch is None or batch.control != status.id:
         await callback.answer("This batch has expired.", show_alert=True)
         return
-    action = callback.data.split(":", 1)[1]
+    action, _, argument = callback.data.split(":", 1)[1].partition(":")
     if batch.direct:
         if action == "cancel":
             result = await cancel_direct_batch(user_id)
@@ -334,7 +365,7 @@ async def batch_callback(client, callback, user):
             await callback.answer()
             await direct_batch_action(client, status, user, action)
         return
-    if action == "cancel" and batch.stage in ("collect", "choice", "approve"):
+    if action == "cancel" and batch.stage in ("collect", "choice", "approve", "sample_file", "sample_position"):
         batches.pop(user_id)
         await callback.answer()
         await status.edit("Batch cancelled.")
@@ -354,24 +385,55 @@ async def batch_callback(client, callback, user):
         await send_summary(status, lines)
         if batches.get(user_id) is not batch:
             return
-        batch.stage = "choice"
-        await status.edit("Choose whether to create one sample from the first matched file.",
-                          reply_markup=controls(("Generate one 30-second sample", "sample"),
-                                                ("Skip sample", "skip"), ("Cancel batch", "cancel")))
-    elif action in ("sample", "skip") and batch.stage == "choice":
+        await batch_prompt(batch, status, "choice", "Choose a sample or continue to batch approval.",
+                           [("Generate 30-second sample", "sample"), ("Skip sample", "skip"),
+                            ("Cancel batch", "cancel")])
+    elif (action == "sample" and batch.stage in ("choice", "approve")) or (
+        action == "sample_page" and batch.stage == "sample_file"
+        and argument.isascii() and argument.isdigit() and int(argument) * 8 < len(batch.pairs)
+    ):
         batch.stage = "sampling"
         await callback.answer()
-        note = "Sample skipped."
-        if action == "sample":
-            try:
-                await send_sample(client, status, batch.pairs[0])
-            except (OSError, TimeoutError, ValueError, RPCError) as exc:
-                note = f"Could not create the sample. {exc}"
-            else:
-                note = "Sample sent. Check the sync before approving."
-        batch.stage = "approve"
-        await status.edit(f"{note}\nApprove to mux {len(batch.pairs)} matched file(s).",
-                          reply_markup=controls(("Approve batch", "approve"), ("Cancel batch", "cancel")))
+        await choose_sample_file(batch, status, int(argument) if argument else 0)
+    elif action == "sample_file" and batch.stage == "sample_file" and (
+        argument.isascii() and argument.isdigit() and int(argument) < len(batch.pairs)
+    ):
+        batch.sample_index = int(argument)
+        batch.stage = "sampling"
+        await callback.answer()
+        await batch_prompt(batch, status, "sample_position",
+                           f"Choose a start point for {batch.pairs[batch.sample_index][1][1]}.",
+                           [("Beginning", "sample_at:beginning"), ("Middle", "sample_at:middle"),
+                            ("Custom start time", "sample_at:custom"), ("Back to approval", "skip"),
+                            ("Cancel batch", "cancel")])
+    elif action == "skip" and batch.stage in ("choice", "sample_file", "sample_position"):
+        batch.stage = "sampling"
+        await callback.answer()
+        await batch_approval_prompt(batch, status, "Continue when you’re ready.")
+    elif action == "sample_at" and batch.stage == "sample_position" and argument in ("beginning", "middle", "custom"):
+        batch.stage = "sampling"
+        await callback.answer()
+        try:
+            position = argument
+            if position == "custom":
+                await status.reply_text("Send the start time within two minutes, for example 00:12:30.")
+                reply = await client.listen(
+                    chat_id=status.chat.id, user_id=user_id, filters=filters.text,
+                    listener_type=ListenerTypes.MESSAGE, timeout=120,
+                )
+                position = parse_preview_time(reply.text if reply else "")
+            if batches.get(user_id) is not batch:
+                return
+            batch.task = asyncio.create_task(send_sample(client, status, batch.pairs[batch.sample_index], position))
+            result, = await asyncio.gather(batch.task, return_exceptions=True)
+            if isinstance(result, Exception):
+                raise result
+            note = "Sample sent. Check the sync before approving."
+        except (OSError, TimeoutError, ValueError, RPCError, ListenerTimeout, ListenerStopped) as exc:
+            note = f"Could not create the sample. {exc}"
+        if batches.get(user_id) is batch and batch.stage != "cancelling":
+            batch.task = None
+            await batch_approval_prompt(batch, status, note)
     elif action == "approve" and batch.stage == "approve":
         batch.stage = "running"
         try:
