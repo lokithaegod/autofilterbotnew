@@ -12,13 +12,13 @@ from pyrogram.errors import FloodWait, RPCError
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail
 from helpers.display_progress import stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
 from helpers.subtitle_preview import PreviewStreamError, subtitle_preview
 from helpers.utils import UserSettings
-from plugins.channel_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, channel_thumbnail, media_key
 
 
 logger = logging.getLogger(__name__)
@@ -213,7 +213,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
                     raise ValueError("Finished MKV exceeds 2 GB.")
                 thumbnail = None
                 if direct:
-                    thumbnail = await channel_thumbnail(client, folder)
+                    thumbnail = await owner_thumbnail(client, folder)
                 elif user.thumbnail:
                     try:
                         thumbnail = await client.download_media(str(user.thumbnail), file_name=str(folder / "thumb.jpg"))
