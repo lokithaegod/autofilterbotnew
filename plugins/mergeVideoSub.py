@@ -16,14 +16,13 @@ from bot import (
 from config import Config
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
-from helpers.display_progress import Progress
+from helpers.display_progress import Progress, edit_mux_progress
 from helpers.ffmpeg_helper import MergeSubNew, take_screen_shot
 from helpers.rclone_upload import rclone_driver, rclone_upload
 from helpers.uploader import uploadVideo
 from helpers.utils import UserSettings
 from PIL import Image
 from pyrogram import Client
-from pyrogram.errors import MessageNotModified
 from pyrogram.errors.exceptions.flood_420 import FloodWait
 from pyrogram.errors.rpc_error import UnknownError
 from pyrogram.types import CallbackQuery, Message
@@ -32,7 +31,7 @@ from pyrogram.types import CallbackQuery, Message
 async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_tracks=()):
     omess = cb.message.reply_to_message
     vid_list = list()
-    await cb.message.edit("⭕ Processing...")
+    await edit_mux_progress(cb.message, "⭕ Processing...")
     duration = 0
     video_mess = queueDB.get(cb.from_user.id)["videos"][0]
     list_message_ids = [video_mess, *queueDB.get(cb.from_user.id)["subtitles"]]
@@ -51,7 +50,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
     for message_id in list_message_ids:
         i = messages[message_id]
         media = i.video or i.document
-        await cb.message.edit(f"📥 Starting Download of ... `{media.file_name}`")
+        await edit_mux_progress(cb.message, f"📥 Starting Download of ... `{media.file_name}`")
         LOGGER.info(f"📥 Starting Download of ... {media.file_name}")
         currentFileNameExt = media.file_name.rsplit(sep=".")[-1].lower()
         if currentFileNameExt in SUBTITLE_VIDEO_EXTENSIONS:
@@ -72,13 +71,13 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             n+=1
             if gDict[cb.message.chat.id] and cb.message.id in gDict[cb.message.chat.id]:
                 return
-            await cb.message.edit(f"Downloaded Sucessfully ... `{media.file_name}`")
+            await edit_mux_progress(cb.message, f"Downloaded Sucessfully ... `{media.file_name}`")
             LOGGER.info(f"Downloaded Sucessfully ... {media.file_name}")
             await asyncio.sleep(5)
         except Exception as downloadErr:
             LOGGER.warning(f"Failed to download Error: {downloadErr}")
             queueDB.get(cb.from_user.id)["subtitles"].remove(i.id)
-            await cb.message.edit("❗File Skipped!")
+            await edit_mux_progress(cb.message, "❗File Skipped!")
             await asyncio.sleep(4)
             await cb.message.delete(True)
             continue
@@ -94,20 +93,17 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
     )
     _cache = list()
     if subbed_video is None:
-        await cb.message.edit("❌ Failed to add subs video !")
+        await edit_mux_progress(cb.message, "❌ Failed to add subs video !")
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
         formatDB.update({cb.from_user.id: None})
         return
-    try:
-        await cb.message.edit("✅ Sucessfully Muxed Video !")
-    except MessageNotModified:
-        await cb.message.edit("Sucessfully Muxed Video ! ✅")
+    await edit_mux_progress(cb.message, "✅ Video muxed.")
     LOGGER.info(f"Video muxed for: {cb.from_user.first_name} ")
     await asyncio.sleep(3)
     file_size = os.path.getsize(subbed_video)
     os.rename(subbed_video, new_file_name)
-    await cb.message.edit(
+    await edit_mux_progress(cb.message,
         f"🔄 Renaming Video to\n **{new_file_name.rsplit('/',1)[-1]}**"
     )
     await asyncio.sleep(3)
@@ -119,7 +115,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         formatDB.update({cb.from_user.id: None})
         return
     if file_size > 2044723200 and Config.IS_PREMIUM == False:
-        await cb.message.edit(
+        await edit_mux_progress(cb.message,
             f"Video is Larger than 2GB Can't Upload,\n\n Tell {Config.OWNER_USERNAME} to add premium account to get 4GB TG uploads"
         )
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
@@ -127,14 +123,14 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         formatDB.update({cb.from_user.id: None})
         return
     if Config.IS_PREMIUM and file_size > 4241280205:
-        await cb.message.edit(
+        await edit_mux_progress(cb.message,
             f"Video is Larger than 4GB Can't Upload,\n\n Tell {Config.OWNER_USERNAME} to die with premium account"
         )
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
         formatDB.update({cb.from_user.id: None})
         return
-    await cb.message.edit("🎥 Extracting Video Data ...")
+    await edit_mux_progress(cb.message, "🎥 Extracting Video Data ...")
 
     duration = 1
     try:
@@ -145,7 +141,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
         formatDB.update({cb.from_user.id: None})
-        await cb.message.edit("⭕ Merged Video is corrupted")
+        await edit_mux_progress(cb.message, "⭕ Merged Video is corrupted")
         return
     try:
         user = UserSettings(cb.from_user.id, cb.from_user.first_name)
@@ -177,7 +173,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
         formatDB.update({cb.from_user.id: None})
-        await cb.message.edit(
+        await edit_mux_progress(cb.message,
             "⭕ Merged Video is corrupted \n\n<i>Try setting custom thumbnail</i>",
         )
         return

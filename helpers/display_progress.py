@@ -12,7 +12,6 @@ from pyrogram.errors.exceptions import FloodWait
 from __init__ import (
     FINISHED_PROGRESS_STR,
     UN_FINISHED_PROGRESS_STR,
-    EDIT_SLEEP_TIME_OUT,
     gDict,
     LOGGER,
 )
@@ -26,18 +25,41 @@ logger = logging.getLogger(__name__)
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 
+edit_cooldowns = {}
+
+
+async def edit_mux_progress(message, text, *, caption=False, **kwargs):
+    chat_id = message.chat.id
+    now = time.monotonic()
+    if now < edit_cooldowns.get(chat_id, 0):
+        return
+    edit_cooldowns.pop(chat_id, None)
+    try:
+        if caption:
+            await message.edit_caption(caption=text, **kwargs)
+        else:
+            await message.edit(text, **kwargs)
+    except FloodWait as exc:
+        deadline = time.monotonic() + max(1, exc.value)
+        edit_cooldowns[chat_id] = max(deadline, edit_cooldowns.get(chat_id, 0))
+        logger.warning("Paused mux status edits in chat %s for %s seconds.", chat_id, exc.value)
+    except (RPCError, OSError):
+        logger.debug("Could not edit mux progress.", exc_info=True)
+
+
 class Progress:
     def __init__(self, from_user, client, mess: Message):
         self._from_user = from_user
         self._client = client
         self._mess = mess
         self._cancelled = False
+        self._next_edit = 0.0
 
     @property
     def is_cancelled(self):
         chat_id = self._mess.chat.id
         mes_id = self._mess.id
-        if gDict[chat_id] and mes_id in gDict[chat_id]:
+        if mes_id in gDict.get(chat_id, ()):
             self._cancelled = True
         return self._cancelled
 
@@ -46,7 +68,7 @@ class Progress:
         mes_id = self._mess.id
         from_user = self._from_user
         now = time.time()
-        diff = now - start
+        diff = max(now - start, 0.001)
         reply_markup = InlineKeyboardMarkup(
             [
                 [
@@ -61,14 +83,13 @@ class Progress:
         )
         if self.is_cancelled:
             LOGGER.info("stopping ")
-            await self._mess.edit(
-                f"⛔ **Cancelled** ⛔ \n\n `{ud_type}` ({humanbytes(total)})"
-            )
             await self._client.stop_transmission()
+            return
 
-        if round(diff % float(EDIT_SLEEP_TIME_OUT)) == 0 or current == total:
-            # if round(current / total * 100, 0) % 5 == 0:
-            percentage = current * 100 / total
+        tick = time.monotonic()
+        if total > 0 and current > 0 and tick >= self._next_edit:
+            self._next_edit = tick + 15
+            percentage = min(100, current * 100 / total)
             speed = current / diff
             elapsed_time = round(diff) * 1000
             time_to_completion = round((total - current) / speed) * 1000
@@ -101,23 +122,14 @@ class Progress:
                     count
                 )
             )
-            try:
-                if not self._mess.photo:
-                    await self._mess.edit_text(
-                        text="{}\n {}".format(ud_type, tmp), reply_markup=reply_markup
-                    )
-                else:
-                    await self._mess.edit_caption(
-                        caption="{}\n {}".format(ud_type, tmp)
-                    )
-            except FloodWait as fd:
-                logger.warning(f"{fd}")
-                time.sleep(fd.x)
-            except Exception as ou:
-                logger.info(ou)
+            text = f"{ud_type}\n {tmp}"
+            if self._mess.photo:
+                await edit_mux_progress(self._mess, text, caption=True)
+            else:
+                await edit_mux_progress(self._mess, text, reply_markup=reply_markup)
 
 
-def stage_progress(message, label, *, unit="time", transfer_details=False, edit_interval=3):
+def stage_progress(message, label, *, unit="time", transfer_details=False, edit_interval=15):
     next_edit = 0.0
     last_text = None
     last_update = time.monotonic()
@@ -148,7 +160,10 @@ def stage_progress(message, label, *, unit="time", transfer_details=False, edit_
         next_edit = now + edit_interval
         last_text = text
         try:
-            await message.edit(text, parse_mode=None)
+            if getattr(message, "chat", None) is not None:
+                await edit_mux_progress(message, text, parse_mode=None)
+            else:
+                await message.edit(text, parse_mode=None)
         except FloodWait as exc:
             next_edit = now + max(edit_interval, exc.value)
         except (RPCError, OSError):

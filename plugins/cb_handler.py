@@ -13,7 +13,7 @@ from pyromod.types import ListenerTypes
 from pyromod.listen import Client
 
 from helpers import database
-from helpers.display_progress import stage_progress
+from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.media_cleanup import media_job, run_manual_mux
 from helpers.output_name import output_name, suggested_name
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, preview_subtitle_tracks, subtitle_preview
@@ -133,8 +133,10 @@ async def request_subtitle_approval(c, cb):
     key = (cb.message.chat.id, cb.message.id, user_id)
     if key in pending_subtitle_previews:
         return
-    subtitle_preview_choices[key] = queue
-    await cb.message.edit("Would you like a 30-second subtitle preview?", reply_markup=preview_choice_buttons())
+    prompt = await cb.message.reply_text(
+        "Would you like a 30-second subtitle preview?", reply_markup=preview_choice_buttons(),
+    )
+    subtitle_preview_choices[(prompt.chat.id, prompt.id, user_id)] = queue
 
 
 async def prepare_subtitle_approval(c, cb, position):
@@ -149,7 +151,7 @@ async def prepare_subtitle_approval(c, cb, position):
     try:
         await cb.answer()
         if position == "custom":
-            await cb.message.edit("Send the movie timestamp within 2 minutes, for example 00:42:15.")
+            await cb.message.reply_text("Send the movie timestamp within 2 minutes, for example 00:42:15.")
             try:
                 reply = await c.listen(
                     chat_id=cb.message.chat.id, user_id=user_id,
@@ -160,7 +162,7 @@ async def prepare_subtitle_approval(c, cb, position):
             position = parse_preview_time(reply.text if reply else "")
             if key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
                 return
-        await cb.message.edit("Preparing your 30-second subtitle sample…" if sampled else "Reading existing subtitle tracks…")
+        await edit_mux_progress(cb.message, "Preparing your 30-second subtitle sample…" if sampled else "Reading existing subtitle tracks…")
         videos, subtitles = queue
         movie = await c.get_messages(cb.message.chat.id, videos[0])
         media = movie.video or movie.document
@@ -184,21 +186,25 @@ async def prepare_subtitle_approval(c, cb, position):
                 except PreviewStreamError:
                     if attempt or key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
                         raise
-                    await cb.message.edit("The video stream ended early. Retrying the sample…")
+                    await edit_mux_progress(cb.message, "The video stream ended early. Retrying the sample…")
         else:
             existing = await preview_subtitle_tracks(c, movie)
         if key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
             return
-        pending_subtitle_previews[key] = (filename, queue, existing, set(), sampled)
-        await cb.message.edit(
+        prompt = await cb.message.reply_text(
             preview_prompt(filename, existing, sampled), parse_mode=enums.ParseMode.DISABLED,
             reply_markup=subtitle_picker(existing, set()),
         )
+        if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
+            pending_subtitle_previews[(prompt.chat.id, prompt.id, user_id)] = (filename, queue, existing, set(), sampled)
     except (ValueError, OSError, TimeoutError) as exc:
         if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
-            subtitle_preview_choices[key] = queue
             stage = "create the sample" if sampled else "read the subtitle tracks"
-            await cb.message.edit(f"Could not {stage}. {exc}", reply_markup=preview_choice_buttons(select_position=sampled))
+            prompt = await cb.message.reply_text(
+                f"Could not {stage}. {exc}", reply_markup=preview_choice_buttons(select_position=sampled),
+            )
+            if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
+                subtitle_preview_choices[(prompt.chat.id, prompt.id, user_id)] = queue
     finally:
         if key in pending_subtitle_previews and pending_subtitle_previews[key] is None:
             pending_subtitle_previews.pop(key)
@@ -226,7 +232,12 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             await cb.answer("This choice expired or the queue changed. Tap Merge Now again.", show_alert=True)
             return
         await cb.answer()
-        await cb.message.edit("Where should the 30-second sample start?", reply_markup=preview_choice_buttons(select_position=True))
+        prompt = await cb.message.reply_text(
+            "Where should the 30-second sample start?", reply_markup=preview_choice_buttons(select_position=True),
+        )
+        if subtitle_preview_choices.get(key) == queue and subtitle_queue(cb.from_user.id) == queue:
+            subtitle_preview_choices.pop(key, None)
+            subtitle_preview_choices[(prompt.chat.id, prompt.id, cb.from_user.id)] = queue
         return
     if cb.data in ("preview_beginning", "preview_middle", "preview_custom", "preview_skip"):
         await prepare_subtitle_approval(c, cb, position=cb.data.split("_", 1)[1])

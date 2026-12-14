@@ -13,7 +13,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail
-from helpers.display_progress import stage_progress
+from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
@@ -178,12 +178,13 @@ async def send_sample(client, status, pair):
 
 async def mux_batch(client, status, pairs, user, *, direct=False):
     failures = []
-    edit_interval = 15 if direct else 3
+    edit_interval = 15
 
-    async def edit_direct_progress(text, **_kwargs):
-        await status.edit(text, reply_markup=controls(("Cancel All", "cancel")))
+    async def edit_batch_progress(text, **_kwargs):
+        markup = controls(("Cancel All", "cancel")) if direct else None
+        await edit_mux_progress(status, text, reply_markup=markup)
 
-    progress_status = SimpleNamespace(edit=edit_direct_progress) if direct else status
+    progress_status = SimpleNamespace(edit=edit_batch_progress)
     for position, (episode, video, subtitle) in enumerate(pairs, 1):
         label = f"{episode} ({position}/{len(pairs)})"
         try:
@@ -241,7 +242,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
             logger.exception("Batch episode failed (%s)", episode)
             failures.append(episode)
     unit = "files" if direct else "episodes"
-    await status.edit(f"Batch finished. Sent {len(pairs) - len(failures)} of {len(pairs)} {unit}.")
+    await edit_mux_progress(status, f"Batch finished. Sent {len(pairs) - len(failures)} of {len(pairs)} {unit}.")
     if failures:
         await send_summary(status, [f"Failed {unit}", *failures])
 

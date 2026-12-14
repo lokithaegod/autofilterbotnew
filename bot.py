@@ -478,33 +478,25 @@ async def files_handler(c: Client, m: Message):
             if currentFileNameExt not in SUBTITLE_VIDEO_EXTENSIONS:
                 await m.reply("Send a video (such as MKV, MP4, or AVI) first, then the subtitle files.")
                 return
-            editable = await m.reply_text("Please wait…", quote=True)
-            queueDB.get(user_id)["videos"].append(m.id)
-            # if len(queueDB.get(user_id)["videos"])==1:
-            reply_ = await editable.edit(
-                text="Now, Send all the subtitles you want to merge",
-                reply_markup=InlineKeyboardMarkup(
-                    bMaker.makebuttons(["Cancel"], ["cancel"])
-                ),
+            videos.append(m.id)
+            reply_ = await m.reply_text(
+                "Now send the subtitles you want to merge.",
+                reply_markup=InlineKeyboardMarkup(bMaker.makebuttons(["Cancel"], ["cancel"])),
+                quote=True,
             )
-            replyDB.update({user_id: reply_.id})
+            replyDB[user_id] = reply_.id
             return
-        elif (
-            len(queueDB.get(user_id)["videos"]) >= 1
-            and currentFileNameExt in SUBTITLE_EXTENSIONS
-        ):
-            editable = await m.reply_text("Please wait…", quote=True)
-            queueDB.get(user_id)["subtitles"].append(m.id)
-            if replyDB.get(user_id, None) is not None:
-                await c.delete_messages(
-                    chat_id=m.chat.id, message_ids=replyDB.get(user_id)
-                )
+        elif currentFileNameExt in SUBTITLE_EXTENSIONS:
+            queueDB[user_id]["subtitles"].append(m.id)
             markup = await makeButtons(c, m, queueDB)
-
-            reply_ = await editable.edit(
-                text=MessageText, reply_markup=InlineKeyboardMarkup(markup)
-            )
-            replyDB.update({user_id: reply_.id})
+            previous_reply = replyDB.get(user_id)
+            reply_ = await m.reply_text(MessageText, reply_markup=InlineKeyboardMarkup(markup), quote=True)
+            replyDB[user_id] = reply_.id
+            if previous_reply is not None:
+                try:
+                    await c.delete_messages(chat_id=m.chat.id, message_ids=previous_reply)
+                except RPCError:
+                    LOGGER.debug("Could not remove the previous subtitle controls.", exc_info=True)
         elif currentFileNameExt in SUBTITLE_VIDEO_EXTENSIONS:
             current_id = videos[0]
             current = await c.get_messages(m.chat.id, current_id)
