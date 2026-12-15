@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,6 +9,7 @@ from uuid import uuid4
 from pymongo import ReturnDocument
 from pyrogram import Client, enums, filters
 from pyrogram.errors import FloodWait
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
@@ -31,29 +33,192 @@ LEASE = timedelta(minutes=2)
 async def record_channel_media(client, message):
     if (message.chat.username or "").casefold() != SOURCE:
         return
+    post = channel_media(message)
+    if post is None:
+        return
+    legacy_id = f"{message.chat.id}:{message.id}"
+    if await asyncio.to_thread(posts.find_one, {"_id": legacy_id}, {"_id": 1}):
+        return
+    await asyncio.to_thread(
+        posts.update_one, {"_id": post["_id"]}, {"$setOnInsert": post}, upsert=True,
+    )
+
+
+def channel_media(message):
+    if message.empty or not message.chat or (message.chat.username or "").casefold() != SOURCE:
+        return None
     media = message.video or message.document
+    if not media:
+        return None
     name = media.file_name or ""
     extension = Path(name).suffix.lower().lstrip(".")
     subtitle = extension in SUBTITLE_EXTENSIONS
     if not subtitle and extension not in SUBTITLE_VIDEO_EXTENSIONS:
-        return
-    previous_key = f"{message.chat.id}:{message.id}"
-    if await asyncio.to_thread(posts.find_one, {"_id": previous_key}, {"_id": 1}):
-        return
+        return None
     identity = media.file_unique_id
-    post_id = f"{message.chat.id}:file:{identity}" if identity else previous_key
-    size = media.file_size or 0
-    oversized = size > MAX_FILE_BYTES
-    await asyncio.to_thread(
-        posts.update_one,
-        {"_id": post_id},
-        {"$setOnInsert": {
-            "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
-            "name": name, "subtitle": subtitle, "key": media_key(name, subtitle),
-            "state": "oversized" if oversized else "pending", "attempts": 0,
-        }},
-        upsert=True,
-    )
+    post_id = f"{message.chat.id}:file:{identity}" if identity else f"{message.chat.id}:{message.id}"
+    return {
+        "_id": post_id, "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
+        "name": name, "subtitle": subtitle, "key": media_key(name, subtitle),
+        "state": "oversized" if (media.file_size or 0) > MAX_FILE_BYTES else "pending",
+        "attempts": 0,
+    }
+
+
+MAX_RANGE_POSTS = 500
+POST_LINK = re.compile(r"(?:https?://)?t\.me/(?:" + SOURCE + r"|c/([0-9]{1,16}))/([0-9]{1,10})/?", re.I)
+RANGE_USAGE = f"Use /channelmux range https://t.me/{SOURCE}/100 https://t.me/{SOURCE}/150. Both posts are included."
+
+
+async def review_range(client, message, links):
+    chat_id = message.chat.id
+    endpoints = [POST_LINK.fullmatch(link) for link in links]
+    if len(endpoints) != 2 or not all(endpoints):
+        await paced_send(chat_id, message.reply_text, RANGE_USAGE)
+        return
+    start, end = (int(endpoint[2]) for endpoint in endpoints)
+    if not 0 < start <= end <= 2_147_483_647 or end - start >= MAX_RANGE_POSTS:
+        await paced_send(chat_id, message.reply_text, f"Use ascending post links spanning at most {MAX_RANGE_POSTS} post IDs.")
+        return
+    if range_lock(client).locked():
+        await paced_send(chat_id, message.reply_text, "Another range request is in progress.")
+        return
+    async with range_lock(client):
+        state = await asyncio.to_thread(settings.find_one, {"_id": SOURCE}) or {}
+        if state.get("automation_enabled"):
+            await paced_send(chat_id, message.reply_text, "Run /channelmux off before reviewing a selected range.")
+            return
+        cooldown = state.get("cooldown_until")
+        if cooldown and cooldown.replace(tzinfo=UTC) > datetime.now(UTC):
+            await paced_send(chat_id, message.reply_text, f"Telegram requested a wait until {cooldown:%Y-%m-%d %H:%M:%S} UTC.")
+            return
+        candidates = {}
+        try:
+            source = await client.get_chat(SOURCE)
+            if any(endpoint[1] and source.id != int("-100" + endpoint[1]) for endpoint in endpoints):
+                await paced_send(chat_id, message.reply_text, "Both links must point to the configured source channel.")
+                return
+            for first in range(start, end + 1, 100):
+                batch = await client.get_messages(SOURCE, list(range(first, min(first + 100, end + 1))))
+                for item in batch:
+                    post = channel_media(item)
+                    if post and post["chat_id"] == source.id:
+                        candidates.setdefault(post["_id"], post)
+        except FloodWait as exc:
+            until = await save_cooldown(exc)
+            await paced_send(chat_id, message.reply_text, f"Telegram requested a wait until {until:%Y-%m-%d %H:%M:%S} UTC. Review the range again after that.")
+            return
+        except Exception:
+            logger.exception("Could not read the selected channel range.")
+            await paced_send(chat_id, message.reply_text, "Could not read the source channel posts. Check the links and that the bot can access the channel.")
+            return
+
+        pairs, skipped = await asyncio.to_thread(match_range, candidates.values())
+        client.channel_range_review = None
+        lines = [f"Posts {start}–{end}: {len(pairs)} matched video(s), {len(skipped)} skipped."]
+        for video, subtitle in pairs:
+            lines.append(f"#{video['message_id']} {video['name'][:140]} → #{subtitle['message_id']} {subtitle['name'][:140]}")
+        lines.extend(skipped)
+        page = ""
+        for line in lines:
+            if len(page) + len(line) > 1600:
+                await paced_send(chat_id, message.reply_text, page, parse_mode=enums.ParseMode.DISABLED)
+                page = ""
+            page += line + "\n"
+        await paced_send(chat_id, message.reply_text, page, parse_mode=enums.ParseMode.DISABLED)
+        if pairs:
+            token = uuid4().hex
+            client.channel_range_review = (token, pairs)
+            await paced_send(
+                chat_id, message.reply_text, "Approve these matches to mux and send them to Muxed files.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("Approve range", callback_data=f"cmrange:approve:{token}")],
+                    [InlineKeyboardButton("Cancel review", callback_data=f"cmrange:cancel:{token}")],
+                ]),
+            )
+
+
+def existing_video(video):
+    legacy_id = f"{video['chat_id']}:{video['message_id']}"
+    return posts.find_one({"_id": legacy_id}) or posts.find_one({"_id": video["_id"]})
+
+
+def match_range(candidates):
+    subtitles = {}
+    for post in candidates:
+        if post["subtitle"] and post["key"] and post["state"] != "oversized":
+            subtitles.setdefault(post["key"], []).append(post)
+    pairs = []
+    skipped = []
+    for video in sorted(candidates, key=lambda post: post["message_id"]):
+        if video["subtitle"]:
+            continue
+        matches = subtitles.get(video["key"], [])
+        existing = existing_video(video)
+        if video["state"] == "oversized":
+            reason = "over 2 GB"
+        elif existing and (existing["state"] != "pending" or existing.get("range_subtitle")):
+            reason = f"already {existing['state']}" if existing["state"] != "pending" else "already approved"
+        elif len(matches) != 1:
+            reason = "multiple matching subtitles" if matches else "no matching subtitle in this range"
+        else:
+            pairs.append((video, matches[0]))
+            continue
+        skipped.append(f"#{video['message_id']} {video['name'][:140]} · {reason}")
+    return pairs, skipped
+
+
+def approve_range(pairs):
+    queued = 0
+    for video, subtitle in pairs:
+        existing = existing_video(video)
+        if existing and (existing["state"] != "pending" or existing.get("range_subtitle")):
+            continue
+        if not existing:
+            posts.update_one({"_id": video["_id"]}, {"$setOnInsert": video}, upsert=True)
+        result = posts.update_one(
+            {"_id": (existing or video)["_id"], "state": "pending", "range_subtitle": {"$exists": False}},
+            {"$set": {
+                "range_subtitle": {field: subtitle[field] for field in ("chat_id", "message_id", "name")},
+                "range_video_message_id": video["message_id"],
+            }},
+        )
+        queued += result.modified_count
+    if queued or posts.find_one({"source": SOURCE, "state": "pending", "range_subtitle": {"$exists": True}}):
+        settings.update_one({"_id": SOURCE}, {"$set": {"range_enabled": True}}, upsert=True)
+    return queued
+
+
+@Client.on_callback_query(filters.regex(r"^cmrange:(?:select|(?:approve|cancel):[0-9a-f]{32})$"))
+async def channel_range_callback(client, query):
+    if query.from_user.id != int(Config.OWNER) or not query.message or query.message.chat.type != enums.ChatType.PRIVATE:
+        await query.answer("Only the owner can review a channel range.", show_alert=True)
+        return
+    chat_id = query.message.chat.id
+    if query.data == "cmrange:select":
+        await query.answer()
+        await paced_send(chat_id, query.message.reply_text, RANGE_USAGE)
+        return
+    await query.answer()
+    async with range_lock(client):
+        action, token = query.data.split(":")[1:]
+        review = getattr(client, "channel_range_review", None)
+        if review is None or review[0] != token:
+            await paced_send(chat_id, query.message.reply_text, "This range review has expired.")
+            return
+        if action == "cancel":
+            client.channel_range_review = None
+            await paced_send(chat_id, query.message.reply_text, "Range review cancelled.")
+            return
+        queued = await asyncio.to_thread(approve_range, review[1])
+        client.channel_range_review = None
+        await paced_send(chat_id, query.message.reply_text, f"Queued {queued} selected video(s). Check progress with /channelmux.")
+
+
+def range_lock(client):
+    if not hasattr(client, "channel_range_lock"):
+        client.channel_range_lock = asyncio.Lock()
+    return client.channel_range_lock
 
 
 @Client.on_message(filters.private & filters.command("channelmux"))
@@ -61,9 +226,17 @@ async def channel_mux_command(client, message):
     if message.from_user.id != int(Config.OWNER):
         return
     args = message.command[1:]
+    if args[:1] == ["range"]:
+        await review_range(client, message, args[1:])
+        return
     if args in (["on"], ["off"]):
         enabled = args[0] == "on"
-        await asyncio.to_thread(settings.update_one, {"_id": SOURCE}, {"$set": {"automation_enabled": enabled}}, upsert=True)
+        async with range_lock(client):
+            if enabled and getattr(client, "channel_range_review", None):
+                await paced_send(message.chat.id, message.reply_text, "Approve or cancel the selected range before enabling automation.")
+                return
+            changes = {"automation_enabled": enabled, "range_enabled": enabled}
+            await asyncio.to_thread(settings.update_one, {"_id": SOURCE}, {"$set": changes}, upsert=True)
         reply = (
             f"Channel mux is on for @{SOURCE}. Finished MKVs will be posted to channel {DESTINATION_CHANNEL_ID}."
             if enabled else "Channel mux is off. New posts are still recorded. The current job can finish."
@@ -73,23 +246,27 @@ async def channel_mux_command(client, message):
     if len(args) == 2 and args[0] == "retry" and args[1].isascii() and args[1].isdigit():
         result = await asyncio.to_thread(
             posts.update_one,
-            {"source": SOURCE, "message_id": int(args[1]),
-             "$or": [{"state": "failed"}, {"state": "sending", "lease_until": {"$lte": datetime.now(UTC)}}]},
+            {"source": SOURCE, "$and": [{"$or": [
+                {"range_video_message_id": int(args[1])},
+                {"message_id": int(args[1]), "range_video_message_id": {"$exists": False}},
+             ]}], "$or": [{"state": "failed"}, {"state": "sending", "lease_until": {"$lte": datetime.now(UTC)}}]},
             {"$set": {"state": "pending", "attempts": 0}, "$unset": {"retry_at": ""}},
         )
         await paced_send(message.chat.id, message.reply_text, "Video queued again." if result.modified_count else "No failed or interrupted job with that post ID.")
         return
     if args:
-        await paced_send(message.chat.id, message.reply_text, "Use /channelmux on, /channelmux off, or /channelmux.")
+        await paced_send(message.chat.id, message.reply_text, "Use /channelmux on, /channelmux off, /channelmux range, or /channelmux.")
         return
-    state, counts, review = await asyncio.to_thread(channel_status)
+    state, range_enabled, counts, review = await asyncio.to_thread(channel_status)
     await paced_send(
         message.chat.id, message.reply_text,
-        f"Channel mux is {'on' if state else 'off'} for @{SOURCE}.\n"
+        f"Automatic channel mux is {'on' if state else 'off'} for @{SOURCE}.\n"
+        f"Approved range queue: {'enabled' if range_enabled else 'paused'}.\n"
         f"Waiting or processing: {counts[0]}\nDelivered: {counts[1]}\n"
         f"Unmatched filenames: {counts[2]}\nNeed review: {counts[3]}\nOver 2 GB: {counts[4]}\n\n"
         "Use /channelmux on to resume or /channelmux off to pause."
-        + (f"\n\nReview post IDs: {', '.join(review)}. If a file never arrived in the destination channel, use /channelmux retry POST_ID." if review else "")
+        + (f"\n\nReview post IDs: {', '.join(review)}. If a file never arrived in the destination channel, use /channelmux retry POST_ID." if review else ""),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Select post range", callback_data="cmrange:select")]]),
     )
 
 
@@ -108,24 +285,27 @@ def channel_status():
         posts.count_documents(review),
         posts.count_documents({"source": SOURCE, "state": "oversized"}),
     ]
-    return active.get("automation_enabled", False), counts, [
-        str(post["message_id"]) for post in posts.find(review, {"message_id": 1}).limit(12)
+    return active.get("automation_enabled", False), active.get("range_enabled", False), counts, [
+        str(post.get("range_video_message_id", post["message_id"]))
+        for post in posts.find(review, {"message_id": 1, "range_video_message_id": 1}).limit(12)
     ]
 
 
 def claim_job():
     now = datetime.now(UTC)
-    if not settings.find_one({
-        "_id": SOURCE, "automation_enabled": True, "cooldown_until": {"$not": {"$gt": now}},
-    }):
+    active = settings.find_one({"_id": SOURCE, "cooldown_until": {"$not": {"$gt": now}}})
+    if not active or not (active.get("automation_enabled") or active.get("range_enabled")):
         return None
     eligible = {"$or": [
         {"state": "pending", "retry_at": {"$not": {"$gt": now}}},
         {"state": "processing", "lease_until": {"$lte": now}},
     ]}
     query = {"source": SOURCE, "subtitle": False, "key": {"$ne": None}, **eligible}
+    if not active.get("automation_enabled"):
+        query["range_subtitle"] = {"$exists": True}
     for video in posts.find(query).sort("message_id", 1):
-        matches = list(posts.find({
+        selected_subtitle = video.get("range_subtitle")
+        matches = [selected_subtitle] if selected_subtitle else list(posts.find({
             "chat_id": video["chat_id"], "subtitle": True, "key": video["key"],
             "state": {"$ne": "oversized"},
         }).limit(2))
@@ -133,11 +313,13 @@ def claim_job():
             continue
         token = uuid4().hex
         claimed = posts.find_one_and_update(
-            {"_id": video["_id"], **eligible},
+            {"_id": video["_id"], "range_subtitle": selected_subtitle, **eligible},
             {"$set": {"state": "processing", "token": token, "lease_until": now + LEASE}},
             return_document=ReturnDocument.AFTER,
         )
         if claimed:
+            if selected_subtitle:
+                claimed["message_id"] = claimed["range_video_message_id"]
             return claimed, matches[0]
     return None
 
@@ -189,7 +371,7 @@ async def download_post(client, post, folder, role):
 async def save_cooldown(error):
     until = datetime.now(UTC) + timedelta(seconds=max(1, error.value))
     await asyncio.to_thread(
-        settings.update_one, {"_id": SOURCE}, {"$max": {"cooldown_until": until}},
+        settings.update_one, {"_id": SOURCE}, {"$max": {"cooldown_until": until}}, upsert=True,
     )
     logger.warning("Telegram rate limited channel mux until %s.", until.isoformat())
     return until
@@ -283,9 +465,12 @@ async def channel_mux_worker(client):
 
 
 async def pause_and_stop_channel_mux(client):
-    await asyncio.to_thread(
-        settings.update_one, {"_id": SOURCE}, {"$set": {"automation_enabled": False}}, upsert=True,
-    )
+    async with range_lock(client):
+        client.channel_range_review = None
+        await asyncio.to_thread(
+            settings.update_one, {"_id": SOURCE},
+            {"$set": {"automation_enabled": False, "range_enabled": False}}, upsert=True,
+        )
     worker = getattr(client, "channel_mux_task", None)
     if worker is not None:
         worker.cancel()
