@@ -81,11 +81,15 @@ BOT_MENU = [
 class MergeBot(Client):
     def start(self):
         super().start()
+        from plugins.channel_mux import channel_mux_worker
+
+        self.channel_mux_task = self.loop.create_task(channel_mux_worker(self))
         self.media_cleanup_task = self.loop.create_task(daily_media_cleanup())
         try:
             self.set_bot_commands(BOT_MENU, scope=BotCommandScopeAllPrivateChats())
             self.set_bot_commands(
                 [*BOT_MENU, BotCommand("dmmux", "Mux private batches to Muxed files"),
+                 BotCommand("channelmux", "Control automatic channel muxing"),
                  BotCommand("cancelall", "Stop active muxes")],
                 scope=BotCommandScopeChat(chat_id=int(Config.OWNER)),
             )
@@ -98,9 +102,10 @@ class MergeBot(Client):
         return LOGGER.info("Bot Started!")
 
     def stop(self):
-        task = getattr(self, "media_cleanup_task", None)
-        if task is not None:
-            task.cancel()
+        for name in ("media_cleanup_task", "channel_mux_task"):
+            task = getattr(self, name, None)
+            if task is not None:
+                task.cancel()
         super().stop()
         return LOGGER.info("Bot Stopped")
 
@@ -299,12 +304,14 @@ async def cancel_all_muxes_handler(c: Client, m: Message):
         return
     from helpers.media_cleanup import cancel_manual_muxes
     from plugins.batch_subtitles import cancel_all_batches
+    from plugins.channel_mux import pause_and_stop_channel_mux
 
     await asyncio.gather(
         cancel_manual_muxes(),
         cancel_all_batches(),
+        pause_and_stop_channel_mux(c),
     )
-    await m.reply_text("Active muxes stopped. Files already posted remain in the channel.")
+    await m.reply_text("Active muxes stopped. Channel muxing is paused.")
 
 
 @mergeApp.on_message(
