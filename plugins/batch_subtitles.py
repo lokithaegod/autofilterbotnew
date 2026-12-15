@@ -40,6 +40,7 @@ class Batch:
     direct: bool = False
     task: asyncio.Task | None = None
     sample_index: int = 0
+    warned_unsupported: bool = False
 
 
 def controls(*options):
@@ -52,7 +53,7 @@ def controls(*options):
 async def start_batch(message, *, direct=False):
     user_id = message.from_user.id
     if user_id in batches:
-        await message.reply_text("A batch is already open. Use its buttons to continue or cancel.")
+        await send_batch_reply(message, "A batch is already open. Use its buttons to continue or cancel.")
         return
     instructions = (
         "Send movie or episode videos and their subtitles, then tap Review batch. Files are collected without individual replies."
@@ -60,7 +61,8 @@ async def start_batch(message, *, direct=False):
     )
     if direct:
         instructions += "\nCommands: /dmmux review, /dmmux approve, /dmmuxcancel."
-    control = await message.reply_text(
+    control = await send_batch_reply(
+        message,
         instructions,
         reply_markup=controls(("Review batch", "review"), ("Cancel All" if direct else "Cancel batch", "cancel")),
     )
@@ -94,14 +96,14 @@ async def collect_batch_file(message):
     if batch is None:
         return False
     if batch.stage != "collect":
-        if not batch.direct:
-            await message.reply_text("Finish or cancel the current batch before adding more files.")
         return True
     media = message.video or message.document
     name = (media.file_name or "") if media else ""
     ext = Path(name).suffix.lower().lstrip(".")
     if ext not in SUBTITLE_VIDEO_EXTENSIONS and ext not in SUBTITLE_EXTENSIONS:
-        await message.reply_text("Send a supported video, SRT, or ASS file.")
+        if not batch.warned_unsupported:
+            batch.warned_unsupported = True
+            await send_batch_reply(message, "Unsupported files are skipped. Send video, SRT, or ASS files.")
         return True
     identity = media.file_unique_id or message.id
     batch.files.setdefault(identity, (message, name, ext in SUBTITLE_EXTENSIONS))
@@ -188,15 +190,30 @@ def match_private_batch(files):
     return episode_pairs + movie_pairs, episode_issues + movie_issues
 
 
+batch_reply_locks = defaultdict(asyncio.Lock)
+next_batch_reply = {}
+
+
+async def send_batch_reply(message, text, **kwargs):
+    chat_id = message.chat.id
+    async with batch_reply_locks[chat_id]:
+        delay = next_batch_reply.get(chat_id, 0) - asyncio.get_running_loop().time()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        reply = await retry_flood_wait(f"batch-reply:{chat_id}", message.reply_text, text, **kwargs)
+        next_batch_reply[chat_id] = asyncio.get_running_loop().time() + 1.25
+        return reply
+
+
 async def send_summary(message, lines):
     chunk = ""
     for line in lines:
         if len(chunk) + len(line) > 3500:
-            await message.reply_text(chunk, parse_mode=enums.ParseMode.DISABLED)
+            await send_batch_reply(message, chunk, parse_mode=enums.ParseMode.DISABLED)
             chunk = ""
         chunk += line + "\n"
     if chunk:
-        await message.reply_text(chunk, parse_mode=enums.ParseMode.DISABLED)
+        await send_batch_reply(message, chunk, parse_mode=enums.ParseMode.DISABLED)
 
 
 async def send_sample(client, status, pair, position):
@@ -204,8 +221,8 @@ async def send_sample(client, status, pair, position):
     for attempt in range(2):
         try:
             async with subtitle_preview(client, video[0], [subtitle[0]], status=status, position=position) as (sample, start, _):
-                await status.reply_document(
-                    str(sample), caption=f"{video[1][:180]}\nSample from {start}",
+                await retry_flood_wait(
+                    "batch-delivery", status.reply_document, str(sample), caption=f"{video[1][:180]}\nSample from {start}",
                     progress=stage_progress(status, "Uploading the batch sample…", unit="bytes"),
                 )
             return
@@ -331,7 +348,7 @@ async def direct_approval_prompt(batch, message):
 async def direct_batch_action(client, message, user, action):
     batch = batches.get(user.user_id)
     if batch is None or not batch.direct:
-        await message.reply_text("Open a direct batch with /dmmux first.")
+        await send_batch_reply(message, "Open a direct batch with /dmmux first.")
         return
     if action == "review" and batch.stage in ("collect", "approve"):
         pairs, issues = match_direct_files(batch.files.values())
@@ -345,16 +362,17 @@ async def direct_batch_action(client, message, user, action):
             if not await confirm_inferred_seasons(batch, message):
                 await direct_approval_prompt(batch, message)
         elif not pairs:
-            await message.reply_text("No unambiguous video and subtitle pairs yet.")
+            await send_batch_reply(message, "No unambiguous video and subtitle pairs yet.")
     elif action == "confirm_season" and batch.stage == "confirm_season":
         batch.stage = "reviewing"
         await direct_approval_prompt(batch, message)
     elif action == "approve" and batch.stage == "confirm_season":
-        await message.reply_text("Tap Confirm Season 1 before approving this batch.")
+        await send_batch_reply(message, "Tap Confirm Season 1 before approving this batch.")
     elif action == "approve" and batch.stage == "approve":
         batch.stage = "running"
         try:
-            status = await message.reply_text(
+            status = await send_batch_reply(
+                message,
                 "Starting batch mux…", reply_markup=controls(("Cancel All", "cancel")),
             )
         except Exception:
@@ -365,11 +383,11 @@ async def direct_batch_action(client, message, user, action):
             batch.control = status.id
             batch.task = asyncio.create_task(run_direct_batch(client, status, batch, user))
     else:
-        await message.reply_text("Send /dmmux review before approving, or /dmmuxcancel to stop.")
+        await send_batch_reply(message, "Send /dmmux review before approving, or /dmmuxcancel to stop.")
 
 
 async def batch_prompt(batch, message, stage, text, buttons):
-    prompt = await message.reply_text(text, reply_markup=controls(*buttons), parse_mode=enums.ParseMode.DISABLED)
+    prompt = await send_batch_reply(message, text, reply_markup=controls(*buttons), parse_mode=enums.ParseMode.DISABLED)
     if batches.get(message.chat.id) is batch:
         batch.control, batch.stage = prompt.id, stage
 
@@ -414,7 +432,7 @@ async def batch_callback(client, callback, user):
         if action == "cancel":
             result = await cancel_direct_batch(user_id)
             await callback.answer()
-            await status.edit(result)
+            await send_batch_reply(status, result)
         else:
             await callback.answer()
             await direct_batch_action(client, status, user, action)
@@ -422,7 +440,7 @@ async def batch_callback(client, callback, user):
     if action == "cancel" and batch.stage in ("collect", "choice", "approve", "sample_file", "sample_position", "confirm_season"):
         batches.pop(user_id)
         await callback.answer()
-        await status.edit("Batch cancelled.")
+        await send_batch_reply(status, "Batch cancelled.")
     elif action == "review" and batch.stage == "collect":
         pairs, issues = match_private_batch(batch.files.values())
         if not pairs:
@@ -473,7 +491,7 @@ async def batch_callback(client, callback, user):
         try:
             position = argument
             if position == "custom":
-                await status.reply_text("Send the start time within two minutes, for example 00:12:30.")
+                await send_batch_reply(status, "Send the start time within two minutes, for example 00:12:30.")
                 reply = await client.listen(
                     chat_id=status.chat.id, user_id=user_id, filters=filters.text,
                     listener_type=ListenerTypes.MESSAGE, timeout=120,
