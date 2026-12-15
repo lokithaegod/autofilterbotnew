@@ -63,7 +63,7 @@ func TestMalayalamPriorityStillUsesSavedCaptionWhenTagsUnavailable(t *testing.T)
 	}
 }
 
-func TestSignalEpisodeOnlyOrderingAndMalayalamShortcut(t *testing.T) {
+func TestSignalEpisodeOnlyOrderingAndRegularFilter(t *testing.T) {
 	caption := "Malayalam Sub"
 	tagged := func(name string) autofilter.File {
 		f := testDirectFile(name, name)
@@ -93,7 +93,7 @@ func TestSignalEpisodeOnlyOrderingAndMalayalamShortcut(t *testing.T) {
 	}
 	rows := filterButtons("signal")
 	button := rows[len(rows)-1][0]
-	if button.Text != "📜 Malayalam Sub Files 👇" || button.CallbackData != "flt|signal_all_all_all_msub_0" {
+	if len(rows) != 1 || button.Text != "🎬 Filters" || button.CallbackData != "flt|signal_all_all_all_all_0" {
 		t.Fatalf("unexpected shortcut: %+v", button)
 	}
 }

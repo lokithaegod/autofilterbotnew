@@ -210,10 +210,6 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	// Present recognized series episodes in season/episode order across pages.
 	autofilter.SortSearchResults(files, search.title)
 	originalLanguage := originalLanguageForSearch(_app.Ctx, search, files)
-	if err := prioritizeMalayalamSubtitles(files, _app.DB.FindMalayalamCaptionTags, originalLanguage); err != nil {
-		_app.Log.Warn("autofilter: Malayalam subtitle tags unavailable", zap.Error(err))
-	}
-
 	var warn string
 	if _app.Config.GetAutodeleteTime() != 0 {
 		warn = fmt.Sprintf("<blockquote><b>⚠️ 𝖳𝗁𝗂𝗌 𝖬𝖾𝗌𝗌𝖺𝗀𝖾 𝖶𝗂𝗅𝗅 𝖡𝖾 𝖠𝗎𝗍𝗈𝗆𝖺𝗍𝗂𝖼𝖺𝗅𝗅𝗒 𝖣𝖾𝗅𝖾𝗍𝖾𝖽 𝖨𝗇 %d 𝖬𝗂𝗇𝗎𝗍𝖾𝗌</b></blockquote>", _app.Config.AutodeleteTime)
@@ -225,12 +221,8 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	)
 
 	if len(premiumPages) == 0 && !hasEpisodes(files) {
-        // Movie results open directly with approved Malayalam videos, then
-        // separate subtitle documents. English claims require explicit labels.
         groups,groupErr:=directMovieGroupsFromDB(files)
         if groupErr!=nil {
-            // Never silently imply a video is not Malayalam when its saved
-            // manual tag could not be read.
             _app.Log.Warn("autofilter: movie language tags unavailable",zap.Error(groupErr))
             buttons=append(buttons,[]gotgbot.InlineKeyboardButton{{Text:"⚠️ Language tags unavailable — original files below",CallbackData:"ignore"}})
             buttons=append(buttons,headerRow(uniqueId,0))
@@ -240,7 +232,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             buttons=append(buttons,footerRow(uniqueId,0,len(files)))
         } else {
             kind := groups.firstKind()
-            if search.audio == "tam" && kind != "ml" && len(groups.TamilVideos) > 0 {
+            if search.audio == "tam" && len(groups.TamilVideos) > 0 {
                 kind = "ta"
             }
             buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config,originalLanguage)

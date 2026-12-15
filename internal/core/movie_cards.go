@@ -146,69 +146,13 @@ func movieCardsKeyboard(id string,cards []movieCard,page int) [][]gotgbot.Inline
  return keyboard
 }
 
-func movieDetailKeyboard(id string,index,page int,card movieCard,chatID int64,username,kind string,opts autofilter.ProcessFilesOptions) [][]gotgbot.InlineKeyboardButton {
+func movieDetailKeyboard(id string,index,page int,card movieCard,chatID int64,username,_ string,opts autofilter.ProcessFilesOptions) [][]gotgbot.InlineKeyboardButton {
  var keyboard [][]gotgbot.InlineKeyboardButton
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:cardLabel(card),CallbackData:"ignore"}})
- // Keep caption-based manual claims separate from audio-verified matches.
- // Only files within this movie card are inspected, and the original file
- // collection and file-delivery buttons remain unchanged.
- movieFiles:=make(autofilter.Files,0,len(card.Videos)+len(card.Other)+len(card.Subs))
- movieFiles=append(movieFiles,card.Videos...)
- movieFiles=append(movieFiles,card.Other...)
- movieFiles=append(movieFiles,card.Subs...)
- ids:=make([]string,0,len(movieFiles))
- for _,f:=range movieFiles {ids=append(ids,f.UniqueId)}
- tagged:=make(map[string]bool)
- var tagErr error
- if _app!=nil && _app.DB!=nil {
-  tagged,tagErr=_app.DB.FindMalayalamCaptionTags(ids)
- }
- if tagErr!=nil{
-  if _app!=nil && _app.Log!=nil{_app.Log.Warn("movie cards: caption tags lookup failed",zap.Error(tagErr))}
-  if kind=="tagged"||kind=="other"{
-   return [][]gotgbot.InlineKeyboardButton{{{Text:"⚠️ Subtitle tags temporarily unavailable",CallbackData:"ignore"}},
-    {{Text:"↩️ Back to movie cards",CallbackData:cardsCallback(id,index/6)}}}
-  }
- }
- captionTagged:=make(autofilter.Files,0)
- captionOther:=make(autofilter.Files,0)
- for _,f:=range movieFiles{
-  // A Malayalam SRT is a downloadable subtitle document, not a video claim.
-  // Videos are suitable only when the owner added the explicit caption tag.
-  if isSubtitleFile(f.FileName) || isMalayalamSubtitleArchive(f.FileName) {
-   // Admin-forwarded SRTs may not say Malayalam in the original filename.
-   // An explicit owner tag takes precedence over filename heuristics.
-   if isManuallySuitableMalayalamFile(f.FileName,tagged[f.UniqueId]) {captionTagged=append(captionTagged,f)} else {captionOther=append(captionOther,f)}
-  } else if isManuallySuitableMalayalamFile(f.FileName,tagged[f.UniqueId]) {
-   captionTagged=append(captionTagged,f)
-  } else {
-   captionOther=append(captionOther,f)
-  }
- }
- all:=make(autofilter.Files,0,len(card.Videos)+len(card.Subs)+len(card.Other))
- switch kind{
- case "tagged":
-  all=append(all,captionTagged...)
- case "other":
-  all=append(all,captionOther...)
- default:
-  all=append(all,card.Videos...)
-  all=append(all,card.Subs...)
-  all=append(all,card.Other...)
- }
- // Show only the two requested choices when a movie card is opened.
- // Tagged videos are manually confirmed by captions, not by SRT timing analysis.
- if kind=="all" {
-  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{
-   {Text:fmt.Sprintf("✅ Malayalam Sub Files (%d)",len(captionTagged)),CallbackData:cardModeCallback(id,index,0,"tagged")},
-  })
-  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{
-   {Text:fmt.Sprintf("🎬 More Files (%d)",len(captionOther)),CallbackData:cardModeCallback(id,index,0,"other")},
-  })
- } else {
-  selected:="✅ Malayalam Sub Files"
-  if kind=="other"{selected="🎬 More Files"}
-  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:selected,CallbackData:"ignore"}})
+ all:=make(autofilter.Files,0,len(card.Videos)+len(card.Other)+len(card.Subs))
+ all=append(all,card.Videos...)
+ all=append(all,card.Other...)
+ all=append(all,card.Subs...)
   const perPage=7
   maxPages:=(len(all)+perPage-1)/perPage
   if maxPages==0{maxPages=1}
@@ -219,12 +163,10 @@ func movieDetailKeyboard(id string,index,page int,card movieCard,chatID int64,us
   if end>len(all){end=len(all)}
   keyboard=append(keyboard,all[start:end].Process(chatID,username,opts)...)
   var nav []gotgbot.InlineKeyboardButton
-  if page>0{nav=append(nav,gotgbot.InlineKeyboardButton{Text:"⬅️",CallbackData:cardModeCallback(id,index,page-1,kind)})}
+  if page>0{nav=append(nav,gotgbot.InlineKeyboardButton{Text:"⬅️",CallbackData:cardModeCallback(id,index,page-1,"all")})}
   nav=append(nav,gotgbot.InlineKeyboardButton{Text:fmt.Sprintf("%d/%d • %d files",page+1,maxPages,len(all)),CallbackData:"ignore"})
-  if page+1<maxPages{nav=append(nav,gotgbot.InlineKeyboardButton{Text:"➡️",CallbackData:cardModeCallback(id,index,page+1,kind)})}
+  if page+1<maxPages{nav=append(nav,gotgbot.InlineKeyboardButton{Text:"➡️",CallbackData:cardModeCallback(id,index,page+1,"all")})}
   keyboard=append(keyboard,nav)
-  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"↩️ File categories",CallbackData:cardModeCallback(id,index,0,"all")}})
- }
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"↩️ Back to movie cards",CallbackData:cardsCallback(id,index/6)}})
  keyboard=append(keyboard,[]gotgbot.InlineKeyboardButton{{Text:"📁 Original file results",CallbackData:fmt.Sprintf("navg|%s_0",id)}})
  return keyboard

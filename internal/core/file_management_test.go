@@ -40,7 +40,7 @@ func TestMovieSectionSizeOrderAcrossPages(t *testing.T) {
 		{video("2110", "1080p", 2110000000), video("670", "720p", 670020000), video("1550", "1080p", 1550000000), video("3720", "2160p", 3720000000)},
 	}, nil)
 	var ids []string
-	for _, file := range groups.english() {
+	for _, file := range groups.regular() {
 		ids = append(ids, file.UniqueId)
 	}
 	want := []string{"670", "849", "952", "1550", "1780", "2110", "3720"}
