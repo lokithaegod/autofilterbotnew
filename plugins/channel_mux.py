@@ -67,8 +67,8 @@ def channel_media(message):
 
 
 MAX_RANGE_POSTS = 500
-POST_LINK = re.compile(r"(?:https?://)?t\.me/(?:" + SOURCE + r"|c/([0-9]{1,16}))/([0-9]{1,10})/?", re.I)
-RANGE_USAGE = f"Use /channelmux range https://t.me/{SOURCE}/100 https://t.me/{SOURCE}/150. Both posts are included."
+POST_LINK = re.compile(r"(?:https?://)?t\.me/(?:" + SOURCE + r"|c/([0-9]{1,16}))/([0-9]{1,10})/?(?:[?#]\S*)?", re.I)
+RANGE_USAGE = f"Send /channelmux https://t.me/{SOURCE}/100 https://t.me/{SOURCE}/150. Both posts are included."
 
 
 async def review_range(client, message, links):
@@ -251,6 +251,9 @@ async def channel_mux_command(client, message):
     args = message.command[1:]
     if args[:1] == ["range"]:
         await review_range(client, message, args[1:])
+        return
+    if len(args) == 2 and args[0] != "retry":
+        await review_range(client, message, args)
         return
     if user.id != int(Config.OWNER):
         if args:
