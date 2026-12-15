@@ -1,9 +1,11 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
+	"github.com/Jisin0/autofilterbot/internal/config"
 )
 
 func TestPremiumSearchPageNavigation(t *testing.T) {
@@ -29,5 +31,21 @@ func TestPremiumSearchPageNavigation(t *testing.T) {
 				t.Errorf("page %d button %d got %q, want %q", tc.position, i, button.CallbackData, tc.want[i])
 			}
 		}
+	}
+}
+
+func TestLockedPremiumPreviewKeepsSecureDownloadRoute(t *testing.T) {
+	result := &autofilter.SearchResult{
+		UniqueId:     "result",
+		ChatID:       -1001234,
+		PremiumFiles: []autofilter.Files{{testDirectFile("premium_example", "Series.S01E02.mkv")}},
+	}
+	locked := premiumSearchKeyboard(result, 0, "ExampleBot", &config.Config{}, false)
+	unlocked := premiumSearchKeyboard(result, 0, "ExampleBot", &config.Config{}, true)
+	if !strings.HasPrefix(locked[0][0].Text, "🔒") || !strings.HasPrefix(locked[1][0].Text, "🔒 S01E02") {
+		t.Fatalf("expected lock markers on heading and episode: %+v", locked)
+	}
+	if locked[1][0].Url == "" || locked[1][0].Url != unlocked[1][0].Url {
+		t.Fatal("locked previews must route through the same membership-checked download")
 	}
 }

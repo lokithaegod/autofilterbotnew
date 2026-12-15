@@ -47,20 +47,20 @@ func Navigate(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 	if pageIndex < 0 && len(r.PremiumFiles) > 0 {
 		premiumPage := -(pageIndex + 1)
-		if c.Message == nil || c.Message.GetChat().Type != "private" || c.Message.GetChat().Id != r.ChatID || premiumPage >= len(r.PremiumFiles) {
+		if c.Message == nil || c.Message.GetChat().Id != r.ChatID || premiumPage >= len(r.PremiumFiles) {
 			_, err := c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Result page not found.", ShowAlert: true})
 			return err
 		}
-		work, cancel := context.WithTimeout(_app.Ctx, 5*time.Second)
-		defer cancel()
-		expiry, err := _app.DB.PremiumExpiry(work, c.From.Id)
-		if err != nil || !expiry.After(time.Now()) {
-			_, answerErr := c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Active premium membership is required.", ShowAlert: true})
-			return answerErr
+		unlocked := false
+		if c.Message.GetChat().Type == "private" {
+			work, cancel := context.WithTimeout(_app.Ctx, 5*time.Second)
+			defer cancel()
+			expiry, err := _app.DB.PremiumExpiry(work, c.From.Id)
+			unlocked = err == nil && expiry.After(time.Now())
 		}
 		_, _ = c.Answer(bot, nil)
 		_, _, err = c.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{
-			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: premiumSearchKeyboard(r, premiumPage, bot.Username, _app.Config)},
+			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: premiumSearchKeyboard(r, premiumPage, bot.Username, _app.Config, unlocked)},
 		})
 		return err
 	}

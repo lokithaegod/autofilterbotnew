@@ -83,10 +83,6 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 		_app.Log.Warn("start: decoded an empty deep-link payload")
 		return nil
 	}
-	if (data[0] == DataPrefixFile || data[0] == DataPrefixBatch) &&
-		!_app.downloadSubscription.allowDownload(bot, ctx, payload) {
-		return nil
-	}
 
 	switch data[0] {
 	case DataPrefixResultPage:
@@ -99,16 +95,28 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 		}
 
 		var f *model.File
-		if strings.HasPrefix(d.FileUniqueId, model.PremiumFilePrefix) {
+		isPremium := strings.HasPrefix(d.FileUniqueId, model.PremiumFilePrefix)
+		if isPremium {
+			if chatID <= 0 {
+				return nil
+			}
 			work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
 			defer cancel()
 			expiry, lookupErr := _app.DB.PremiumExpiry(work, chatID)
-			if lookupErr != nil || !expiry.After(time.Now()) {
-				_, sendErr := bot.SendMessage(chatID, "An active premium membership is required for this file. Use /premium to check your status.", nil)
-				return sendErr
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if !expiry.After(time.Now()) {
+				return sendDonationDetails(bot, chatID, payload)
+			}
+			if !_app.downloadSubscription.allowDownload(bot, ctx, payload) {
+				return nil
 			}
 			f, err = _app.DB.GetPremiumFile(work, d.FileUniqueId)
 		} else {
+			if !_app.downloadSubscription.allowDownload(bot, ctx, payload) {
+				return nil
+			}
 			f, err = _app.DB.GetFile(d.FileUniqueId)
 		}
 		if err != nil {
@@ -173,6 +181,9 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 			_app.Log.Warn("start: send retry msg failed", zap.Error(err))
 		}
 	case DataPrefixBatch:
+		if !_app.downloadSubscription.allowDownload(bot, ctx, payload) {
+			return nil
+		}
 		pm, _ := bot.SendMessage(chatID, "<b>Fetching Media 📥</b>", &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 
 		SendBatch(bot, chatID, data)
