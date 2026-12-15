@@ -3,17 +3,12 @@ package core
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
-func premiumSearchPages(ctx context.Context, userID int64, search movieSearch, perPage int) ([]autofilter.Files, error) {
-	expiry, err := _app.DB.PremiumExpiry(ctx, userID)
-	if err != nil || !expiry.After(time.Now()) {
-		return nil, err
-	}
+func premiumSearchPages(ctx context.Context, search movieSearch, perPage int) ([]autofilter.Files, error) {
 	const maxResults = 500
 	cursor, err := _app.DB.SearchPremiumFiles(ctx, search.title, search.year, maxResults)
 	if err != nil {
@@ -28,9 +23,16 @@ func premiumSearchPages(ctx context.Context, userID int64, search movieSearch, p
 	return pages, nil
 }
 
-func premiumSearchKeyboard(result *autofilter.SearchResult, page int, username string, opts autofilter.ProcessFilesOptions) [][]gotgbot.InlineKeyboardButton {
-	rows := [][]gotgbot.InlineKeyboardButton{{{Text: "⭐ Premium Malayalam Muxed Files", CallbackData: "ignore"}}}
-	rows = append(rows, result.PremiumFiles[page].Process(result.ChatID, username, premiumButtonOptions{opts})...)
+func premiumSearchKeyboard(result *autofilter.SearchResult, page int, username string, opts autofilter.ProcessFilesOptions, unlocked bool) [][]gotgbot.InlineKeyboardButton {
+	title := "⭐ Premium Malayalam Muxed Files"
+	fileRows := result.PremiumFiles[page].Process(result.ChatID, username, premiumButtonOptions{opts})
+	if !unlocked {
+		title = "🔒 Premium Malayalam Muxed Files"
+		for _, row := range fileRows {
+			row[0].Text = "🔒 " + row[0].Text
+		}
+	}
+	rows := append([][]gotgbot.InlineKeyboardButton{{{Text: title, CallbackData: "ignore"}}}, fileRows...)
 	return append(rows, premiumAwareFooter(result, page))
 }
 

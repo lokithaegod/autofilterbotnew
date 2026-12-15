@@ -15,14 +15,22 @@ func Donate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.Message == nil || ctx.Message.Chat.Type != "private" {
 		return nil
 	}
-	const caption = "⭐ Support Cine Buddy Through small donations\n\nUPI ID: cinebuddy@naviaxis\nPhone: 7907566586\n\nIf you donate, send your receipt privately to @Lo_ki_here."
-	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
-		{Text: "Send Proof to @Lo_ki_here", Url: "https://t.me/Lo_ki_here"},
-	}}}
-	_, err := bot.SendPhoto(ctx.Message.Chat.Id, gotgbot.InputFileByReader("donation-qr.png", bytes.NewReader(donationQR)), &gotgbot.SendPhotoOpts{Caption: caption, ReplyMarkup: buttons})
+	return sendDonationDetails(bot, ctx.Message.Chat.Id, "")
+}
+
+func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) error {
+	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can.\n\nUPI ID: cinebuddy@naviaxis\nPhone: 7907566586\n\nAfter donating, send your receipt privately to @Lo_ki_here so we can verify it and activate 30 days of access to the premium Malayalam muxed files."
+	buttons := premiumButtons(gotgbot.InlineKeyboardButton{Text: "Send Receipt to @Lo_ki_here", Url: "https://t.me/Lo_ki_here"})
+	if retryPayload != "" {
+		caption = "🔒 This Malayalam muxed file is available to verified supporters.\n\n" + caption + "\n\nOnce your access is active, tap Open This File to get it."
+		buttons.InlineKeyboard = append(buttons.InlineKeyboard, []gotgbot.InlineKeyboardButton{
+			{Text: "Open This File", Url: "https://t.me/" + bot.Username + "?start=" + retryPayload},
+		})
+	}
+	_, err := bot.SendPhoto(chatID, gotgbot.InputFileByReader("donation-qr.png", bytes.NewReader(donationQR)), &gotgbot.SendPhotoOpts{Caption: caption, ReplyMarkup: buttons})
 	if err == nil {
 		return nil
 	}
-	_, err = ctx.Message.Reply(bot, caption, &gotgbot.SendMessageOpts{ReplyMarkup: buttons})
+	_, err = bot.SendMessage(chatID, caption, &gotgbot.SendMessageOpts{ReplyMarkup: buttons})
 	return err
 }

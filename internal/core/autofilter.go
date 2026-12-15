@@ -170,13 +170,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		})
 	}
 
-	var premiumPages []autofilter.Files
-	if inputMessage.GetChat().Type == "private" {
-		var premiumErr error
-		premiumPages, premiumErr = premiumSearchPages(searchContext, fromUser.Id, search, options.GetMaxPerPage())
-		if premiumErr != nil {
-			_app.Log.Warn("premium search unavailable")
-		}
+	premiumPages, premiumErr := premiumSearchPages(searchContext, search, options.GetMaxPerPage())
+	if premiumErr != nil {
+		_app.Log.Warn("premium search unavailable", zap.Error(premiumErr))
 	}
 	if len(files) == 0 && len(premiumPages) == 0 {
 		if search.audio == "" && search.year == "" {
@@ -251,7 +247,12 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		Files: files, PremiumFiles: premiumPages,
 	}
 	if len(premiumPages) > 0 {
-		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config)
+		unlocked := false
+		if inputMessage.GetChat().Type == "private" {
+			expiry, err := _app.DB.PremiumExpiry(searchContext, fromUser.Id)
+			unlocked = err == nil && expiry.After(time.Now())
+		}
+		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config, unlocked)
 	}
 
 	text := format.KeyValueFormat(_app.Config.GetResultTemplate(), _app.BasicMessageValues(ctx, map[string]any{"query": query, "warn": warn}))

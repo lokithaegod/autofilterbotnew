@@ -12,7 +12,7 @@
 
 - Search by title in private chats or groups. The bot supports title aliases, year matching, season and episode queries, and suggestions.
 - Use advanced search, browse by language or media type, view movie cards, see recent additions, or pick a title with **Surprise Me**.
-- Browse regular files with audio labels and use **Filters** to narrow results by audio language. **Tamil Dubbed Files** groups detected Tamil dubs for movie results. Active premium members see **Premium Malayalam Muxed Files** from the private mux channel first.
+- Browse regular files with audio labels and use **Filters** to narrow results by audio language. **Tamil Dubbed Files** groups detected Tamil dubs for movie results. Search previews **Premium Malayalam Muxed Files** from the private mux channel first. Active premium members can download them through the bot.
 - Filter results by quality, audio language, and subtitle files, or return to the original results. Language and subtitle labels come from available metadata.
 - Request a private availability alert for an eligible missing title. Check or cancel your alerts from the bot.
 - Create and manage group or global keyword filters for custom replies.
