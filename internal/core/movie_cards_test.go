@@ -47,9 +47,7 @@ func TestMovieCardKeyboardAndPages(t *testing.T){
  if len(keyboard[1][0].CallbackData)>64{t.Fatal("callback data over Telegram's 64 byte limit")}
  detail:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot","all",&config.Config{})
  if len(detail)<5 {t.Fatalf("caption-only cards must retain standard movie navigation: %+v",detail)}
- if !strings.Contains(detail[1][0].Text,"Malayalam Sub Files") {t.Fatalf("caption-only button missing: %+v",detail)}
- if !strings.Contains(detail[2][0].Text,"More Files") {t.Fatalf("more files button missing: %+v",detail)}
- if len(detail)!=5 {t.Fatalf("movie card should show category choices before file links: %+v",detail)}
+ if !strings.Contains(detail[1][0].Text,"720p.mkv") || detail[1][0].Url=="" {t.Fatalf("movie file missing: %+v",detail)}
 }
 
 func TestSameMovieWithDifferentSourceChannelLabels(t *testing.T) {
@@ -68,16 +66,12 @@ func TestSameMovieWithDifferentSourceChannelLabels(t *testing.T) {
  }
 }
 
-func TestMovieCategoryChoiceButtons(t *testing.T) {
+func TestLegacyMovieCategoryButtonsOpenRegularFiles(t *testing.T) {
  cards:=buildMovieCards([]autofilter.Files{{mockFile("Inception.2010.1080p.mkv")}})
- menu:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot","all",&config.Config{})
- if len(menu)!=5 {t.Fatalf("only two category buttons and navigation should be visible: %+v",menu)}
- if menu[1][0].CallbackData!="card|abcdefghijklmno_0_0_tagged" {t.Fatalf("tagged callback changed: %+v",menu[1])}
- if menu[2][0].CallbackData!="card|abcdefghijklmno_0_0_other" {t.Fatalf("other callback changed: %+v",menu[2])}
- other:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot","other",&config.Config{})
- hasBack:=false
- for _,row:=range other{for _,button:=range row{if button.Text=="↩️ File categories"{hasBack=true}}}
- if !hasBack{t.Fatalf("missing return to file categories: %+v",other)}
+ for _,kind:=range []string{"all","tagged","other"} {
+  menu:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot",kind,&config.Config{})
+  if !strings.Contains(menu[1][0].Text,"1080p.mkv") || menu[1][0].Url=="" {t.Fatalf("movie file missing for %s: %+v",kind,menu)}
+ }
 }
 
 func TestCastAwayBrandedFilesGroupIntoOneCard(t *testing.T) {
@@ -106,23 +100,7 @@ func TestCastAwayBrandedFilesGroupIntoOneCard(t *testing.T) {
  }
 }
 
-func TestMalayalamSRTIncludedInMalayalamSubFiles(t *testing.T) {
- cards:=buildMovieCards([]autofilter.Files{{
-  mockFile("[CC].Cast.Away.2000.720p.BRRip.HEVC.mkv"),
-  mockFile("Cast.Away.2000.720p.BrRip.മലയാളം.srt"),
-  mockFile("Cast.Away.2000.English.srt"),
- }})
- if len(cards)!=1 {t.Fatalf("expected one movie card, got %d",len(cards))}
- menu:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot","all",&config.Config{})
- if !strings.Contains(menu[1][0].Text,"Malayalam Sub Files (1)") {
-  t.Fatalf("Malayalam SRT must appear even without a video caption tag: %+v",menu)
- }
- if !strings.Contains(menu[2][0].Text,"More Files (2)") {
-  t.Fatalf("other untagged files should remain in More Files: %+v",menu)
- }
-}
-
-func TestMalayalamZipAndSRTAreInMalayalamSection(t *testing.T){
+func TestMovieCardKeepsRegularSubtitleDocuments(t *testing.T){
  pages:=[]autofilter.Files{{
   mockFile("[CC].A.Quiet.Place.2018.1080p.BRRip.mkv"),
   mockFile("A.Quiet.Place.2018.720p.BluRay.മലയാളം.zip"),
@@ -133,8 +111,7 @@ func TestMalayalamZipAndSRTAreInMalayalamSection(t *testing.T){
  if len(cards)!=1 {t.Fatalf("movie split into %d cards",len(cards))}
  if got:=len(cards[0].Subs);got!=2{t.Fatalf("expected Malayalam ZIP and SRT in subtitle group; got %d",got)}
  menu:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot","all",&config.Config{})
- if !strings.Contains(menu[1][0].Text,"Malayalam Sub Files (2)"){t.Errorf("Malayalam archives missing: %+v",menu)}
- if !strings.Contains(menu[2][0].Text,"More Files (2)"){t.Errorf("non-Malayalam files unexpectedly selected: %+v",menu)}
+ if len(menu)!=8 || menu[4][0].Url=="" {t.Errorf("expected links to all four files: %+v",menu)}
  if isMalayalamSubtitleArchive("A.Quiet.Place.2018.English.zip"){t.Fatal("English ZIP incorrectly classified as Malayalam")}
  if isMalayalamSubtitleArchive("Movie.2018.Malayalam.mkv"){t.Fatal("video extension incorrectly classified as archive")}
 }

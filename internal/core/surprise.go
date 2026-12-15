@@ -154,38 +154,30 @@ func SurpriseMovieCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return err
 	}
 	_, _ = c.Answer(bot, nil)
-	mode, exclude := parts[1], ""
+	exclude := ""
 	if len(parts) == 3 {
 		exclude = parts[2]
 	}
-	malayalamOnly := mode == "ml"
 	work, cancel := context.WithTimeout(_app.Ctx, 10*time.Second)
 	defer cancel()
-	pick, ok, err := chooseSurpriseMovie(work, malayalamOnly, exclude)
+	pick, ok, err := chooseSurpriseMovie(work, false, exclude)
 	if err != nil {
 		_app.Log.Warn("surprise movie lookup failed", zap.Error(err))
 		_, err = bot.SendMessage(c.From.Id, "Could not pick a movie right now. Try again shortly.", nil)
 		return err
 	}
 
-	toggle := gotgbot.InlineKeyboardButton{Text: "📜 Malayalam Sub Only", CallbackData: "surprise|ml|"}
-	if malayalamOnly {
-		toggle = gotgbot.InlineKeyboardButton{Text: "🎬 All movies", CallbackData: "surprise|all|"}
-	}
-	text := "No eligible movie found. Try again or switch modes."
+	text := "No eligible movie found. Try again."
 	if exclude != "" {
-		text = "No other eligible movie found. Try again or switch modes."
+		text = "No other eligible movie found. Try again."
 	}
 	rows := [][]gotgbot.InlineKeyboardButton{{
-		{Text: "🎲 Reroll", CallbackData: "surprise|" + mode + "|" + exclude}, toggle,
+		{Text: "🎲 Reroll", CallbackData: "surprise|all|" + exclude},
 	}}
 	if ok {
 		token := saveSuggestionSession(c.From.Id, c.Message.GetChat().Id, []suggestedTitle{pick.title})
 		text = "🎲 Surprise Me\n\n🎬 " + pick.title.Label
-		if malayalamOnly {
-			text += "\n📜 Malayalam subtitles available"
-		}
-		rows[0][0].CallbackData = "surprise|" + mode + "|" + pick.key
+		rows[0][0].CallbackData = "surprise|all|" + pick.key
 		rows = append([][]gotgbot.InlineKeyboardButton{{{Text: "📁 Get files", CallbackData: "sug|" + token + "_0"}}}, rows...)
 	}
 	keyboard := gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows}

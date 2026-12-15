@@ -99,18 +99,19 @@ func ProcessFiles(files Files, chatId int64, botUsername string, opts ProcessFil
 				labels = append(labels, captiontags.LanguageLabel(code))
 			}
 		}
+		audioPrefix := ""
 		if len(labels) > 0 {
-			displayName += " • Audio: " + strings.Join(labels, ", ")
+			audioPrefix = strings.Join(labels, ", ") + " · "
 		}
 
 		if opts.GetSizeButton() {
-			result = append(result, []gotgbot.InlineKeyboardButton{{Text: f.episodeButtonText(displayName), CallbackData: "fdetails|" + f.UniqueId}, {Text: size, Url: url}})
+			result = append(result, []gotgbot.InlineKeyboardButton{{Text: f.episodeButtonText(audioPrefix + displayName), CallbackData: "fdetails|" + f.UniqueId}, {Text: size, Url: url}})
 		} else {
 			text := format.KeyValueFormat(opts.GetButtonTemplate(), map[string]string{
 				"file_name": displayName,
 				"file_size": size,
 			})
-			result = append(result, []gotgbot.InlineKeyboardButton{{Text: f.episodeButtonText(text), Url: url}})
+			result = append(result, []gotgbot.InlineKeyboardButton{{Text: f.episodeButtonText(audioPrefix + text), Url: url}})
 		}
 	}
 

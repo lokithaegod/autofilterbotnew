@@ -47,8 +47,8 @@ func TestOriginalLanguageShortcutDoesNotLabelUnverifiedFiles(t *testing.T) {
 	} {
 		rows := searchFileRows("mentalist", tc.language, autofilter.Files{episode}, true, 123, "AutofilterMGbot", &config.Config{})
 		if tc.header {
-			if len(rows) != 3 || rows[0][0].Text != "🇬🇧 English Language Files 👇" ||
-				rows[0][0].CallbackData != "flt|mentalist_all_eng_all_all_0" || rows[1][0].Text != "Other files" {
+			if len(rows) != 2 || rows[0][0].Text != "🇬🇧 English Language Files 👇" ||
+				rows[0][0].CallbackData != "flt|mentalist_all_eng_all_all_0" || rows[1][0].Url == "" {
 				t.Fatalf("incorrect English layout: %+v", rows)
 			}
 		} else if len(rows) != 1 || rows[0][0].Url == "" {
