@@ -20,7 +20,7 @@ from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, subtitle_preview
-from helpers.telegram_flood import retry_flood_wait
+from helpers.telegram_flood import paced_send, retry_flood_wait
 from helpers.utils import UserSettings
 
 
@@ -190,19 +190,8 @@ def match_private_batch(files):
     return episode_pairs + movie_pairs, episode_issues + movie_issues
 
 
-batch_reply_locks = defaultdict(asyncio.Lock)
-next_batch_reply = {}
-
-
 async def send_batch_reply(message, text, **kwargs):
-    chat_id = message.chat.id
-    async with batch_reply_locks[chat_id]:
-        delay = next_batch_reply.get(chat_id, 0) - asyncio.get_running_loop().time()
-        if delay > 0:
-            await asyncio.sleep(delay)
-        reply = await retry_flood_wait(f"batch-reply:{chat_id}", message.reply_text, text, **kwargs)
-        next_batch_reply[chat_id] = asyncio.get_running_loop().time() + 1.25
-        return reply
+    return await paced_send(message.chat.id, message.reply_text, text, **kwargs)
 
 
 async def send_summary(message, lines):
@@ -221,8 +210,8 @@ async def send_sample(client, status, pair, position):
     for attempt in range(2):
         try:
             async with subtitle_preview(client, video[0], [subtitle[0]], status=status, position=position) as (sample, start, _):
-                await retry_flood_wait(
-                    "batch-delivery", status.reply_document, str(sample), caption=f"{video[1][:180]}\nSample from {start}",
+                await paced_send(
+                    status.chat.id, status.reply_document, str(sample), media=True, caption=f"{video[1][:180]}\nSample from {start}",
                     progress=stage_progress(status, "Uploading the batch sample…", unit="bytes"),
                 )
             return
@@ -288,11 +277,12 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
                 }
                 try:
                     if direct:
-                        sent = await retry_flood_wait(
-                            "batch-delivery", client.send_document, DESTINATION_CHANNEL_ID, str(output), **upload,
+                        sent = await paced_send(
+                            DESTINATION_CHANNEL_ID, client.send_document, DESTINATION_CHANNEL_ID, str(output),
+                            media=True, **upload,
                         )
                     else:
-                        sent = await retry_flood_wait("batch-delivery", status.reply_document, str(output), **upload)
+                        sent = await paced_send(status.chat.id, status.reply_document, str(output), media=True, **upload)
                     if not sent:
                         raise ValueError("Telegram did not confirm delivery.")
                 except Exception:

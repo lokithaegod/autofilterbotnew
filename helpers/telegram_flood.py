@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+from collections import defaultdict
 
 from pymongo.errors import PyMongoError
 from pyrogram.errors import FloodWait
@@ -48,3 +49,22 @@ async def retry_flood_wait(key, operation, *args, **kwargs):
             return await operation(*args, **kwargs)
         except FloodWait as error:
             await remember_flood_wait(key, error)
+
+
+send_locks = defaultdict(asyncio.Lock)
+next_send = {}
+
+
+async def paced_send(chat_id, operation, /, *args, media=False, **kwargs):
+    """Pace text and serialize media to each destination independently."""
+    lane = ("media" if media else "text", chat_id)
+    cooldown_key = "batch-delivery" if media else f"batch-reply:{chat_id}"
+    async with send_locks[lane]:
+        now = asyncio.get_running_loop().time
+        delay = next_send.get(lane, 0) - now()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        try:
+            return await retry_flood_wait(cooldown_key, operation, *args, **kwargs)
+        finally:
+            next_send[lane] = now() + 1.25

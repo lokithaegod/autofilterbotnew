@@ -10,6 +10,7 @@ from pyrogram.types import CallbackQuery, Message
 
 from helpers.display_progress import Progress
 from helpers.mux_caption import mux_caption
+from helpers.telegram_flood import paced_send
 
 
 async def uploadVideo(
@@ -59,7 +60,8 @@ async def uploadVideo(
                     ),
                 )
             if sent_ is not None:
-                await c.copy_message(
+                await paced_send(
+                    cb.message.chat.id, c.copy_message, media=True,
                     chat_id=cb.message.chat.id,
                     from_chat_id=sent_.chat.id,
                     message_id=sent_.id,
@@ -73,7 +75,8 @@ async def uploadVideo(
             prog = Progress(cb.from_user.id, c, cb.message)
             if upload_mode is False:
                 c_time = time.time()
-                sent_: Message = await c.send_video(
+                sent_: Message = await paced_send(
+                    cb.message.chat.id, c.send_video, media=True,
                     chat_id=cb.message.chat.id,
                     video=merged_video_path,
                     height=height,
@@ -90,7 +93,8 @@ async def uploadVideo(
                 )
             else:
                 c_time = time.time()
-                sent_: Message = await c.send_document(
+                sent_: Message = await paced_send(
+                    cb.message.chat.id, c.send_document, media=True,
                     chat_id=cb.message.chat.id,
                     document=merged_video_path,
                     thumb=video_thumbnail,

@@ -16,7 +16,7 @@ from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
-from helpers.telegram_flood import retry_flood_wait
+from helpers.telegram_flood import paced_send
 
 
 SOURCE = "trymoviesgsllery"
@@ -68,7 +68,7 @@ async def channel_mux_command(client, message):
             f"Channel mux is on for @{SOURCE}. Finished MKVs will be posted to channel {DESTINATION_CHANNEL_ID}."
             if enabled else "Channel mux is off. New posts are still recorded. The current job can finish."
         )
-        await message.reply_text(reply)
+        await paced_send(message.chat.id, message.reply_text, reply)
         return
     if len(args) == 2 and args[0] == "retry" and args[1].isascii() and args[1].isdigit():
         result = await asyncio.to_thread(
@@ -77,13 +77,14 @@ async def channel_mux_command(client, message):
              "$or": [{"state": "failed"}, {"state": "sending", "lease_until": {"$lte": datetime.now(UTC)}}]},
             {"$set": {"state": "pending", "attempts": 0}, "$unset": {"retry_at": ""}},
         )
-        await message.reply_text("Video queued again." if result.modified_count else "No failed or interrupted job with that post ID.")
+        await paced_send(message.chat.id, message.reply_text, "Video queued again." if result.modified_count else "No failed or interrupted job with that post ID.")
         return
     if args:
-        await message.reply_text("Use /channelmux on, /channelmux off, or /channelmux.")
+        await paced_send(message.chat.id, message.reply_text, "Use /channelmux on, /channelmux off, or /channelmux.")
         return
     state, counts, review = await asyncio.to_thread(channel_status)
-    await message.reply_text(
+    await paced_send(
+        message.chat.id, message.reply_text,
         f"Channel mux is {'on' if state else 'off'} for @{SOURCE}.\n"
         f"Waiting or processing: {counts[0]}\nDelivered: {counts[1]}\n"
         f"Unmatched filenames: {counts[2]}\nNeed review: {counts[3]}\nOver 2 GB: {counts[4]}\n\n"
@@ -217,8 +218,9 @@ async def process_job(client, video, subtitle):
         if not update.modified_count:
             return
         sending = True
-        sent = await retry_flood_wait(
-            "batch-delivery", client.send_document, DESTINATION_CHANNEL_ID, str(output), thumb=thumbnail,
+        sent = await paced_send(
+            DESTINATION_CHANNEL_ID, client.send_document, DESTINATION_CHANNEL_ID, str(output),
+            media=True, thumb=thumbnail,
             caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
         )
         if not sent:
