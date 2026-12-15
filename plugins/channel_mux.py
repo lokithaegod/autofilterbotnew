@@ -284,7 +284,7 @@ async def channel_mux_command(client, message):
         return
     await paced_send(
         message.chat.id, message.reply_text, await asyncio.to_thread(range_progress, user.id),
-0parse_mode=enums.ParseMode.DISABLED,
+        parse_mode=enums.ParseMode.DISABLED,
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Select post range", callback_data="cmrange:select")]]),
     )
 
