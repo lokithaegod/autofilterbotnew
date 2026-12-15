@@ -10,9 +10,15 @@ transaction reference after payment and sends it to configured admins for
 review. Verify the payment independently before tapping **Approve 30 Days**.
 **Decline** closes the request. A recorded reference can only be approved once.
 
-An admin can also issue a single-use code with
-`/premiumcode <Telegram user ID>`. The subscriber uses `/redeem <code>`.
-Both forms of approval add 30 days. Renewals extend the current expiry.
+Admins can issue single-use codes in the bot's private chat:
+
+- `/premiumcodes 20` generates 20 shareable codes. The command accepts a count from 1 to 50.
+- `/premiumcode Codemux20` generates one shareable code with that label.
+- `/premiumcode <Telegram user ID>` generates one code tied to that account.
+
+The bot returns each full `/redeem <code>` command in monospace. Send one
+command privately to each subscriber. A successful redemption adds 30 days.
+Renewals extend the current expiry.
 
 Use `PREMIUM_REQUEST_PHOTO` and `PREMIUM_APPROVED_PHOTO` for the request and
 activation photo banners. Set each value to a Telegram photo file ID valid for

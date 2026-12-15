@@ -56,7 +56,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCommand("start", StartCommand), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("donate", Donate), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsub", CheckForceSub), commandHandlerGroup)
-	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"premiumcode", "redeem", "premium", "premiumrequest"}, managePremium), commandHandlerGroup)
+	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"premiumcode", "premiumcodes", "redeem", "premium", "premiumrequest"}, managePremium), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsubdirect", CheckForceSubDirect), commandHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"about", "help", "privacy"}, StaticCommands), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("delete", DeleteFile).SetAllowChannel(true), commandHandlerGroup)
