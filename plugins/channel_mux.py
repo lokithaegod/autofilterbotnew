@@ -19,6 +19,7 @@ from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
 from helpers.telegram_flood import paced_send
+from helpers.utils import UserSettings
 
 
 SOURCE = "trymoviesgsllery"
@@ -72,6 +73,7 @@ RANGE_USAGE = f"Use /channelmux range https://t.me/{SOURCE}/100 https://t.me/{SO
 
 async def review_range(client, message, links):
     chat_id = message.chat.id
+    user_id = message.from_user.id
     endpoints = [POST_LINK.fullmatch(link) for link in links]
     if len(endpoints) != 2 or not all(endpoints):
         await paced_send(chat_id, message.reply_text, RANGE_USAGE)
@@ -86,7 +88,7 @@ async def review_range(client, message, links):
     async with range_lock(client):
         state = await asyncio.to_thread(settings.find_one, {"_id": SOURCE}) or {}
         if state.get("automation_enabled"):
-            await paced_send(chat_id, message.reply_text, "Run /channelmux off before reviewing a selected range.")
+            await paced_send(chat_id, message.reply_text, "Automatic channel mux is on. The owner can pause it with /channelmux off before you review a range.")
             return
         cooldown = state.get("cooldown_until")
         if cooldown and cooldown.replace(tzinfo=UTC) > datetime.now(UTC):
@@ -114,7 +116,7 @@ async def review_range(client, message, links):
             return
 
         pairs, skipped = await asyncio.to_thread(match_range, candidates.values())
-        client.channel_range_review = None
+        range_reviews(client).pop(user_id, None)
         lines = [f"Posts {start}–{end}: {len(pairs)} matched video(s), {len(skipped)} skipped."]
         for video, subtitle in pairs:
             lines.append(f"#{video['message_id']} {video['name'][:140]} → #{subtitle['message_id']} {subtitle['name'][:140]}")
@@ -128,7 +130,7 @@ async def review_range(client, message, links):
         await paced_send(chat_id, message.reply_text, page, parse_mode=enums.ParseMode.DISABLED)
         if pairs:
             token = uuid4().hex
-            client.channel_range_review = (token, pairs)
+            range_reviews(client)[user_id] = (token, pairs)
             await paced_send(
                 chat_id, message.reply_text, "Approve these matches to mux and send them to Muxed files.",
                 reply_markup=InlineKeyboardMarkup([
@@ -189,10 +191,17 @@ def approve_range(pairs):
     return queued
 
 
-@Client.on_callback_query(filters.regex(r"^cmrange:(?:select|(?:approve|cancel):[0-9a-f]{32})$"))
+@Client.on_callback_query(filters.regex(r"^cmrange:(?:select|(?:approve|cancel):[0-9a-f]{32})$"), group=-1)
 async def channel_range_callback(client, query):
-    if query.from_user.id != int(Config.OWNER) or not query.message or query.message.chat.type != enums.ChatType.PRIVATE:
-        await query.answer("Only the owner can review a channel range.", show_alert=True)
+    await handle_range_callback(client, query)
+    query.stop_propagation()
+
+
+async def handle_range_callback(client, query):
+    user_id = query.from_user.id
+    if (not query.message or query.message.chat.type != enums.ChatType.PRIVATE
+            or not await asyncio.to_thread(can_select_range, query.from_user)):
+        await query.answer("Only the owner and approved members can review a channel range in DM.", show_alert=True)
         return
     chat_id = query.message.chat.id
     if query.data == "cmrange:select":
@@ -202,17 +211,29 @@ async def channel_range_callback(client, query):
     await query.answer()
     async with range_lock(client):
         action, token = query.data.split(":")[1:]
-        review = getattr(client, "channel_range_review", None)
+        reviews = range_reviews(client)
+        review = reviews.get(user_id)
         if review is None or review[0] != token:
             await paced_send(chat_id, query.message.reply_text, "This range review has expired.")
             return
         if action == "cancel":
-            client.channel_range_review = None
+            del reviews[user_id]
             await paced_send(chat_id, query.message.reply_text, "Range review cancelled.")
             return
         queued = await asyncio.to_thread(approve_range, review[1])
-        client.channel_range_review = None
+        del reviews[user_id]
         await paced_send(chat_id, query.message.reply_text, f"Queued {queued} selected video(s). Check progress with /channelmux.")
+
+
+def can_select_range(account):
+    user = UserSettings(account.id, account.first_name)
+    return not user.banned and (account.id == int(Config.OWNER) or user.allowed)
+
+
+def range_reviews(client):
+    if not hasattr(client, "channel_range_reviews"):
+        client.channel_range_reviews = {}
+    return client.channel_range_reviews
 
 
 def range_lock(client):
@@ -223,18 +244,28 @@ def range_lock(client):
 
 @Client.on_message(filters.private & filters.command("channelmux"))
 async def channel_mux_command(client, message):
-    if message.from_user.id != int(Config.OWNER):
+    user = message.from_user
+    if not await asyncio.to_thread(can_select_range, user):
+        await paced_send(message.chat.id, message.reply_text, "Only the owner and approved members can select channel ranges.")
         return
     args = message.command[1:]
     if args[:1] == ["range"]:
         await review_range(client, message, args[1:])
         return
+    if user.id != int(Config.OWNER):
+        if args:
+            await paced_send(message.chat.id, message.reply_text, "Channel controls are owner-only. " + RANGE_USAGE)
+        else:
+            await paced_send(
+                message.chat.id, message.reply_text, "Select a range from the source channel.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Select post range", callback_data="cmrange:select")]]),
+            )
+        return
     if args in (["on"], ["off"]):
         enabled = args[0] == "on"
         async with range_lock(client):
-            if enabled and getattr(client, "channel_range_review", None):
-                await paced_send(message.chat.id, message.reply_text, "Approve or cancel the selected range before enabling automation.")
-                return
+            if enabled:
+                range_reviews(client).clear()
             changes = {"automation_enabled": enabled, "range_enabled": enabled}
             await asyncio.to_thread(settings.update_one, {"_id": SOURCE}, {"$set": changes}, upsert=True)
         reply = (
@@ -466,7 +497,7 @@ async def channel_mux_worker(client):
 
 async def pause_and_stop_channel_mux(client):
     async with range_lock(client):
-        client.channel_range_review = None
+        range_reviews(client).clear()
         await asyncio.to_thread(
             settings.update_one, {"_id": SOURCE},
             {"$set": {"automation_enabled": False, "range_enabled": False}}, upsert=True,
