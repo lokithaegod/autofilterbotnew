@@ -255,9 +255,9 @@ async def channel_mux_command(client, message):
     if len(args) == 2 and args[0] != "retry":
         await review_range(client, message, args)
         return
-    if user.id != int(Config.OWNER):
+    if user.id != int(Config.OWNER) and args != ["on"]:
         if args:
-            await paced_send(message.chat.id, message.reply_text, "Channel controls are owner-only. " + RANGE_USAGE)
+            await paced_send(message.chat.id, message.reply_text, "Only the owner can pause channel muxing or retry failed jobs. " + RANGE_USAGE)
         else:
             await paced_send(
                 message.chat.id, message.reply_text, await asyncio.to_thread(range_progress),
