@@ -260,7 +260,7 @@ async def channel_mux_command(client, message):
             await paced_send(message.chat.id, message.reply_text, "Channel controls are owner-only. " + RANGE_USAGE)
         else:
             await paced_send(
-                message.chat.id, message.reply_text, "Select a range from the source channel.",
+                message.chat.id, message.reply_text, await asyncio.to_thread(range_progress),
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Select post range", callback_data="cmrange:select")]]),
             )
         return
@@ -292,15 +292,45 @@ async def channel_mux_command(client, message):
         await paced_send(message.chat.id, message.reply_text, "Use /channelmux on, /channelmux off, /channelmux range, or /channelmux.")
         return
     state, range_enabled, counts, review = await asyncio.to_thread(channel_status)
+    progress = await asyncio.to_thread(range_progress)
     await paced_send(
         message.chat.id, message.reply_text,
         f"Automatic channel mux is {'on' if state else 'off'} for @{SOURCE}.\n"
         f"Approved range queue: {'enabled' if range_enabled else 'paused'}.\n"
         f"Waiting or processing: {counts[0]}\nDelivered: {counts[1]}\n"
         f"Unmatched filenames: {counts[2]}\nNeed review: {counts[3]}\nOver 2 GB: {counts[4]}\n\n"
+        f"{progress}\n\n"
         "Use /channelmux on to resume or /channelmux off to pause."
         + (f"\n\nReview post IDs: {', '.join(review)}. If a file never arrived in the destination channel, use /channelmux retry POST_ID." if review else ""),
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Select post range", callback_data="cmrange:select")]]),
+    )
+
+
+def range_progress():
+    now = datetime.now(UTC)
+    counts = {
+        row["_id"]: row["count"]
+        for row in posts.aggregate([
+            {"$match": {"source": SOURCE, "subtitle": False, "range_subtitle": {"$exists": True}}},
+            {"$group": {"_id": {"$cond": [
+                {"$and": [{"$eq": ["$state", "sending"]}, {"$lte": ["$lease_until", now]}]},
+                "uncertain", "$state",
+            ]}, "count": {"$sum": 1}}},
+        ])
+    }
+    total = sum(counts.values())
+    if not total:
+        return "No channel range videos have been queued."
+    delivered = counts.get("done", 0)
+    waiting = counts.get("pending", 0)
+    active = counts.get("processing", 0) + counts.get("sending", 0)
+    needs_review = sum(counts.get(state, 0) for state in ("failed", "oversized", "uncertain"))
+    filled = 10 * delivered // total
+    bar = "█" * filled + "░" * (10 - filled)
+    return (
+        f"Approved channel ranges · all jobs\n"
+        f"{bar}  {delivered}/{total} delivered\n"
+        f"Waiting: {waiting} · Processing: {active} · Need review: {needs_review}"
     )
 
 
