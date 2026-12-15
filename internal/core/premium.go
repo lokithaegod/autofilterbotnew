@@ -22,6 +22,15 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_, err := msg.Reply(bot, text, nil)
 		return err
 	}
+	replyWithCodes := func(text string, codes []string) error {
+		var response strings.Builder
+		response.WriteString(text)
+		for _, code := range codes {
+			fmt.Fprintf(&response, "\n\n<code>/redeem %s</code>", code)
+		}
+		_, err := msg.Reply(bot, response.String(), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
+		return err
+	}
 	work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
 	defer cancel()
 	args := ctx.Args()
@@ -54,6 +63,28 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 			return reply("Your request was saved, but the admin notification failed. Send the same command to retry.")
 		}
 		return reply("Request received. The admin will verify your payment.")
+	case "/premiumcodes":
+		if !privateAdminOnly(bot, ctx) {
+			return nil
+		}
+		const maxBatch = 50
+		const usage = "Usage: /premiumcodes 20. Enter a count from 1 to 50."
+		if len(args) != 2 {
+			return reply(usage)
+		}
+		count, err := strconv.Atoi(args[1])
+		if err != nil || count < 1 || count > maxBatch {
+			return reply(usage)
+		}
+		labels := make([]string, count)
+		for i := range labels {
+			labels[i] = fmt.Sprintf("Codemux%d", i+1)
+		}
+		codes, err := _app.DB.IssueShareablePremiumCodes(work, labels)
+		if err != nil {
+			return err
+		}
+		return replyWithCodes(fmt.Sprintf("Generated %d single-use codes. Send each command privately to one subscriber. Each code adds 30 days.", len(codes)), codes)
 	case "/premiumcode":
 		if !privateAdminOnly(bot, ctx) {
 			return nil
@@ -66,7 +97,7 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 			if err != nil {
 				return err
 			}
-			return reply("One-time premium code. Send it privately to one subscriber. The first account to redeem it gets 30 days.\n\n/redeem " + code)
+			return replyWithCodes("One-time premium code. Send it privately to one subscriber. The first account to redeem it gets 30 days.", []string{code})
 		}
 		userID, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil || userID <= 0 {
@@ -76,7 +107,7 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 		if err != nil {
 			return err
 		}
-		return reply(fmt.Sprintf("One-time code for Telegram user %d. Send this privately to that subscriber.\n\n/redeem %s", userID, code))
+		return replyWithCodes(fmt.Sprintf("One-time code for Telegram user %d. Send this privately to that subscriber.", userID), []string{code})
 	case "/redeem":
 		if len(args) != 2 {
 			return reply("Usage: /redeem <premium code>")

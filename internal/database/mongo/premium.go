@@ -129,19 +129,53 @@ func (c *Client) extendPremiumMembership(ctx context.Context, userID int64, now 
 	return membership.ExpiresAt, err
 }
 
-func (c *Client) IssueShareablePremiumCode(ctx context.Context, label string) (string, error) {
+func newShareablePremiumCode(label string, now time.Time) (string, bson.M, error) {
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	code := label + "-" + base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random[:])
-	_, err := c.db.Collection("PremiumShareableCodes").InsertOne(ctx, bson.M{
-		"_id": premiumCodeHash(strings.ToLower(code)), "issued_at": time.Now(),
-	})
+	return code, bson.M{"_id": premiumCodeHash(strings.ToLower(code)), "issued_at": now}, nil
+}
+
+func (c *Client) IssueShareablePremiumCode(ctx context.Context, label string) (string, error) {
+	code, doc, err := newShareablePremiumCode(label, time.Now())
+	if err != nil {
+		return "", err
+	}
+	_, err = c.db.Collection("PremiumShareableCodes").InsertOne(ctx, doc)
 	if err != nil {
 		return "", err
 	}
 	return code, nil
+}
+
+// IssueShareablePremiumCodes saves the batch atomically before returning any codes.
+func (c *Client) IssueShareablePremiumCodes(ctx context.Context, labels []string) ([]string, error) {
+	now := time.Now()
+	codes := make([]string, 0, len(labels))
+	docs := make([]any, 0, len(labels))
+	for _, label := range labels {
+		code, doc, err := newShareablePremiumCode(label, now)
+		if err != nil {
+			return nil, err
+		}
+		codes = append(codes, code)
+		docs = append(docs, doc)
+	}
+
+	session, err := c.client.StartSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.EndSession(ctx)
+	_, err = session.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
+		return c.db.Collection("PremiumShareableCodes").InsertMany(sc, docs)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return codes, nil
 }
 
 // ClaimShareablePremiumCode grants the first claimant access exactly once.
