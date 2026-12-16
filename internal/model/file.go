@@ -86,7 +86,7 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 	caption = f.deliveryCaption(caption)
 	switch f.FileType {
 	case FileTypeDocument:
-		sendOpts := &gotgbot.SendDocumentOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption, ProtectContent: f.ChatId == PremiumChannelID}
+		sendOpts := &gotgbot.SendDocumentOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
 			if len(opts.Keyboard) != 0 {
@@ -96,7 +96,7 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 
 		return bot.SendDocument(chatId, gotgbot.InputFileByID(f.FileId), sendOpts)
 	case FileTypeVideo:
-		sendOpts := &gotgbot.SendVideoOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption, ProtectContent: f.ChatId == PremiumChannelID}
+		sendOpts := &gotgbot.SendVideoOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
 			if len(opts.Keyboard) != 0 {
@@ -106,7 +106,7 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 
 		return bot.SendVideo(chatId, gotgbot.InputFileByID(f.FileId), sendOpts)
 	case FileTypeAudio:
-		sendOpts := &gotgbot.SendAudioOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption, ProtectContent: f.ChatId == PremiumChannelID}
+		sendOpts := &gotgbot.SendAudioOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
 			if len(opts.Keyboard) != 0 {
@@ -116,7 +116,7 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 
 		return bot.SendAudio(chatId, gotgbot.InputFileByID(f.FileId), sendOpts)
 	case FileTypeVoice:
-		sendOpts := &gotgbot.SendVoiceOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption, ProtectContent: f.ChatId == PremiumChannelID}
+		sendOpts := &gotgbot.SendVoiceOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
 
 		if opts != nil {
 			if len(opts.Keyboard) != 0 {
