@@ -183,11 +183,17 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return err
 	}
 	if len(parts) == 2 && (parts[1] == "request" || parts[1] == "receipt") {
+		work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
+		defer cancel()
+		if err := _app.DB.BeginDonationReceipt(work, cb.From.Id, time.Now()); err != nil {
+			_, _ = cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not start receipt upload. Please try again.", ShowAlert: true})
+			return err
+		}
 		_, _ = cb.Answer(bot, nil)
-		_, err := bot.SendMessage(cb.From.Id, "Upload a photo of your donation receipt here. Add your 12-digit UPI transaction reference as the photo caption, then send it.", nil)
+		_, err := bot.SendMessage(cb.From.Id, "Send your payment screenshot here. We’ll send it to an admin for review.", nil)
 		return err
 	}
-	if len(parts) != 3 || !premiumReference.MatchString(parts[2]) ||
+	if len(parts) != 3 || (!premiumReference.MatchString(parts[2]) && !receiptKeyPattern.MatchString(parts[2])) ||
 		(parts[1] != "approve" && parts[1] != "decline") || !privateAdminOnly(bot, ctx) {
 		return nil
 	}
