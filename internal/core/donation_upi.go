@@ -31,7 +31,7 @@ a, button { background: #096449; color: white; border: 0; text-align: center; te
 <body><main>
 <h1>Support Cine Buddy</h1>
 {{if .Link}}
-<p>Send ₹{{.Amount}} to cinebuddy@naviaxis.</p>
+<p>Send ₹{{.Amount}} to {{.Payee}}.</p>
 <a href="{{.Link}}">Open UPI app</a>
 <p>If the app doesn’t open, open this page in your phone’s browser.</p>
 {{else}}
@@ -58,14 +58,16 @@ func DonationUPIHTTP(w http.ResponseWriter, r *http.Request) {
 		Link       template.URL
 		Invalid    bool
 		SupportURL string
+		Payee      string
 	}
 	page.SupportURL = donationSupportURL
+	page.Payee = donationUPIID
 	if r.URL.Query().Has("amount") {
 		page.Amount = strings.TrimSpace(r.URL.Query().Get("amount"))
 		page.Invalid = !donationAmount.MatchString(page.Amount) || strings.Trim(page.Amount, "0.") == ""
 		if !page.Invalid {
 			query := url.Values{
-				"pa": {"cinebuddy@naviaxis"},
+				"pa": {donationUPIID},
 				"pn": {"Cine Buddy"},
 				"am": {page.Amount},
 				"cu": {"INR"},
