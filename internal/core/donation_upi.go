@@ -42,6 +42,7 @@ a, button { background: #096449; color: white; border: 0; text-align: center; te
 <button type="submit">Continue</button>
 </form>
 {{end}}
+<p><a href="{{.SupportURL}}">Payment trouble? Contact Admin</a></p>
 </main></body>
 </html>`))
 
@@ -53,10 +54,12 @@ func DonationUPIHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var page struct {
-		Amount  string
-		Link    template.URL
-		Invalid bool
+		Amount     string
+		Link       template.URL
+		Invalid    bool
+		SupportURL string
 	}
+	page.SupportURL = donationSupportURL
 	if r.URL.Query().Has("amount") {
 		page.Amount = strings.TrimSpace(r.URL.Query().Get("amount"))
 		page.Invalid = !donationAmount.MatchString(page.Amount) || strings.Trim(page.Amount, "0.") == ""
