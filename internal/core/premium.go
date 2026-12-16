@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -184,15 +185,8 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return err
 	}
 	if len(parts) == 2 && (parts[1] == "request" || parts[1] == "receipt") {
-		work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
-		defer cancel()
-		if err := _app.DB.BeginDonationReceipt(work, cb.From.Id, time.Now()); err != nil {
-			_, _ = cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not start receipt upload. Please try again.", ShowAlert: true})
-			return err
-		}
 		_, _ = cb.Answer(bot, nil)
-		_, err := bot.SendMessage(cb.From.Id, "Send your payment screenshot here. We’ll send it to an admin for review.", nil)
-		return err
+		return openDonationReceipt(bot, cb.From.Id)
 	}
 	if len(parts) != 3 || (!premiumReference.MatchString(parts[2]) && !receiptKeyPattern.MatchString(parts[2])) ||
 		(parts[1] != "approve" && parts[1] != "decline") || !privateAdminOnly(bot, ctx) {
@@ -249,4 +243,15 @@ func premiumActiveButtons() gotgbot.InlineKeyboardMarkup {
 	return premiumButtons(
 		gotgbot.InlineKeyboardButton{Text: "Search Files", CallbackData: "premium|search"},
 	)
+}
+
+func openDonationReceipt(bot *gotgbot.Bot, userID int64) error {
+	work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
+	defer cancel()
+	if err := _app.DB.BeginDonationReceipt(work, userID, time.Now()); err != nil {
+		_, sendErr := bot.SendMessage(userID, "Could not start receipt upload. Please try again.", nil)
+		return errors.Join(err, sendErr)
+	}
+	_, err := bot.SendMessage(userID, "Send your payment screenshot here. We’ll send it to an admin for review.", nil)
+	return err
 }
