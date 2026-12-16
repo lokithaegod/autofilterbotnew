@@ -32,6 +32,8 @@ a, button { margin-top: .6rem; background: #096449; color: white; border: 0; tex
 <body><main>
 <h1>Support Cine Buddy</h1>
 <p>Cine Buddy is operated by Sonat Eappen.</p>
+<a href="{{.RazorpayURL}}">Pay with Razorpay</a>
+<p>Enter {{if .Link}}₹{{.Amount}}{{else}}your amount{{end}} on the Razorpay page.</p>
 {{if .Link}}
 <p>Send ₹{{.Amount}} to {{.Payee}}.</p>
 <img src="/donate/upi/qr" alt="Donation QR for {{.Payee}}">
@@ -62,13 +64,15 @@ func DonationUPIHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var page struct {
-		Amount     string
-		Link       template.URL
-		Invalid    bool
-		SupportURL string
-		Payee      string
+		Amount      string
+		Link        template.URL
+		Invalid     bool
+		SupportURL  string
+		RazorpayURL string
+		Payee       string
 	}
 	page.SupportURL = donationSupportURL
+	page.RazorpayURL = donationRazorpayURL
 	page.Payee = donationUPIID
 	if r.URL.Query().Has("amount") {
 		page.Amount = strings.TrimSpace(r.URL.Query().Get("amount"))
