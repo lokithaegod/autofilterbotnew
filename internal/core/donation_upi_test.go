@@ -14,7 +14,7 @@ func TestDonationUPIHTTP(t *testing.T) {
 		want   string
 	}{
 		{"", http.StatusOK, `name="amount"`},
-		{"?amount=1", http.StatusOK, "upi://pay?am=1&amp;cu=INR&amp;pa=cinebuddy%40naviaxis"},
+		{"?amount=1", http.StatusOK, "upi://pay?am=1&amp;cu=INR&amp;pa=sonateappen%40nyes"},
 		{"?amount=5", http.StatusOK, "upi://pay?am=5&amp;cu=INR"},
 		{"?amount=10", http.StatusOK, "upi://pay?am=10&amp;cu=INR"},
 		{"?amount=50", http.StatusOK, "upi://pay?am=50&amp;cu=INR"},

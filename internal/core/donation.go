@@ -8,6 +8,8 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 )
 
+const donationUPIID = "sonateappen@nyes"
+
 const donationSupportURL = "https://t.me/Lo_ki_here"
 
 func donationSupportButton() gotgbot.InlineKeyboardButton {
@@ -25,7 +27,7 @@ func Donate(bot *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) error {
-	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Choose an amount below to pay with UPI.\n\nUPI ID: cinebuddy@naviaxis\nPhone: 7907566586\n\nAfter donating, submit your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
+	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Choose an amount below to pay with UPI.\n\nUPI ID: " + donationUPIID + "\nPhone: 7907566586\n\nAfter donating, submit your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
 	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
 		{
 			{Text: "₹1", Url: donationPageURL + "?amount=1"},
