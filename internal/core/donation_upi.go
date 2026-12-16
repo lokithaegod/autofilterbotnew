@@ -31,6 +31,7 @@ a, button { margin-top: .6rem; background: #096449; color: white; border: 0; tex
 </head>
 <body><main>
 <h1>Support Cine Buddy</h1>
+<p>Cine Buddy is operated by Sonat Eappen.</p>
 {{if .Link}}
 <p>Send ₹{{.Amount}} to {{.Payee}}.</p>
 <img src="/donate/upi/qr" alt="Donation QR for {{.Payee}}">
