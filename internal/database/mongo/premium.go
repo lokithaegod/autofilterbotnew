@@ -67,11 +67,22 @@ func (c *Client) PremiumExpiry(ctx context.Context, userID int64) (time.Time, er
 	return result.ExpiresAt, err
 }
 
+func (c *Client) SavePremiumFileSelection(ctx context.Context, userID int64, payload string) error {
+	_, err := c.db.Collection("PremiumFileSelections").UpdateOne(ctx, bson.M{"_id": userID},
+		bson.M{"$set": bson.M{"payload": payload}}, options.Update().SetUpsert(true))
+	return err
+}
+
 // SubmitPremiumRequest reserves a payment reference for one subscriber.
 func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, reference string) (bool, error) {
+	var selection struct{ Payload string }
+	err := c.db.Collection("PremiumFileSelections").FindOne(ctx, bson.M{"_id": userID}).Decode(&selection)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		return false, err
+	}
 	filter := bson.M{"_id": premiumCodeHash(reference), "user_id": userID, "status": "pending"}
-	_, err := c.db.Collection("PremiumRequests").UpdateOne(ctx, filter,
-		bson.M{"$setOnInsert": bson.M{"created_at": time.Now()}}, options.Update().SetUpsert(true))
+	_, err = c.db.Collection("PremiumRequests").UpdateOne(ctx, filter,
+		bson.M{"$setOnInsert": bson.M{"created_at": time.Now(), "payload": selection.Payload}}, options.Update().SetUpsert(true))
 	if mongo.IsDuplicateKeyError(err) {
 		return false, nil
 	}
@@ -80,15 +91,16 @@ func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, referen
 
 // ResolvePremiumRequest finalizes a request exactly once. Approval and the
 // membership extension commit together.
-func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, approve bool, now time.Time) (int64, time.Time, error) {
+func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, approve bool, now time.Time) (int64, time.Time, string, error) {
 	session, err := c.client.StartSession()
 	if err != nil {
-		return 0, time.Time{}, err
+		return 0, time.Time{}, "", err
 	}
 	defer session.EndSession(ctx)
 	type resolution struct {
-		UserID int64 `bson:"user_id"`
-		Expiry time.Time
+		UserID  int64 `bson:"user_id"`
+		Expiry  time.Time
+		Payload string
 	}
 	result, err := session.WithTransaction(ctx, func(sc mongo.SessionContext) (any, error) {
 		var resolved resolution
@@ -110,10 +122,10 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, ap
 		return resolved, err
 	})
 	if err != nil {
-		return 0, time.Time{}, err
+		return 0, time.Time{}, "", err
 	}
 	resolved := result.(resolution)
-	return resolved.UserID, resolved.Expiry, nil
+	return resolved.UserID, resolved.Expiry, resolved.Payload, nil
 }
 
 func (c *Client) extendPremiumMembership(ctx context.Context, userID int64, now time.Time) (time.Time, error) {

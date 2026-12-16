@@ -32,6 +32,7 @@ var adminBotCommands = append(append([]gotgbot.BotCommand{},privateBotCommands..
  gotgbot.BotCommand{Command:"dashboard",Description:"Private admin dashboard"},
  gotgbot.BotCommand{Command:"alive",Description:"Check uptime and bot status"},
  gotgbot.BotCommand{Command:"health",Description:"Test MongoDB and Telegram API health"},
+ gotgbot.BotCommand{Command:"premiumstats",Description:"Premium members and approved donations"},
  gotgbot.BotCommand{Command:"stats",Description:"Private bot usage statistics"},
  gotgbot.BotCommand{Command:"settings",Description:"Manage bot settings"},
  gotgbot.BotCommand{Command:"addalias",Description:"Add alternate title | indexed title"},

@@ -33,6 +33,11 @@ func premiumSearchKeyboard(result *autofilter.SearchResult, page int, username s
 		}
 	}
 	rows := append([][]gotgbot.InlineKeyboardButton{{{Text: title, CallbackData: "ignore"}}}, fileRows...)
+	if len(result.Files) > 0 {
+		rows = append(rows, []gotgbot.InlineKeyboardButton{{
+			Text: "📂 Jump to Free Results", CallbackData: fmt.Sprintf("navg|%s_0", result.UniqueId),
+		}})
+	}
 	return append(rows, premiumAwareFooter(result, page))
 }
 

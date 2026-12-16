@@ -19,7 +19,7 @@ func Donate(bot *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) error {
-	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Choose an amount below to pay with UPI.\n\nUPI ID: cinebuddy@naviaxis\nPhone: 7907566586\n\nAfter donating, send your receipt privately to @Lo_ki_here so we can verify it and activate 30 days of access to the premium Malayalam muxed files."
+	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Choose an amount below to pay with UPI.\n\nUPI ID: cinebuddy@naviaxis\nPhone: 7907566586\n\nAfter donating, submit your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
 	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
 		{
 			{Text: "₹1", Url: donationPageURL + "?amount=1"},
@@ -28,6 +28,7 @@ func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) er
 			{Text: "₹50", Url: donationPageURL + "?amount=50"},
 		},
 		{{Text: "Enter Your Amount", Url: donationPageURL}},
+		{{Text: "Submit Receipt in Bot", CallbackData: "premium|receipt"}},
 		{{Text: "Send Receipt to @Lo_ki_here", Url: "https://t.me/Lo_ki_here"}},
 	}}
 	if retryPayload != "" {
