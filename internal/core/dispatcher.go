@@ -51,10 +51,13 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	})
 
 	d.AddHandlerToGroup(handlers.NewMessage(message.Supergroup, Autofilter), autofilterHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewMessage(isDonationReceipt, SubmitDonationReceipt), autofilterHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, PrivateLastFile), autofilterHandlerGroup)
 
 	d.AddHandlerToGroup(handlers.NewCommand("start", StartCommand), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("donate", Donate), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCommand("premiumstats", PremiumStats), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("reportfile|"), ReportFile), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsub", CheckForceSub), commandHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"premiumcode", "premiumcodes", "redeem", "premium", "premiumrequest"}, managePremium), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsubdirect", CheckForceSubDirect), commandHandlerGroup)

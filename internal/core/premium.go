@@ -182,9 +182,9 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_, err := bot.SendMessage(cb.From.Id, "Send a movie or series name to search.", nil)
 		return err
 	}
-	if len(parts) == 2 && parts[1] == "request" {
+	if len(parts) == 2 && (parts[1] == "request" || parts[1] == "receipt") {
 		_, _ = cb.Answer(bot, nil)
-		_, err := bot.SendMessage(cb.From.Id, "Already paid? Send /premiumrequest followed by your 12-digit transaction reference.", nil)
+		_, err := bot.SendMessage(cb.From.Id, "Upload a photo of your donation receipt here. Add your 12-digit UPI transaction reference as the photo caption, then send it.", nil)
 		return err
 	}
 	if len(parts) != 3 || !premiumReference.MatchString(parts[2]) ||
@@ -195,7 +195,7 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	work, cancel := context.WithTimeout(_app.Ctx, 15*time.Second)
 	defer cancel()
 	approve := parts[1] == "approve"
-	userID, expiry, err := _app.DB.ResolvePremiumRequest(work, parts[2], approve, time.Now())
+	userID, expiry, payload, err := _app.DB.ResolvePremiumRequest(work, parts[2], approve, time.Now())
 	if err != nil {
 		_, sendErr := bot.SendMessage(cb.From.Id, "Could not confirm the decision. Tap again to check.", nil)
 		return sendErr
@@ -210,7 +210,13 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	var deliveryErr error
 	if approve {
-		deliveryErr = sendPremiumCard(bot, userID, status, "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
+		buttons := premiumActiveButtons()
+		if payload != "" {
+			buttons.InlineKeyboard = append([][]gotgbot.InlineKeyboardButton{{{
+				Text: "Open Your File", Url: "https://t.me/" + bot.Username + "?start=" + payload,
+			}}}, buttons.InlineKeyboard...)
+		}
+		deliveryErr = sendPremiumCard(bot, userID, status, "PREMIUM_APPROVED_PHOTO", buttons)
 	} else {
 		_, deliveryErr = bot.SendMessage(userID, status, nil)
 	}

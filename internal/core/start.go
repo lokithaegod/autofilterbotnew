@@ -107,6 +107,9 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 				return lookupErr
 			}
 			if !expiry.After(time.Now()) {
+				if err := _app.DB.SavePremiumFileSelection(work, chatID, payload); err != nil {
+					_app.Log.Warn("could not save premium file selection", zap.Error(err))
+				}
 				return sendDonationDetails(bot, chatID, payload)
 			}
 			if !_app.downloadSubscription.allowDownload(bot, ctx, payload) {
@@ -139,11 +142,16 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 				"file_name": f.FileName,
 				"warn":      warn,
 			}),
-			Keyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}}},
+			Keyboard: [][]gotgbot.InlineKeyboardButton{
+				{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}},
+				{{Text: "⚑ Report a File", CallbackData: "reportfile|menu|" + d.FileUniqueId}},
+			},
 		})
 		if err != nil {
 			_app.Log.Warn("start: send file failed", zap.Error(err))
-			_, _ = bot.SendMessage(chatID, "Telegram could not deliver this file. Please try another copy or contact an admin.", nil)
+			_, _ = bot.SendMessage(chatID, "Telegram could not deliver this file. You can report it below.", &gotgbot.SendMessageOpts{
+				ReplyMarkup: premiumButtons(gotgbot.InlineKeyboardButton{Text: "⚑ Report a File", CallbackData: "reportfile|broken|" + d.FileUniqueId}),
+			})
 			return nil
 		}
 
