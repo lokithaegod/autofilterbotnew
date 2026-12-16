@@ -28,8 +28,7 @@ func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) er
 			{Text: "₹50", Url: donationPageURL + "?amount=50"},
 		},
 		{{Text: "Enter Your Amount", Url: donationPageURL}},
-		{{Text: "Submit Receipt in Bot", CallbackData: "premium|receipt"}},
-		{{Text: "Send Receipt to @Lo_ki_here", Url: "https://t.me/Lo_ki_here"}},
+		{{Text: "Submit Payment Screenshot", CallbackData: "premium|receipt"}},
 	}}
 	if retryPayload != "" {
 		caption = "🔒 This Malayalam muxed file is available to verified supporters.\n\n" + caption + "\n\nOnce your access is active, tap Open This File to get it."

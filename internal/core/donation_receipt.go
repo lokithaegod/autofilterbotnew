@@ -2,33 +2,55 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"go.uber.org/zap"
 )
 
+var receiptKeyPattern = regexp.MustCompile(`^photo_[a-f0-9]{24}$`)
+
 func isDonationReceipt(msg *gotgbot.Message) bool {
-	return msg.Chat.Type == "private" && msg.From != nil && len(msg.Photo) > 0 &&
-		premiumReference.MatchString(strings.TrimSpace(msg.Caption))
+	return msg.Chat.Type == "private" && msg.From != nil &&
+		(len(msg.Photo) > 0 || (msg.Document != nil && strings.HasPrefix(msg.Document.MimeType, "image/")))
 }
 
 func SubmitDonationReceipt(bot *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.Message
-	ref := strings.TrimSpace(msg.Caption)
 	work, cancel := context.WithTimeout(_app.Ctx, 8*time.Second)
 	defer cancel()
+	startedAt, err := _app.DB.DonationReceiptWindow(work, msg.From.Id, time.Now())
+	if err != nil {
+		return err
+	}
+	ref := strings.TrimSpace(msg.Caption)
+	if !premiumReference.MatchString(ref) {
+		if startedAt.IsZero() {
+			return PrivateLastFile(bot, ctx)
+		}
+		var fileID string
+		if len(msg.Photo) > 0 {
+			fileID = msg.Photo[len(msg.Photo)-1].FileUniqueId
+		} else {
+			fileID = msg.Document.FileUniqueId
+		}
+		digest := sha256.Sum256([]byte(fileID))
+		ref = fmt.Sprintf("photo_%x", digest[:12])
+	}
 	ok, err := _app.DB.SubmitPremiumRequest(work, msg.From.Id, ref)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		_, err := msg.Reply(bot, "This transaction reference is already in use or has been reviewed.", nil)
+		_, err := msg.Reply(bot, "This screenshot is already in use or has been reviewed.", nil)
 		return err
 	}
-	details := fmt.Sprintf("Donation receipt\nSubscriber ID: %d\nUPI reference: %s", msg.From.Id, ref)
+	details := fmt.Sprintf("Donation receipt\nSubscriber ID: %d", msg.From.Id)
 	keyboard := premiumButtons(
 		gotgbot.InlineKeyboardButton{Text: "Approve 30 Days", CallbackData: "premium|approve|" + ref},
 		gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + ref},
@@ -38,11 +60,19 @@ func SubmitDonationReceipt(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_, err := bot.CopyMessage(admin, msg.Chat.Id, msg.MessageId, &gotgbot.CopyMessageOpts{
 			Caption: &details, ReplyMarkup: keyboard,
 		})
+		if err != nil {
+			_app.Log.Warn("donation screenshot delivery failed", zap.Int64("admin_id", admin), zap.Error(err))
+		}
 		delivered = delivered || err == nil
 	}
 	response := "Receipt submitted for review."
+	if delivered && !startedAt.IsZero() {
+		if err := _app.DB.FinishDonationReceipt(work, msg.From.Id, startedAt); err != nil {
+			_app.Log.Warn("could not close receipt upload window", zap.Error(err))
+		}
+	}
 	if !delivered {
-		response = "Your receipt was saved for review, but the admin notification failed. Send the same receipt again to retry."
+		response = "The admin notification failed. Send the same screenshot again to retry."
 	}
 	_, err = msg.Reply(bot, response, nil)
 	return err

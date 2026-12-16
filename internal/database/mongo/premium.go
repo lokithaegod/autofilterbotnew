@@ -211,3 +211,29 @@ func (c *Client) ClaimShareablePremiumCode(ctx context.Context, userID int64, co
 	}
 	return result.(time.Time), nil
 }
+
+func (c *Client) BeginDonationReceipt(ctx context.Context, userID int64, now time.Time) error {
+	_, err := c.db.Collection("PremiumFileSelections").UpdateOne(ctx, bson.M{"_id": userID},
+		bson.M{"$set": bson.M{"receipt_started_at": now}}, options.Update().SetUpsert(true))
+	return err
+}
+
+func (c *Client) DonationReceiptWindow(ctx context.Context, userID int64, now time.Time) (time.Time, error) {
+	var result struct {
+		StartedAt time.Time `bson:"receipt_started_at"`
+	}
+	err := c.db.Collection("PremiumFileSelections").FindOne(ctx, bson.M{
+		"_id": userID, "receipt_started_at": bson.M{"$gt": now.Add(-30 * time.Minute)},
+	}).Decode(&result)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return time.Time{}, nil
+	}
+	return result.StartedAt, err
+}
+
+func (c *Client) FinishDonationReceipt(ctx context.Context, userID int64, startedAt time.Time) error {
+	_, err := c.db.Collection("PremiumFileSelections").UpdateOne(ctx,
+		bson.M{"_id": userID, "receipt_started_at": startedAt},
+		bson.M{"$unset": bson.M{"receipt_started_at": ""}})
+	return err
+}
