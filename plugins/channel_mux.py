@@ -147,6 +147,21 @@ def existing_video(video):
 
 
 def match_range(candidates):
+    aliases = {
+        (entry["scope"], entry["alias"]): entry["title"]
+        for entry in settings.find({"kind": "channel_title_alias", "source": SOURCE})
+    }
+    for post in candidates:
+        if post["key"]:
+            title, identifier = post["key"].rsplit(":", 1)
+            scope = identifier if identifier.isdigit() else "series"
+            visited = []
+            while (scope, title) in aliases and title not in visited:
+                visited.append(title)
+                title = aliases[scope, title]
+            if title in visited:
+                title = min(visited[visited.index(title):])
+            post["key"] = f"{title}:{identifier}"
     subtitles = {}
     for post in candidates:
         if post["subtitle"] and post["key"] and post["state"] != "oversized":
@@ -243,6 +258,45 @@ def range_lock(client):
     return client.channel_range_lock
 
 
+ALIAS_USAGE = (
+    "Use /channelmux alias YEAR | alternate title | matching title for a movie, "
+    "or /channelmux alias series | alternate title | matching title for a series."
+)
+
+
+async def save_title_alias(message, user_id, value):
+    chat_id = message.chat.id
+    if user_id != int(Config.OWNER):
+        await paced_send(chat_id, message.reply_text, "Only the owner can add title aliases.")
+        return
+    parts = [part.strip() for part in value.split("|")]
+    if len(parts) != 3:
+        await paced_send(chat_id, message.reply_text, ALIAS_USAGE)
+        return
+    scope, alternate, matching = parts
+    scope = scope.casefold()
+    if (scope != "series" and not re.fullmatch(r"(?:19|20)[0-9]{2}", scope)
+            or any(not title or len(title) > 160 for title in (alternate, matching))):
+        await paced_send(chat_id, message.reply_text, ALIAS_USAGE)
+        return
+    identifier = "s1e1" if scope == "series" else scope
+    suffix = "S01E01" if scope == "series" else scope
+    keys = [media_key(f"{title}.{suffix}.mkv") for title in (alternate, matching)]
+    if any(not key or key.rsplit(":", 1)[1] != identifier for key in keys):
+        await paced_send(chat_id, message.reply_text, "Use plain titles without release tags or episode numbers.")
+        return
+    alias, title = (key.rsplit(":", 1)[0] for key in keys)
+    if alias == title:
+        await paced_send(chat_id, message.reply_text, "These titles already match.")
+        return
+    entry = {"kind": "channel_title_alias", "source": SOURCE, "scope": scope, "alias": alias, "title": title}
+    await asyncio.to_thread(
+        settings.update_one, {"_id": f"{SOURCE}:title-alias:{scope}:{alias}"},
+        {"$set": entry}, upsert=True,
+    )
+    await paced_send(chat_id, message.reply_text, "Alias saved. Submit the range again to review the new matches.")
+
+
 @Client.on_message(filters.private & filters.command("channelmux"))
 async def channel_mux_command(client, message):
     user = message.from_user
@@ -250,6 +304,9 @@ async def channel_mux_command(client, message):
         await paced_send(message.chat.id, message.reply_text, "Only the owner and approved members can select channel ranges.")
         return
     args = message.command[1:]
+    if args[:1] == ["alias"]:
+        await save_title_alias(message, user.id, " ".join(args[1:]))
+        return
     if args[:1] == ["range"]:
         await review_range(client, message, args[1:])
         return
