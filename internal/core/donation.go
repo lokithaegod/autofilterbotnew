@@ -31,16 +31,16 @@ func Donate(bot *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) error {
-	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Pay with Razorpay, scan the QR, or choose an amount below.\n\nUPI ID: " + donationUPIID + "\nPhone: 7907566586\n\nAfter donating, tap Submit Payment Screenshot and upload your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
+	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Choose an amount to pay with Razorpay, or scan the Navi QR.\n\nUPI ID: " + donationUPIID + "\nPhone: 7907566586\n\nAfter donating, tap Submit Payment Screenshot and upload your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
 	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
 		{{Text: "Pay with Razorpay", Url: donationRazorpayURL}},
 		{
-			{Text: "₹1", Url: donationPageURL + "?amount=1"},
-			{Text: "₹5", Url: donationPageURL + "?amount=5"},
-			{Text: "₹10", Url: donationPageURL + "?amount=10"},
-			{Text: "₹50", Url: donationPageURL + "?amount=50"},
+			{Text: "₹1", Url: donationPageURL + "?method=razorpay&amount=1"},
+			{Text: "₹5", Url: donationPageURL + "?method=razorpay&amount=5"},
+			{Text: "₹10", Url: donationPageURL + "?method=razorpay&amount=10"},
+			{Text: "₹50", Url: donationPageURL + "?method=razorpay&amount=50"},
 		},
-		{{Text: "Enter Your Amount", Url: donationPageURL}},
+		{{Text: "Enter Your Amount", Url: donationRazorpayURL}},
 		{{Text: "Submit Payment Screenshot", CallbackData: "premium|receipt"}},
 	}}
 	if retryPayload != "" {

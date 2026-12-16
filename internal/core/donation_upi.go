@@ -33,7 +33,8 @@ a, button { margin-top: .6rem; background: #096449; color: white; border: 0; tex
 <h1>Support Cine Buddy</h1>
 <p>Cine Buddy is operated by Sonat Eappen.</p>
 <a href="{{.RazorpayURL}}">Pay with Razorpay</a>
-<p>Enter {{if .Link}}₹{{.Amount}}{{else}}your amount{{end}} on the Razorpay page.</p>
+<p>Enter {{if and .Amount (not .Invalid)}}₹{{.Amount}}{{else}}your amount{{end}} on the Razorpay page.</p>
+{{if not .RazorpayOnly}}
 {{if .Link}}
 <p>Send ₹{{.Amount}} to {{.Payee}}.</p>
 <img src="/donate/upi/qr" alt="Donation QR for {{.Payee}}">
@@ -52,6 +53,7 @@ a, button { margin-top: .6rem; background: #096449; color: white; border: 0; tex
 <button type="submit">Continue</button>
 </form>
 {{end}}
+{{end}}
 <p><a href="{{.SupportURL}}">Payment trouble? Contact Admin</a></p>
 </main></body>
 </html>`))
@@ -64,20 +66,22 @@ func DonationUPIHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var page struct {
-		Amount      string
-		Link        template.URL
-		Invalid     bool
-		SupportURL  string
-		RazorpayURL string
-		Payee       string
+		Amount       string
+		Link         template.URL
+		Invalid      bool
+		SupportURL   string
+		RazorpayURL  string
+		RazorpayOnly bool
+		Payee        string
 	}
 	page.SupportURL = donationSupportURL
 	page.RazorpayURL = donationRazorpayURL
+	page.RazorpayOnly = r.URL.Query().Get("method") == "razorpay"
 	page.Payee = donationUPIID
 	if r.URL.Query().Has("amount") {
 		page.Amount = strings.TrimSpace(r.URL.Query().Get("amount"))
 		page.Invalid = !donationAmount.MatchString(page.Amount) || strings.Trim(page.Amount, "0.") == ""
-		if !page.Invalid {
+		if !page.Invalid && !page.RazorpayOnly {
 			query := url.Values{
 				"pa": {donationUPIID},
 				"pn": {"Cine Buddy"},

@@ -43,3 +43,13 @@ func TestDonationPaymentPageShowsQRAndAmount(t *testing.T) {
 		t.Fatal("QR endpoint did not serve the embedded fallback image")
 	}
 }
+
+func TestRazorpayPresetPage(t *testing.T) {
+	rec := httptest.NewRecorder()
+	DonationUPIHTTP(rec, httptest.NewRequest(http.MethodGet, "/donate/upi?method=razorpay&amount=5", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Enter ₹5 on the Razorpay page.") ||
+		!strings.Contains(body, donationRazorpayURL) || strings.Contains(body, "upi://") {
+		t.Fatal("preset page must show the chosen amount and Razorpay checkout")
+	}
+}
