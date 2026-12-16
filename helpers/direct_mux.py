@@ -20,7 +20,7 @@ YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
 def media_key(name, subtitle=False):
     stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
-    stem = re.sub(r"(?i)^@cine_budd_y[. _-]*", "", stem)
+    stem = re.sub(r"(?i)^@(?:cine_budd_y|cc_links|cc)(?:[. _-]+|$)", "", stem)
     stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
     episodes = list(EPISODE.finditer(stem))
     if episodes:
