@@ -39,6 +39,9 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return sendRandomWelcome(bot, ctx)
 	}
 
+	if split[1] == donationReceiptStart && m.Chat.Type == "private" {
+		return openDonationReceipt(bot, user.Id)
+	}
 	if split[1] == "thisweek" {
 		return ThisWeek(bot, ctx)
 	}
