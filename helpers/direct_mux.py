@@ -17,6 +17,24 @@ logger = logging.getLogger(__name__)
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
 YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
+MOVIE_TITLE_ALIASES = {
+    ("qué tan lejos", "2006"): "que tan lejos",
+    ("how much further", "2006"): "que tan lejos",
+    ("el cuerpo", "2012"): "the body",
+    ("el cuerpo aka the body", "2012"): "the body",
+    ("el laberinto del fauno", "2006"): "pans labyrinth",
+    ("auf der anderen seite", "2007"): "the edge of heaven",
+}
+KNOWN_SUBTITLE_YEARS = {
+    "the color of paradise": "1999",
+    "the edge of heaven": "2007",
+}
+
+
+def normalize_title(title):
+    title = re.sub(r"['’]", "", title.casefold())
+    return re.sub(r"[^\w]+|_", " ", title).strip()
+
 
 def media_key(name, subtitle=False):
     stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
@@ -37,11 +55,14 @@ def media_key(name, subtitle=False):
         title_part = stem[:tags.start()] if tags else stem
         years = list(YEAR.finditer(title_part.replace("_", ".")))
         if not years:
-            return None
+            title = normalize_title(re.split(r"(?i)[. _-]+msone(?:[. _-]|$)", title_part, maxsplit=1)[0])
+            year = KNOWN_SUBTITLE_YEARS.get(title) if subtitle else None
+            return f"{title}:{year}" if year else None
         year = years[-1]
         title = title_part[:year.start()]
         identifier = year[0]
-    title = re.sub(r"[^\w]+|_", " ", title.casefold()).strip()
+    title = normalize_title(title)
+    title = MOVIE_TITLE_ALIASES.get((title, identifier), title)
     return f"{title}:{identifier}" if title else None
 
 
