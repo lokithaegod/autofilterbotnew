@@ -2,7 +2,9 @@ package core
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -45,7 +47,13 @@ func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) er
 		})
 	}
 	buttons.InlineKeyboard = append(buttons.InlineKeyboard, []gotgbot.InlineKeyboardButton{donationSupportButton()})
-	_, err := bot.SendPhoto(chatID, gotgbot.InputFileByReader("donation-qr.png", bytes.NewReader(donationQR)), &gotgbot.SendPhotoOpts{Caption: caption, ReplyMarkup: buttons})
+	work, cancel := context.WithTimeout(_app.Ctx, 3*time.Second)
+	defer cancel()
+	image, format, _ := _app.DB.DonationQR(work)
+	if len(image) == 0 {
+		image, format = donationQR, "png"
+	}
+	_, err := bot.SendPhoto(chatID, gotgbot.InputFileByReader("donation-qr."+format, bytes.NewReader(image)), &gotgbot.SendPhotoOpts{Caption: caption, ReplyMarkup: buttons})
 	if err == nil {
 		return nil
 	}
