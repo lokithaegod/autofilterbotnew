@@ -55,6 +55,7 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 				ReplyMarkup: premiumButtons(
 					gotgbot.InlineKeyboardButton{Text: "Approve 30 Days", CallbackData: "premium|approve|" + args[1]},
 					gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + args[1]},
+					customerChatButton(msg.From.Id, msg.From.Username),
 				),
 			})
 			delivered = delivered || err == nil
@@ -224,9 +225,19 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		deliveryErr = sendPremiumCard(bot, userID, status, "PREMIUM_APPROVED_PHOTO", buttons)
 	} else {
-		_, deliveryErr = bot.SendMessage(userID, status, nil)
+		_, deliveryErr = bot.SendMessage(userID, status, &gotgbot.SendMessageOpts{ReplyMarkup: premiumButtons(donationSupportButton())})
 	}
-	_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{})
+	chatButton := customerChatButton(userID, "")
+	if message, ok := cb.Message.(*gotgbot.Message); ok && message.ReplyMarkup != nil {
+		for _, row := range message.ReplyMarkup.InlineKeyboard {
+			for _, button := range row {
+				if button.Text == chatButton.Text && button.Url != "" {
+					chatButton = button
+				}
+			}
+		}
+	}
+	_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup: premiumButtons(chatButton)})
 	if deliveryErr != nil {
 		status += "\nThe decision was saved, but Telegram could not notify the subscriber."
 	}

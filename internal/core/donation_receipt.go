@@ -13,6 +13,14 @@ import (
 	"go.uber.org/zap"
 )
 
+func customerChatButton(userID int64, username string) gotgbot.InlineKeyboardButton {
+	link := fmt.Sprintf("tg://user?id=%d", userID)
+	if username != "" {
+		link = "https://t.me/" + username
+	}
+	return gotgbot.InlineKeyboardButton{Text: "Chat with Customer", Url: link}
+}
+
 var receiptKeyPattern = regexp.MustCompile(`^photo_[a-f0-9]{24}$`)
 
 func isDonationReceipt(msg *gotgbot.Message) bool {
@@ -54,6 +62,7 @@ func SubmitDonationReceipt(bot *gotgbot.Bot, ctx *ext.Context) error {
 	keyboard := premiumButtons(
 		gotgbot.InlineKeyboardButton{Text: "Approve 30 Days", CallbackData: "premium|approve|" + ref},
 		gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + ref},
+		customerChatButton(msg.From.Id, msg.From.Username),
 	)
 	delivered := false
 	for _, admin := range _app.Admins {
@@ -74,6 +83,10 @@ func SubmitDonationReceipt(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if !delivered {
 		response = "The admin notification failed. Send the same screenshot again to retry."
 	}
-	_, err = msg.Reply(bot, response, nil)
+	var opts *gotgbot.SendMessageOpts
+	if !delivered {
+		opts = &gotgbot.SendMessageOpts{ReplyMarkup: premiumButtons(donationSupportButton())}
+	}
+	_, err = msg.Reply(bot, response, opts)
 	return err
 }

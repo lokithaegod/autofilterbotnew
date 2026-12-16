@@ -8,6 +8,12 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 )
 
+const donationSupportURL = "https://t.me/Lo_ki_here"
+
+func donationSupportButton() gotgbot.InlineKeyboardButton {
+	return gotgbot.InlineKeyboardButton{Text: "Questions? Contact Admin", Url: donationSupportURL}
+}
+
 //go:embed donation-qr.png
 var donationQR []byte
 
@@ -36,6 +42,7 @@ func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) er
 			{Text: "Open This File", Url: "https://t.me/" + bot.Username + "?start=" + retryPayload},
 		})
 	}
+	buttons.InlineKeyboard = append(buttons.InlineKeyboard, []gotgbot.InlineKeyboardButton{donationSupportButton()})
 	_, err := bot.SendPhoto(chatID, gotgbot.InputFileByReader("donation-qr.png", bytes.NewReader(donationQR)), &gotgbot.SendPhotoOpts{Caption: caption, ReplyMarkup: buttons})
 	if err == nil {
 		return nil
