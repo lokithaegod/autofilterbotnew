@@ -20,20 +20,27 @@ var donationUPIPage = template.Must(template.New("donation").Parse(`<!doctype ht
 <title>Support Cine Buddy</title>
 <style>
 body { margin: 0; background: #f3f6f8; color: #142931; font: 17px system-ui, sans-serif; }
-main { max-width: 25rem; margin: 12vh auto 0; padding: 1.5rem; }
+main { max-width: 25rem; margin: 1rem auto 0; padding: 1.5rem; }
 h1 { font-size: 1.75rem; }
+img { display: block; width: min(100%, 19rem); max-height: 28rem; object-fit: contain; margin: 1rem auto; }
 label { display: block; margin-bottom: .5rem; }
 a, button, input { box-sizing: border-box; display: block; width: 100%; padding: .8rem; border-radius: .5rem; font: inherit; }
 input { margin-bottom: .75rem; border: 1px solid #657880; }
-a, button { background: #096449; color: white; border: 0; text-align: center; text-decoration: none; }
+a, button { margin-top: .6rem; background: #096449; color: white; border: 0; text-align: center; text-decoration: none; }
 </style>
 </head>
 <body><main>
 <h1>Support Cine Buddy</h1>
 {{if .Link}}
 <p>Send ₹{{.Amount}} to {{.Payee}}.</p>
+<img src="/donate/upi/qr" alt="Donation QR for {{.Payee}}">
+<p>Scan this QR in your UPI app, or save it and open it from your UPI app’s gallery. Enter ₹{{.Amount}} when prompted.</p>
+<a href="/donate/upi/qr" download>Save QR</a>
+<details>
+<summary>Open a UPI app directly</summary>
 <a href="{{.Link}}">Open UPI app</a>
-<p>If the app doesn’t open, open this page in your phone’s browser.</p>
+<p>If the app declines the link, use the QR above.</p>
+</details>
 {{else}}
 {{if .Invalid}}<p role="alert">Enter a positive amount with up to two decimal places.</p>{{end}}
 <form method="get" action="/donate/upi">
@@ -46,7 +53,7 @@ a, button { background: #096449; color: white; border: 0; text-align: center; te
 </main></body>
 </html>`))
 
-// DonationUPIHTTP hands off to a UPI app after a user taps the payment link.
+// DonationUPIHTTP shows the QR and selected amount.
 func DonationUPIHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -81,4 +88,20 @@ func DonationUPIHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 	}
 	_ = donationUPIPage.Execute(w, page)
+}
+
+// DonationQRHTTP serves the same QR used in the bot.
+func DonationQRHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	image, format := currentDonationQR(r.Context())
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", "image/"+format)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(image)
+	}
 }

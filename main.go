@@ -17,6 +17,7 @@ func main() {
   mux.HandleFunc("/",core.HealthHTTP)
   mux.HandleFunc("/healthz",core.HealthHTTP)
   mux.HandleFunc("/donate/upi",core.DonationUPIHTTP)
+  mux.HandleFunc("/donate/upi/qr",core.DonationQRHTTP)
   mux.HandleFunc("/ads/reward",core.AdsGramRewardHTTP)
   go func(){
    log.Printf("Starting HTTP listener on port %s",port)
