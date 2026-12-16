@@ -29,7 +29,7 @@ func Donate(bot *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) error {
-	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Choose an amount below to pay with UPI.\n\nUPI ID: " + donationUPIID + "\nPhone: 7907566586\n\nAfter donating, submit your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
+	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Scan the QR or choose an amount below.\n\nUPI ID: " + donationUPIID + "\nPhone: 7907566586\n\nAfter donating, submit your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
 	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
 		{
 			{Text: "₹1", Url: donationPageURL + "?amount=1"},
@@ -47,16 +47,23 @@ func sendDonationDetails(bot *gotgbot.Bot, chatID int64, retryPayload string) er
 		})
 	}
 	buttons.InlineKeyboard = append(buttons.InlineKeyboard, []gotgbot.InlineKeyboardButton{donationSupportButton()})
-	work, cancel := context.WithTimeout(_app.Ctx, 3*time.Second)
-	defer cancel()
-	image, format, _ := _app.DB.DonationQR(work)
-	if len(image) == 0 {
-		image, format = donationQR, "png"
-	}
+	image, format := currentDonationQR(_app.Ctx)
 	_, err := bot.SendPhoto(chatID, gotgbot.InputFileByReader("donation-qr."+format, bytes.NewReader(image)), &gotgbot.SendPhotoOpts{Caption: caption, ReplyMarkup: buttons})
 	if err == nil {
 		return nil
 	}
 	_, err = bot.SendMessage(chatID, caption, &gotgbot.SendMessageOpts{ReplyMarkup: buttons})
 	return err
+}
+
+func currentDonationQR(ctx context.Context) ([]byte, string) {
+	if _app != nil && _app.DB != nil {
+		work, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		image, format, err := _app.DB.DonationQR(work)
+		if err == nil && len(image) > 0 && (format == "png" || format == "jpeg") {
+			return image, format
+		}
+	}
+	return donationQR, "png"
 }

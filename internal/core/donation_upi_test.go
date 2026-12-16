@@ -29,3 +29,17 @@ func TestDonationUPIHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestDonationPaymentPageShowsQRAndAmount(t *testing.T) {
+	page := httptest.NewRecorder()
+	DonationUPIHTTP(page, httptest.NewRequest(http.MethodGet, "/donate/upi?amount=5", nil))
+	if !strings.Contains(page.Body.String(), `<img src="/donate/upi/qr"`) ||
+		!strings.Contains(page.Body.String(), "Enter ₹5 when prompted.") {
+		t.Fatal("payment page must show the QR and chosen amount")
+	}
+	qr := httptest.NewRecorder()
+	DonationQRHTTP(qr, httptest.NewRequest(http.MethodGet, "/donate/upi/qr", nil))
+	if qr.Header().Get("Content-Type") != "image/png" || string(qr.Body.Bytes()) != string(donationQR) {
+		t.Fatal("QR endpoint did not serve the embedded fallback image")
+	}
+}
