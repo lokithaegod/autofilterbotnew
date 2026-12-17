@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import re
 import shutil
@@ -17,6 +18,7 @@ from helpers.database import Database
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
+from helpers.mux_matching import candidate
 from helpers.output_name import suggested_name
 from helpers.telegram_flood import paced_send
 from helpers.utils import UserSettings
@@ -120,7 +122,7 @@ async def review_range(client, message, links):
         range_reviews(client).pop(user_id, None)
         lines = [f"Posts {start}–{end}: {len(pairs)} matched video(s), {len(skipped)} skipped."]
         for video, subtitle in pairs:
-            lines.append(f"#{video['message_id']} {video['name'][:140]} → #{subtitle['message_id']} {subtitle['name'][:140]}")
+            lines.append(f"#{video['message_id']} {video['name'][:140]} → #{subtitle['message_id']} {subtitle['name'][:140]} · {video.get('match_note', 'review')}")
         lines.extend(skipped)
         page = ""
         for line in lines:
@@ -151,27 +153,27 @@ def match_range(candidates):
         (entry["scope"], entry["alias"]): entry["title"]
         for entry in settings.find({"kind": "channel_title_alias", "source": SOURCE})
     }
-    for post in candidates:
-        if post["key"]:
-            title, identifier = post["key"].rsplit(":", 1)
-            scope = identifier if identifier.isdigit() else "series"
-            visited = []
-            while (scope, title) in aliases and title not in visited:
-                visited.append(title)
-                title = aliases[scope, title]
-            if title in visited:
-                title = min(visited[visited.index(title):])
-            post["key"] = f"{title}:{identifier}"
-    subtitles = {}
-    for post in candidates:
-        if post["subtitle"] and post["key"] and post["state"] != "oversized":
-            subtitles.setdefault(post["key"], []).append(post)
+    candidates = list(candidates)
+    subtitles = [p for p in candidates if p["subtitle"] and p["state"] != "oversized"]
+    videos = [p for p in candidates if not p["subtitle"]]
     pairs = []
     skipped = []
     for video in sorted(candidates, key=lambda post: post["message_id"]):
         if video["subtitle"]:
             continue
-        matches = subtitles.get(video["key"], [])
+        possible = [(sub, candidate(video["name"], sub["name"], aliases)) for sub in subtitles]
+        exact = [sub for sub, reason in possible if reason == "exact or alias"]
+        matches = exact
+        suggestions = [(sub, reason) for sub, reason in possible if reason and reason != "exact or alias"]
+        if not exact:
+            eligible = [(sub, reason) for sub, reason in suggestions if reason == "missing subtitle year"
+                        and len({media_key(v["name"]) for v in videos
+                                 if candidate(v["name"], sub["name"], aliases) == "missing subtitle year"}) == 1]
+            if len(eligible) == 1 and len(suggestions) == 1:
+                matches = [eligible[0][0]]
+                video["match_note"] = eligible[0][1] + "; verify synchronization before approval"
+        if exact:
+            video["match_note"] = "exact or alias; verify synchronization"
         existing = existing_video(video)
         if video["state"] == "oversized":
             reason = "over 2 GB"
@@ -179,6 +181,8 @@ def match_range(candidates):
             reason = f"already {existing['state']}" if existing["state"] != "pending" else "already approved"
         elif len(matches) != 1:
             reason = "multiple matching subtitles" if matches else "no matching subtitle in this range"
+            if suggestions:
+                reason += " · review suggestions: " + "; ".join(f"#{sub['message_id']} ({why})" for sub, why in suggestions[:5])
         else:
             pairs.append((video, matches[0]))
             continue
@@ -297,6 +301,63 @@ async def save_title_alias(message, user_id, value):
     await paced_send(chat_id, message.reply_text, "Alias saved. Submit the range again to review the new matches.")
 
 
+async def import_title_aliases(message, user_id, raw):
+    if user_id != int(Config.OWNER):
+        await paced_send(message.chat.id, message.reply_text, "Only the owner can import aliases.")
+        return
+    try:
+        if len(raw) > 40000:
+            raise ValueError("JSON too large")
+        data = json.loads(raw)
+        if not isinstance(data, list) or not 1 <= len(data) <= 200:
+            raise ValueError("Expected 1–200 movie records")
+        entries = {}
+        for item in data:
+            year = str(item["year"])
+            title = item["title"]
+            alternatives = item["aliases"]
+            if not re.fullmatch(r"(?:19|20)[0-9]{2}", year) or not isinstance(alternatives, list) or len(alternatives) > 50:
+                raise ValueError("Invalid year or aliases")
+            if any(not isinstance(t, str) or not t.strip() or len(t) > 160 for t in [title, *alternatives]):
+                raise ValueError("Invalid title")
+            target = media_key(f"{title}.{year}.mkv")
+            if not target or not target.endswith(":" + year):
+                raise ValueError("Invalid canonical title")
+            target = target.rsplit(":", 1)[0]
+            for alternate in alternatives:
+                alias = media_key(f"{alternate}.{year}.mkv")
+                if not alias or not alias.endswith(":" + year):
+                    raise ValueError("Invalid alias")
+                alias = alias.rsplit(":", 1)[0]
+                if alias == target:
+                    continue
+                key = (year, alias)
+                if key in entries and entries[key] != target:
+                    raise ValueError("Conflicting alias")
+                entries[key] = target
+        def store():
+            existing = {(e["scope"], e["alias"]): e["title"] for e in settings.find({"kind": "channel_title_alias", "source": SOURCE})}
+            if any(k in existing and existing[k] != v for k, v in entries.items()):
+                raise ValueError("Conflicting saved alias")
+            combined = {**existing, **entries}
+            for (year, alias) in entries:
+                seen = set()
+                while (year, alias) in combined:
+                    if alias in seen:
+                        raise ValueError("Alias cycle")
+                    seen.add(alias)
+                    alias = combined[year, alias]
+            for (year, alias), title in entries.items():
+                settings.update_one({"_id": f"{SOURCE}:title-alias:{year}:{alias}"},
+                    {"$setOnInsert": {"kind": "channel_title_alias", "source": SOURCE,
+                    "scope": year, "alias": alias, "title": title}}, upsert=True)
+        await asyncio.to_thread(store)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        await paced_send(message.chat.id, message.reply_text, f"Import rejected: {exc}")
+        return
+    await paced_send(message.chat.id, message.reply_text, f"Processed {len(entries)} alias entries. Review the range again.")
+
+
 @Client.on_message(filters.private & filters.command("channelmux"))
 async def channel_mux_command(client, message):
     user = message.from_user
@@ -304,6 +365,9 @@ async def channel_mux_command(client, message):
         await paced_send(message.chat.id, message.reply_text, "Only the owner and approved members can select channel ranges.")
         return
     args = message.command[1:]
+    if args[:1] == ["importaliases"]:
+        await import_title_aliases(message, user.id, (message.text or "").split(maxsplit=2)[-1])
+        return
     if args[:1] == ["alias"]:
         await save_title_alias(message, user.id, " ".join(args[1:]))
         return
