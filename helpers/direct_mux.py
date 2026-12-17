@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+import unicodedata
 from pathlib import Path
 
 from PIL import Image
@@ -18,27 +19,80 @@ EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
 YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
 MOVIE_TITLE_ALIASES = {
-    ("qué tan lejos", "2006"): "que tan lejos",
-    ("how much further", "2006"): "que tan lejos",
     ("el cuerpo", "2012"): "the body",
     ("el cuerpo aka the body", "2012"): "the body",
-    ("el laberinto del fauno", "2006"): "pans labyrinth",
+    ("edge of heaven", "2007"): "the edge of heaven",
     ("auf der anderen seite", "2007"): "the edge of heaven",
+    ("yasamin kiyisinda", "2007"): "the edge of heaven",
+    ("pan s labyrinth", "2006"): "pans labyrinth",
+    ("el laberinto del fauno", "2006"): "pans labyrinth",
+    ("the colour of paradise", "1999"): "the color of paradise",
+    ("color of paradise", "1999"): "the color of paradise",
+    ("colour of paradise", "1999"): "the color of paradise",
+    ("rang e khoda", "1999"): "the color of paradise",
+    ("the color of god", "1999"): "the color of paradise",
+    ("how much further", "2006"): "que tan lejos",
+    ("how much farther", "2006"): "que tan lejos",
+    ("lola rennt", "1998"): "run lola run",
+    ("3 monkeys", "2008"): "three monkeys",
+    ("uc maymun", "2008"): "three monkeys",
+    ("silence of the lambs", "1991"): "the silence of the lambs",
+    ("luo ye gui gen", "2007"): "getting home",
+    ("落叶归根", "2007"): "getting home",
+    ("godfather", "1972"): "the godfather",
+    ("the godfather part 1", "1972"): "the godfather",
+    ("the godfather part i", "1972"): "the godfather",
+    ("godfather 1", "1972"): "the godfather",
+    ("passion of the christ", "2004"): "the passion of the christ",
+    ("the passion of christ", "2004"): "the passion of the christ",
+    ("cidade de deus", "2002"): "city of god",
+    ("hotaru no haka", "1988"): "grave of the fireflies",
+    ("grave of fireflies", "1988"): "grave of the fireflies",
+    ("time crimes", "2007"): "timecrimes",
+    ("los cronocrimenes", "2007"): "timecrimes",
+    ("motorcycle diaries", "2004"): "the motorcycle diaries",
+    ("diarios de motocicleta", "2004"): "the motorcycle diaries",
+    ("akira kurosawas dreams", "1990"): "dreams",
+    ("yume", "1990"): "dreams",
+    ("ncfom", "2007"): "no country for old men",
+    ("stree2", "2024"): "stree 2",
+    ("stree ii", "2024"): "stree 2",
+    ("stree 2 sarkate ka aatank", "2024"): "stree 2",
 }
 KNOWN_SUBTITLE_YEARS = {
-    "the color of paradise": "1999",
+    "the body": "2012",
+    "el cuerpo": "2012",
+    "el cuerpo aka the body": "2012",
     "the edge of heaven": "2007",
+    "edge of heaven": "2007",
+    "auf der anderen seite": "2007",
+    "yasamin kiyisinda": "2007",
+    "pans labyrinth": "2006",
+    "pan s labyrinth": "2006",
+    "el laberinto del fauno": "2006",
+    "the color of paradise": "1999",
+    "the colour of paradise": "1999",
+    "color of paradise": "1999",
+    "colour of paradise": "1999",
+    "rang e khoda": "1999",
+    "the color of god": "1999",
 }
+EXTRA_RELEASE_DETAILS = re.compile(
+    r"(?i)(?:^|[. _-])(?:dvd[. _-]?(?:rip|remux)|remastered|xvid|h[. _-]?26[45]|aac|ac3|dts|msone)(?=$|[. _-])"
+)
 
 
 def normalize_title(title):
-    title = re.sub(r"['’]", "", title.casefold())
+    title = unicodedata.normalize("NFKD", title.casefold())
+    title = "".join(c for c in title if not unicodedata.combining(c))
+    title = re.sub(r"['’]", "", title)
     return re.sub(r"[^\w]+|_", " ", title).strip()
 
 
 def media_key(name, subtitle=False):
     stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
-    stem = re.sub(r"(?i)^@(?:cine_budd_y|cc_links|cc)(?:[. _-]+|$)", "", stem)
+    stem = re.sub(r"(?:\s*\(\d+\))+$", "", stem)
+    stem = re.sub(r"(?i)^(?:(?:@(?:cine_budd_y|cc_links|cc)(?:[. _-]+|$)|\[(?:cc|cine_budd_y)\][. _-]*))+", "", stem)
     stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
     episodes = list(EPISODE.finditer(stem))
     if episodes:
@@ -51,13 +105,14 @@ def media_key(name, subtitle=False):
         title = re.sub(r"[. _(-]+(?:19|20)\d{2}[) ._-]*$", "", title)
         identifier = f"s{int(episode[1])}e{int(episode[2])}"
     else:
-        tags = RELEASE_DETAILS.search(stem)
+        tags = min((m for m in (RELEASE_DETAILS.search(stem), EXTRA_RELEASE_DETAILS.search(stem)) if m), key=lambda m: m.start(), default=None)
         title_part = stem[:tags.start()] if tags else stem
         years = list(YEAR.finditer(title_part.replace("_", ".")))
         if not years:
             title = normalize_title(re.split(r"(?i)[. _-]+msone(?:[. _-]|$)", title_part, maxsplit=1)[0])
             year = KNOWN_SUBTITLE_YEARS.get(title) if subtitle else None
-            return f"{title}:{year}" if year else None
+            canonical = MOVIE_TITLE_ALIASES.get((title, year), title)
+            return f"{canonical}:{year}" if year else None
         year = years[-1]
         title = title_part[:year.start()]
         identifier = year[0]
