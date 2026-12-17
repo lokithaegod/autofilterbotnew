@@ -96,6 +96,10 @@ Use environment variables or a local `.env` file. See [`.env.sample`](.env.sampl
 | `PORT` | HTTP listener port, commonly supplied by the hosting platform. |
 | `ADSGRAM_*` | Optional advertising settings. See [AdsGram integration](docs/adsgram-integration.md). |
 
+## Owner-only subtitle muxing
+
+See [movie subtitle setup](docs/subtitle-muxing.md) for the optional `/softmux` command.
+
 ## Deploy
 Build locally with `go build .` and run tests with `go test ./...`. The repository includes a [Render Blueprint](render.yaml) and the platform configurations below.
 
