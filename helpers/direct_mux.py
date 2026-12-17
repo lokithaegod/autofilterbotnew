@@ -83,13 +83,13 @@ EXTRA_RELEASE_DETAILS = re.compile(
 
 
 def normalize_title(title):
-    title = unicodedata.normalize("NFKD", title.casefold())
+    title = unicodedata.normalize("NFKD", title.casefold().replace("ı", "i"))
     title = "".join(c for c in title if not unicodedata.combining(c))
     title = re.sub(r"['’]", "", title)
     return re.sub(r"[^\w]+|_", " ", title).strip()
 
 
-def media_key(name, subtitle=False):
+def media_key(name, subtitle=False, *, allow_missing=False):
     stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
     stem = re.sub(r"(?:\s*\(\d+\))+$", "", stem)
     stem = re.sub(r"(?i)^(?:(?:@(?:cine_budd_y|cc_links|cc)(?:[. _-]+|$)|\[(?:cc|cine_budd_y)\][. _-]*))+", "", stem)
@@ -110,7 +110,7 @@ def media_key(name, subtitle=False):
         years = list(YEAR.finditer(title_part.replace("_", ".")))
         if not years:
             title = normalize_title(re.split(r"(?i)[. _-]+msone(?:[. _-]|$)", title_part, maxsplit=1)[0])
-            year = KNOWN_SUBTITLE_YEARS.get(title) if subtitle else None
+            year = ("unknown" if allow_missing else KNOWN_SUBTITLE_YEARS.get(title)) if subtitle else None
             canonical = MOVIE_TITLE_ALIASES.get((title, year), title)
             return f"{canonical}:{year}" if year else None
         year = years[-1]
