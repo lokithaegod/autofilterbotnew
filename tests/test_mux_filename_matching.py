@@ -3,12 +3,13 @@ import ast
 import re
 import unicodedata
 import unittest
+from difflib import SequenceMatcher
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 def load():
-    namespace = {"re": re, "unicodedata": unicodedata, "Path": Path}
+    namespace = {"re": re, "unicodedata": unicodedata, "Path": Path, "SequenceMatcher": SequenceMatcher}
     for file, names in [
         ("helpers/output_name.py", {"MEDIA_SUFFIXES", "RELEASE_DETAILS"}),
         ("helpers/direct_mux.py", {"EPISODE", "YEAR", "MOVIE_TITLE_ALIASES",
@@ -20,9 +21,12 @@ def load():
             (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name)
                 and t.id in names for t in node.targets))]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), file, "exec"), namespace)
-    return namespace["media_key"]
+    tree = ast.parse((ROOT / "helpers/mux_matching.py").read_text())
+    tree.body = [node for node in tree.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
+    exec(compile(tree, "helpers/mux_matching.py", "exec"), namespace)
+    return namespace["media_key"], namespace["candidate"]
 
-key = load()
+key, candidate = load()
 
 class FilenameTests(unittest.TestCase):
     def test_matching(self):
@@ -50,6 +54,14 @@ class FilenameTests(unittest.TestCase):
 
     def test_unknown_missing_year(self):
         self.assertIsNone(key("Unknown.Movie.Msone.srt", True))
+
+    def test_candidates(self):
+        self.assertEqual(candidate("Some.Movie.2007.mkv", "Some.Movie.Msone.srt", {}), "missing subtitle year")
+        self.assertEqual(candidate("The.Edge.of.Heaven.2007.mkv", "The.Edge.of.Heavn.2007.srt", {}), "fuzzy title")
+        self.assertIsNone(candidate("The.Body.2012.mkv", "The.Body.2019.srt", {}))
+        self.assertIsNone(candidate("Show.S01E01.mkv", "Show.S01E02.srt", {}))
+        self.assertIn("edition differs", candidate("Some.Movie.2007.Extended.mkv", "Some.Movie.2007.Theatrical.srt", {}))
+        self.assertEqual(candidate("Some.Movie.2007.mkv", "Other.Title.2007.srt", {("2007", "other title"): "some movie"}), "exact or alias")
 
 if __name__ == "__main__":
     unittest.main()
