@@ -5,3 +5,6 @@ userdata
 config.env
 mergebotlog.txt
 venv
+
+# Optional torrent service data
+/torrent-data/

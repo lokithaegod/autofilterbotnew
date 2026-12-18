@@ -85,6 +85,10 @@ class MergeBot(Client):
 
         self.channel_mux_task = self.loop.create_task(channel_mux_worker(self))
         self.media_cleanup_task = self.loop.create_task(daily_media_cleanup())
+        if os.getenv("TORRENT_SERVICE") == "1":
+            from plugins.torrent_download import torrent_service_loop
+
+            self.torrent_service_task = self.loop.create_task(torrent_service_loop(self))
         try:
             self.set_bot_commands(BOT_MENU, scope=BotCommandScopeAllPrivateChats())
             self.set_bot_commands(
@@ -106,6 +110,10 @@ class MergeBot(Client):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()
+        torrent_task = getattr(self, "torrent_service_task", None)
+        if torrent_task is not None:
+            torrent_task.cancel()
+            self.loop.run_until_complete(asyncio.gather(torrent_task, return_exceptions=True))
         super().stop()
         return LOGGER.info("Bot Stopped")
 
