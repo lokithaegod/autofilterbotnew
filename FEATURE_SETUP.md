@@ -68,7 +68,14 @@ can run the command. Keep the session out of chat and source control.
 
 In the bot's private chat, use
 `/forwardaccount @destination <first-post-link> [last-post-link]`.
-One request can cover up to 100 IDs. The account must be able to open the
+Use `/forwardaccount @destination all <last-post-link>` to scan from post ID 1 through the linked post. The account must be able to open the
 source and post to the destination. It does not need to add the bot to the
 source. This runs a one-time native Telegram forward and honors Telegram's
 forwarding restrictions.
+
+Account history jobs inspect the destination before sending. They skip known
+source post IDs, the same Telegram document or photo ID, and identical text.
+Reuploads with different Telegram media IDs can still be distinct. Use
+`/forwardstatus` and `/forwardstop` for the current job. If interrupted or
+rate-limited, rerun the same command to rescan the destination and skip
+already forwarded posts. Telegram can decline forwarding protected content.
