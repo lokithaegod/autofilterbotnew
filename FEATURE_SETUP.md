@@ -33,3 +33,28 @@ Use Render environment variables for secrets. Your MongoDB Atlas access list cur
 - In a private admin chat, run `/captionaudit` or `/captionaudit Hunger Games 2023`. It summarizes stored captions and audio labels and shows examples to review with `/refreshmalayalamsub`. Legacy documents whose media type cannot be identified are counted separately.
 - In a private chat, tap **Notify me when available** on eligible empty results or use `/notify Hunger Games 2023 Tamil`. Year and audio are optional. Use `/alerts` to list requests and `/unnotify` with the same query to cancel.
 - Alerts check the indexed catalog periodically while the bot runs and send one private message per request. Delivery follows the 7 AM to 1 AM IST window. Telegram delivery timeouts may leave an alert marked as unconfirmed. Cancel and recreate that alert if you want another attempt.
+
+## Channel auto-forwarding
+
+Use these commands from a bot-admin account in the bot's private chat. Add the
+bot to the source channel and grant it permission to post in the destination.
+Public channel usernames and private channel `-100…` IDs are supported.
+
+- `/autoforward add @source @destination` starts copying new channel posts.
+- `/autoforward list` lists saved routes and their most recently copied post IDs.
+- `/autoforward pause @source @destination` pauses a route. Use `resume` to
+  copy future posts again or `remove` to delete the rule.
+- `/autoforward set @source @destination types video,document` allows those types.
+  Other types include text, animation, photo, audio, voice, video_note, sticker,
+  poll and other.
+- `/autoforward set @source @destination extensions mkv,mp4` allows those
+  filename extensions. `skipwords` skips matches in the text, caption or filename.
+- Set `minbytes` and `maxbytes` to filter on the media size.
+- Set `caption` to replace the caption on live media copies.
+- Set `button` to a value like `Open bot | https://t.me/YourBot` to add a URL button.
+- Use `-` as the value to clear an option.
+
+For an existing range, use `/forwardfiles @destination <first-link> <last-link>`.
+Use `/forwardstatus` for confirmed progress and `/forwardstop` to stop the copy.
+The stop message gives the next source post ID for a manual restart. Run the
+history copy first if you want old posts before enabling a live route.

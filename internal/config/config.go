@@ -7,8 +7,27 @@ import (
 	"github.com/Jisin0/autofilterbot/pkg/shortener"
 )
 
+// ForwardRoute stores a channel pair and its live forwarding options.
+type ForwardRoute struct {
+	Source      int64    `bson:"source"`
+	Destination int64    `bson:"destination"`
+	Paused      bool     `bson:"paused"`
+	Types       []string `bson:"types,omitempty"`
+	Extensions  []string `bson:"extensions,omitempty"`
+	Keywords    []string `bson:"keywords,omitempty"`
+	MinBytes    int64    `bson:"min_bytes,omitempty"`
+	MaxBytes    int64    `bson:"max_bytes,omitempty"`
+	Caption     string   `bson:"caption,omitempty"`
+	ButtonText  string   `bson:"button_text,omitempty"`
+	ButtonURL   string   `bson:"button_url,omitempty"`
+	RecentPosts []int64  `bson:"recent_posts,omitempty"`
+	LastPost    int64    `bson:"last_post,omitempty"`
+}
+
 // Config contains custom values saved for the bot using the config panel.
 type Config struct {
+	ForwardRoutes []ForwardRoute `json:"-" bson:"forward_routes,omitempty"`
+
 	BotId int64 `json:"_id" bson:"_id" `
 
 	// Autofilter result settings
