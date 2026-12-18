@@ -2,25 +2,42 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/amarnathcjd/gogram"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/amarnathcjd/gogram"
 	"github.com/amarnathcjd/gogram/telegram"
 )
 
 const accountRequestTimeout = 25 * time.Second
 
 func accountRequest(ctx context.Context, client *telegram.Client, req interface{ CRC() uint32 }) (any, error) {
-	request, cancel := context.WithTimeout(ctx, accountRequestTimeout)
-	defer cancel()
-	return client.MakeRequestCtx(request, req)
+	for {
+		request, cancel := context.WithTimeout(ctx, accountRequestTimeout)
+		response, err := client.MakeRequestCtx(request, req)
+		cancel()
+		delay, retry := accountFloodDelay(err)
+		wait, hasWait := ctx.Value(accountForwardWaitContextKey{}).(accountForwardWaitState)
+		if !retry || !hasWait {
+			return response, err
+		}
+		until := time.Now().Add(delay).Truncate(time.Millisecond).Add(time.Millisecond)
+		// Persist the full wait even if the operator stops the job just as the RPC returns.
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountRequestTimeout)
+		saveErr := _app.DB.SaveAccountForwardWait(save, wait.owner, until)
+		cancel()
+		if saveErr != nil {
+			return nil, fmt.Errorf("could not save Telegram FloodWait checkpoint: %w", saveErr)
+		}
+		if err := waitForAccountForward(ctx, until, "Telegram FloodWait"); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // accountDialogs caches access hashes for private channels without using the
@@ -190,25 +207,33 @@ func accountDestinationKeys(ctx context.Context, client *telegram.Client, destin
 	}
 }
 
-func accountCopyOne(ctx context.Context, client *telegram.Client, source, destination *telegram.InputPeerChannel, id int32, reply func(string) error) error {
-	sent, err := accountSend(ctx, client, source, destination, []int32{id})
+func accountCopyHistory(ctx context.Context, client *telegram.Client, source, destination *telegram.InputPeerChannel, first, last int32, owner int64, delay time.Duration, reply func(string) error) error {
+	key := fmt.Sprintf("%d/%d/%d/%d", owner, source.ChannelID, destination.ChannelID, first)
+	dbCtx, cancel := context.WithTimeout(ctx, accountRequestTimeout)
+	progress, err := _app.DB.AccountForwardCheckpoint(dbCtx, key)
+	cancel()
 	if err != nil {
-		return reply(accountSendError(err))
+		return reply("Could not load forwarding progress from MongoDB.")
 	}
-	return reply(fmt.Sprintf("Telegram confirmed %d forwarded post(s).", sent))
-}
-
-func accountCopyHistory(ctx context.Context, client *telegram.Client, source, destination *telegram.InputPeerChannel, first, last int32, reply func(string) error) error {
+	if progress.Last >= int64(last) {
+		return reply(fmt.Sprintf("This range is already complete. %d forwards confirmed.", progress.Copied))
+	}
+	forwardBatch.Lock()
+	forwardBatch.copied = progress.Copied
+	forwardBatch.Unlock()
+	save := func(lastID int64) error {
+		progress.Last = lastID
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountRequestTimeout)
+		defer cancel()
+		return _app.DB.SaveAccountForwardCheckpoint(dbCtx, key, progress)
+	}
 	keys, forwarded, err := accountDestinationKeys(ctx, client, destination, source)
 	if err != nil {
-		return reply("Destination scan stopped before any posts were forwarded. Check that your account can read the destination.")
+		return reply("Destination scan stopped. Saved progress can be resumed with the same command.")
 	}
-	var sent, skipped, unavailable int64
-	for start := int64(first); start <= int64(last); start += 50 {
+	var skipped, unavailable int64
+	for start := max(int64(first), progress.Last+1); start <= int64(last); start += 50 {
 		end := min(start+49, int64(last))
-		if ctx.Err() != nil {
-			return reply(fmt.Sprintf("Stopped after %d forwarded posts. Next source post ID: %d.", sent, start))
-		}
 		ids := make([]telegram.InputMessage, 0, end-start+1)
 		for id := start; id <= end; id++ {
 			ids = append(ids, &telegram.InputMessageID{ID: int32(id)})
@@ -217,11 +242,11 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 			Channel: &telegram.InputChannelObj{ChannelID: source.ChannelID, AccessHash: source.AccessHash}, ID: ids,
 		})
 		if err != nil {
-			return reply(fmt.Sprintf("Stopped at source post %d after forwarding %d. Telegram did not return the source posts.", start, sent))
+			return reply(fmt.Sprintf("Stopped before source post %d. %d forwards confirmed. Run the same command to resume.", start, progress.Copied))
 		}
 		page, err := accountHistoryMessages(raw)
 		if err != nil {
-			return reply(fmt.Sprintf("Stopped at source post %d after forwarding %d. Telegram returned an unexpected response.", start, sent))
+			return reply(fmt.Sprintf("Unexpected Telegram response at source post %d. Progress is saved.", start))
 		}
 		posts := make([]*telegram.MessageObj, 0, len(page))
 		for _, item := range page {
@@ -231,7 +256,6 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 		}
 		slices.SortFunc(posts, func(a, b *telegram.MessageObj) int { return int(a.ID) - int(b.ID) })
 		unavailable += end - start + 1 - int64(len(posts))
-		selected := make([]int32, 0, len(posts))
 		for _, post := range posts {
 			if post.Noforwards {
 				unavailable++
@@ -241,46 +265,48 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 				skipped++
 				continue
 			}
-			if key, ok := accountContentKey(post); ok {
-				if _, duplicate := keys[key]; duplicate {
-					skipped++
-					continue
-				}
-				keys[key] = struct{}{}
+			content, hasKey := accountContentKey(post)
+			if _, duplicate := keys[content]; hasKey && duplicate {
+				skipped++
+				continue
 			}
-			selected = append(selected, post.ID)
+			if err := waitForAccountForward(ctx, progress.NextSend, "Forward delay"); err != nil {
+				return reply(fmt.Sprintf("Stopped before source post %d. %d forwards confirmed. Run the same command to resume.", post.ID, progress.Copied))
+			}
+			// Save the next source ID before dispatch. Retries use the same Telegram random ID.
+			if err := save(int64(post.ID) - 1); err != nil {
+				return reply("Could not save the next forwarding checkpoint. No new post was sent.")
+			}
+			if err := accountSend(ctx, client, source, destination, owner, post.ID); err != nil {
+				return reply(fmt.Sprintf("Stopped at source post %d after %d confirmed forwards. %s Run the same command to resume.", post.ID, progress.Copied, accountSendError(err)))
+			}
+			progress.Copied++
+			progress.NextSend = time.Now().Add(delay)
+			if err := save(int64(post.ID)); err != nil {
+				return reply("Telegram confirmed a post, but MongoDB could not save the checkpoint. Rerun the same command to rescan the destination before resuming.")
+			}
+			if hasKey {
+				keys[content] = struct{}{}
+			}
+			forwardBatch.Lock()
+			forwardBatch.copied = progress.Copied
+			forwardBatch.Unlock()
 		}
-		if len(selected) == 0 {
-			continue
-		}
-		count, err := accountSend(ctx, client, source, destination, selected)
-		sent += int64(count)
-		forwardBatch.Lock()
-		forwardBatch.copied = sent
-		forwardBatch.Unlock()
-		if err != nil || count != len(selected) {
-			return reply(fmt.Sprintf("Stopped at source post %d after %d confirmed forwards. %s", start, sent, accountSendError(err)))
+		if err := save(end); err != nil {
+			return reply("Could not save the forwarding checkpoint. Run the same command to resume.")
 		}
 	}
-	return reply(fmt.Sprintf("Finished. Forwarded %d, skipped %d duplicates, and skipped %d unavailable or protected post IDs.", sent, skipped, unavailable))
+	return reply(fmt.Sprintf("Finished. %d forwards confirmed in total. This run skipped %d duplicates and %d unavailable or protected post IDs.", progress.Copied, skipped, unavailable))
 }
 
-func accountSend(ctx context.Context, client *telegram.Client, source, destination *telegram.InputPeerChannel, ids []int32) (int, error) {
-	randomness := make([]byte, 8*len(ids))
-	if _, err := rand.Read(randomness); err != nil {
-		return 0, err
-	}
-	randomIDs := make([]int64, len(ids))
-	expected := make(map[int64]struct{}, len(ids))
-	for i := range ids {
-		randomIDs[i] = int64(binary.LittleEndian.Uint64(randomness[8*i:]))
-		expected[randomIDs[i]] = struct{}{}
-	}
+func accountSend(ctx context.Context, client *telegram.Client, source, destination *telegram.InputPeerChannel, owner int64, id int32) error {
+	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("account-forward/%d/%d/%d/%d", owner, source.ChannelID, destination.ChannelID, id)))
+	randomID := int64(binary.LittleEndian.Uint64(fingerprint[:8]))
 	response, err := accountRequest(ctx, client, &telegram.MessagesForwardMessagesParams{
-		FromPeer: source, ToPeer: destination, ID: ids, RandomID: randomIDs, Silent: true,
+		FromPeer: source, ToPeer: destination, ID: []int32{id}, RandomID: []int64{randomID}, Silent: true,
 	})
 	if err != nil {
-		return 0, err
+		return err
 	}
 	var updates []telegram.Update
 	switch result := response.(type) {
@@ -290,11 +316,11 @@ func accountSend(ctx context.Context, client *telegram.Client, source, destinati
 		updates = result.Updates
 	}
 	for _, update := range updates {
-		if id, ok := update.(*telegram.UpdateMessageID); ok {
-			delete(expected, id.RandomID)
+		if confirmed, ok := update.(*telegram.UpdateMessageID); ok && confirmed.RandomID == randomID {
+			return nil
 		}
 	}
-	return len(ids) - len(expected), nil
+	return fmt.Errorf("Telegram returned no matching forward confirmation")
 }
 
 func accountSendError(err error) string {

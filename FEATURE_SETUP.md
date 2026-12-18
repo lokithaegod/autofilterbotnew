@@ -79,3 +79,11 @@ Reuploads with different Telegram media IDs can still be distinct. Use
 `/forwardstatus` and `/forwardstop` for the current job. If interrupted or
 rate-limited, rerun the same command to rescan the destination and skip
 already forwarded posts. Telegram can decline forwarding protected content.
+
+Account forwarding waits 10 seconds between confirmed forwards by default.
+Append `delay=20` to an account-forward command to use 20 seconds for that run.
+Telegram's full FloodWait is separate from this delay and is saved in MongoDB
+so stopping or restarting does not clear it. `/forwardstatus` shows the remaining
+wait while a job is active, and `/forwardstop` cancels the timer immediately.
+If the process restarts or you stop the job, run the same command to resume
+from its MongoDB checkpoint. Telegram retries for a post reuse its request ID.
