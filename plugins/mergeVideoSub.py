@@ -16,7 +16,7 @@ from bot import (
 from config import Config
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
-from helpers.mux_integrity import verified_download
+from helpers.mux_integrity import MuxIntegrityError, verified_download
 from helpers.display_progress import Progress, edit_mux_progress
 from helpers.ffmpeg_helper import MergeSubNew, take_screen_shot
 from helpers.rclone_upload import rclone_driver, rclone_upload
@@ -64,7 +64,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             c_time = time.time()
             prog = Progress(cb.from_user.id, c, cb.message)
             file_dl_path = await verified_download(
-                c, media,
+                c, media, verify_video=currentFileNameExt in SUBTITLE_VIDEO_EXTENSIONS,
                 file_name=f"downloads/{str(cb.from_user.id)}/{str(i.id)}/{tmpFileName}",
                 progress=prog.progress_for_pyrogram,
                 progress_args=(f"🚀 Downloading: `{media.file_name}`", c_time,f"\n**Downloading: {n}/{all}**"),
@@ -77,7 +77,8 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             await asyncio.sleep(5)
         except Exception as downloadErr:
             LOGGER.warning(f"Failed to download Error: {downloadErr}")
-            await edit_mux_progress(cb.message, "Download verification failed. Muxing stopped.", final=True)
+            reason = str(downloadErr) if isinstance(downloadErr, MuxIntegrityError) else "Download verification failed."
+            await edit_mux_progress(cb.message, reason, final=True)
             return
         vid_list.append(f"{file_dl_path}")
 

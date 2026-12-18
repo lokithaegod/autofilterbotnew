@@ -16,7 +16,7 @@ class MuxIntegrityError(ValueError):
     pass
 
 
-async def verified_download(client, source, *, file_name, **kwargs):
+async def verified_download(client, source, *, file_name, verify_video=False, **kwargs):
     media = getattr(source, "video", None) or getattr(source, "document", None) or source
     expected = getattr(media, "file_size", None)
     target = Path(file_name).absolute()
@@ -28,15 +28,25 @@ async def verified_download(client, source, *, file_name, **kwargs):
                 result = await client.download_media(source, file_name=str(download), **kwargs)
                 actual = download.stat().st_size if result and download.is_file() else 0
                 if actual and (not expected or actual == expected):
+                    if verify_video:
+                        await check_video(download)
                     download.replace(target)
                     return str(target)
                 failure = f"Downloaded {actual} bytes; expected {expected or 'a nonempty file'}."
+            except MuxIntegrityError as exc:
+                failure = str(exc)
             except (InternalServerError, TimeoutError, ConnectionError) as exc:
                 failure = f"Telegram download interrupted ({type(exc).__name__})."
             logger.warning("Download integrity check failed on attempt %s: %s", attempt + 1, failure)
         if attempt < 2:
             await asyncio.sleep(2 ** attempt)
-    raise MuxIntegrityError(failure)
+    raise MuxIntegrityError(f"Download failed after 3 attempts. {failure}")
+
+
+async def check_video(path):
+    metadata = await probe_media(path)
+    if not any(s.get("codec_type") == "video" for s in metadata.get("streams", [])):
+        raise MuxIntegrityError("FFprobe found no video track. Check the original file.")
 
 
 async def probe_media(path):
@@ -47,7 +57,7 @@ async def probe_media(path):
         )
         return json.loads(data)
     except (ValueError, OSError, TimeoutError) as exc:
-        raise MuxIntegrityError("FFprobe could not read the media. See the bot log for details.") from exc
+        raise MuxIntegrityError("FFprobe could not read the file. Check for a damaged or unsupported source.") from exc
 
 
 
@@ -69,7 +79,7 @@ def video_duration(metadata, video):
     return duration
 
 
-async def validate_mux(source, output, original, *, preserve_audio=True, minimum_ratio=0.75):
+async def validate_mux(source, output, original, *, preserve_audio=True, minimum_ratio=0.75, expected_subtitles=None):
     if Path(output).stat().st_size < Path(source).stat().st_size * minimum_ratio:
         raise MuxIntegrityError("Muxed output is unexpectedly smaller than the source.")
     finished = await probe_media(output)
@@ -80,6 +90,15 @@ async def validate_mux(source, output, original, *, preserve_audio=True, minimum
     fields = ("codec_name", "width", "height")
     if any(source_video.get(field) != output_video.get(field) for field in fields):
         raise MuxIntegrityError("The video codec or dimensions changed unexpectedly.")
+    def subtitle_codecs(metadata):
+        return [s.get("codec_name") for s in metadata["streams"] if s["codec_type"] == "subtitle"]
+
+    if expected_subtitles is None:
+        expected_subtitles = subtitle_codecs(original)
+    if subtitle_codecs(finished) != expected_subtitles:
+        raise MuxIntegrityError("Subtitle track count or codecs differ from the requested output.")
+    if not preserve_audio and any(s["codec_type"] == "audio" for s in finished["streams"]):
+        raise MuxIntegrityError("Audio removal failed.")
     if preserve_audio:
         def audio_signature(metadata):
             return [

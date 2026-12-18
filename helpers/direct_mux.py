@@ -53,7 +53,11 @@ def media_key(name, subtitle=False, *, allow_yearless=False):
         title = re.sub(r"[. _(-]+(?:19|20)\d{2}[) ._-]*$", "", title)
         identifier = f"s{int(episode[1])}e{int(episode[2])}"
     else:
+        stem = re.sub(r"[()\[\]]", ".", stem)
         tags = RELEASE_DETAILS.search(stem)
+        extra = re.search(r"(?i)[. _-](?:rarbg|yts|yify|dvdrip|remux|10bit|hdr10|aac|h[. _-]?26[45]|amzn|dsnp)(?=$|[. _-])", stem)
+        if extra and (not tags or extra.start() < tags.start()):
+            tags = extra
         title_part = stem[:tags.start()] if tags else stem
         years = list(YEAR.finditer(title_part.replace("_", ".")))
         if not years:
@@ -103,6 +107,18 @@ def release_cut(name):
     return {cut for cut, pattern in CUT_PATTERNS.items() if re.search(pattern, normalized)}
 
 
+def similar_title(title, sub_title):
+    if re.findall(r"\d+", title) != re.findall(r"\d+", sub_title):
+        return False
+    differences = [i for i, (left, right) in enumerate(zip(title, sub_title)) if left != right]
+    transposed = (
+        len(title) == len(sub_title) and len(differences) == 2
+        and differences[1] == differences[0] + 1
+        and title[differences[0]:differences[1] + 1] == sub_title[differences[0]:differences[1] + 1][::-1]
+    )
+    return transposed or SequenceMatcher(None, title, sub_title, autojunk=False).ratio() >= 0.92
+
+
 def subtitle_candidates(video_key, video_name, subtitles, video_keys):
     if not video_key:
         return []
@@ -127,15 +143,14 @@ def subtitle_candidates(video_key, video_name, subtitles, video_keys):
             if len(known_years) < 2 and (identifier == "?" or identifier.isdigit()) and (sub_id == "?" or sub_id.isdigit()):
                 yearless.append(item)
         elif identifier.isdigit() and identifier == sub_id and min(len(title), len(sub_title)) >= 6:
-            if re.findall(r"\d+", title) != re.findall(r"\d+", sub_title):
+            if sub_key in video_keys or not similar_title(title, sub_title):
                 continue
-            differences = [i for i, (left, right) in enumerate(zip(title, sub_title)) if left != right]
-            transposed = (
-                len(title) == len(sub_title) and len(differences) == 2
-                and differences[1] == differences[0] + 1
-                and title[differences[0]:differences[1] + 1] == sub_title[differences[0]:differences[1] + 1][::-1]
-            )
-            if transposed or SequenceMatcher(None, title, sub_title, autojunk=False).ratio() >= 0.92:
+            # A typo must resolve to a single distinct movie in this range.
+            if not any(
+                key != video_key and key.endswith(":" + identifier)
+                and similar_title(key.rsplit(":", 1)[0], sub_title)
+                for key in video_keys
+            ):
                 fuzzy.append(item)
     return exact or yearless or fuzzy
 

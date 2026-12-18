@@ -2,7 +2,6 @@ import asyncio
 import logging
 import re
 import tempfile
-from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +14,7 @@ from pyromod.types import ListenerTypes
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from helpers.mux_integrity import MuxIntegrityError, verified_download
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases, release_cut
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
@@ -129,39 +128,20 @@ def batch_media_key(name, subtitle=False):
 
 
 def match_episodes(files, aliases=None):
-    groups = defaultdict(lambda: ([], []))
-    issues = []
+    eligible, issues = [], []
     for item in files:
-        _, name, is_subtitle = item
-        matches = EPISODE.findall(assume_season_one(name))
-        if len(matches) != 1 or EPISODE_RANGE.search(name):
+        name = item[1]
+        if len(EPISODE.findall(assume_season_one(name))) != 1 or EPISODE_RANGE.search(name):
             issues.append(f"Missing or ambiguous episode number · {name[:140]}")
             continue
-        season, episode = map(int, matches[0])
-        groups[season, episode][is_subtitle].append(item)
-    pairs = []
-    for (season, episode), (videos, subtitles) in sorted(groups.items()):
-        label = f"S{season:02d}E{episode:02d}"
-        if videos and len(subtitles) == 1:
-            subtitle = subtitles[0]
-            compatible = [video for video in videos if release_cut(video[1]) == release_cut(subtitle[1])]
-            if len(compatible) != len(videos):
-                issues.extend(f"Incompatible edition · {video[1][:140]}" for video in videos if video not in compatible)
-                videos = compatible
-            if not videos:
-                continue
-            if len(videos) == 1:
-                pairs.append((label, videos[0], subtitle))
-                continue
-            video_keys = {apply_title_alias(batch_media_key(video[1]), aliases or {}) for video in videos}
-            subtitle_key = apply_title_alias(batch_media_key(subtitle[1], subtitle=True), aliases or {})
-            if len(video_keys) == 1 and None not in video_keys and (
-                subtitle_key is None or subtitle_key in video_keys
-            ):
-                pairs.extend((label, video, subtitle) for video in videos)
-                continue
-        issues.append(f"{label} · {len(videos)} video(s), {len(subtitles)} subtitle file(s)")
-    return pairs, issues
+        eligible.append(item)
+    pairs, unmatched = match_direct_files(eligible, aliases or {})
+    labeled = []
+    for _, video, subtitle in pairs:
+        season, episode = map(int, EPISODE.search(assume_season_one(video[1])).groups())
+        labeled.append(((season, episode), video, subtitle))
+    labeled.sort(key=lambda pair: pair[0])
+    return [(f"S{s:02d}E{e:02d}", v, sub) for (s, e), v, sub in labeled], issues + unmatched
 
 
 def match_direct_files(files, aliases=None):
@@ -249,7 +229,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
             with tempfile.TemporaryDirectory(prefix="merge-batch-") as temp:
                 folder = Path(temp)
                 video_path = await retry_flood_wait(
-                    "batch-download", verified_download, client, video[0], file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
+                    "batch-download", verified_download, client, video[0], verify_video=True, file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
                     progress=stage_progress(progress_status, f"{label} · Downloading video…", unit="bytes", edit_interval=edit_interval),
                 )
                 await progress_status.edit(f"{label} · Downloading subtitles…")

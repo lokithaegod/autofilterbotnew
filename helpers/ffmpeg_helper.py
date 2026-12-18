@@ -77,6 +77,7 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
     if not set(remove_tracks).issubset(existing):
         return None
     kept = [index for index in existing if index not in remove_tracks]
+    expected_subtitles = []
     sub_track = 0
     for input_index, path in enumerate(file_list[1:], 1):
         for stream in (await probe_media(path))["streams"]:
@@ -87,11 +88,18 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
                 f"-metadata:s:s:{sub_track}", f"title={SUBTITLE_TITLE}",
                 f"-metadata:s:s:{sub_track}", "language=mal",
             ]
+            expected_subtitles.append(stream["codec_name"])
             sub_track += 1
     if not sub_track:
         return None
+    codecs = {s["index"]: s["codec_name"] for s in original["streams"] if s["codec_type"] == "subtitle"}
     for index in kept:
+        expected_subtitles.append(codecs[index])
         muxcmd += ["-map", f"0:{index}"]
+    for index, codec in enumerate(expected_subtitles):
+        if codec == "mov_text":
+            muxcmd += [f"-c:s:{index}", "srt"]
+            expected_subtitles[index] = "subrip"
     output = os.fspath(output_path) if output_path is not None else f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
     muxcmd += ["-disposition:s:0", "+default-forced"]
     for index in range(1, sub_track + len(kept)):
@@ -108,7 +116,7 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
                 *command, *source_args, *muxcmd, timeout=900, duration=duration,
                 progress=stage_progress(status, "Muxing subtitle tracks…" if not attempt else "Retrying mux…") if status else None,
             )
-            await validate_mux(filePath, output, original)
+            await validate_mux(filePath, output, original, expected_subtitles=expected_subtitles)
             verified = True
             return output
         except (ValueError, OSError, TimeoutError) as exc:

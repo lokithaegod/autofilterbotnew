@@ -13,7 +13,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
-from helpers.mux_integrity import verified_download
+from helpers.mux_integrity import MuxIntegrityError, check_video, verified_download
 from helpers.database import Database
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.ffmpeg_helper import MergeSubNew
@@ -449,8 +449,14 @@ async def download_post(client, post, folder, role):
     identity = media.file_unique_id
     if (identity and media.file_size and path.is_file() and marker.is_file()
             and marker.read_text() == identity and path.stat().st_size == media.file_size):
-        return str(path)
-    result = await verified_download(client, message, file_name=str(path))
+        if role != "video":
+            return str(path)
+        try:
+            await check_video(path)
+            return str(path)
+        except MuxIntegrityError:
+            marker.unlink(missing_ok=True)
+    result = await verified_download(client, message, file_name=str(path), verify_video=role == "video")
     if Path(result).stat().st_size > MAX_FILE_BYTES:
         raise FileTooLarge(f"The downloaded {role} exceeds 2 GB.")
     marker.write_text(identity or "")

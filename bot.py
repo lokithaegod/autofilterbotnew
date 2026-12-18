@@ -603,7 +603,7 @@ async def edit_media_tracks(c: Client, m: Message):
                     return
                 download = stage_progress(status, "Downloading the video…", unit="bytes")
                 path = await verified_download(
-                    c, source, file_name=str(folder / ("source" + extension)), progress=download,
+                    c, source, verify_video=True, file_name=str(folder / ("source" + extension)), progress=download,
                 )
                 original = await probe_media(path)
                 if not custom and not any(stream["codec_type"] == track_type for stream in original["streams"]):
@@ -618,6 +618,7 @@ async def edit_media_tracks(c: Client, m: Message):
                 await validate_mux(
                     path, output, original, preserve_audio=custom or track_type != "audio",
                     minimum_ratio=0.75 if custom else 0,
+                    expected_subtitles=[] if command == "removesubs" else None,
                 )
                 if output.stat().st_size > 2_000_000_000:
                     await status.edit("Finished file exceeds the 2 GB upload limit.")
