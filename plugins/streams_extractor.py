@@ -3,12 +3,12 @@ from pyrogram import Client
 from pyrogram.types import Message, CallbackQuery
 
 from pyrogram.errors import MessageNotModified
-from pyrogram.errors.rpc_error import UnknownError
 import asyncio
 from __init__ import LOGGER, gDict, queueDB
 import os
 from bot import delete_all
 from helpers.display_progress import Progress
+from helpers.mux_integrity import verified_download
 from helpers.ffmpeg_helper import extractAudios, extractSubtitles
 from helpers.uploader import uploadFiles
 
@@ -29,8 +29,8 @@ async def streamsExtractor(c: Client, cb:CallbackQuery ,media_mid, exAudios=Fals
         c_time = time.time()
         prog = Progress(cb.from_user.id, c, cb.message)
         progress=f"🚀 Downloading: `{media.file_name}`"
-        file_dl_path = await c.download_media(
-            message=media,
+        file_dl_path = await verified_download(
+            c, media,
             file_name=f"downloads/{str(cb.from_user.id)}/{str(omess.id)}/vid.mkv",  # fix for filename with single quote(') in name
             progress=prog.progress_for_pyrogram,
             progress_args=(progress, c_time),
@@ -40,13 +40,10 @@ async def streamsExtractor(c: Client, cb:CallbackQuery ,media_mid, exAudios=Fals
         await cb.message.edit(f"Downloaded Sucessfully ... `{media.file_name}`")
         LOGGER.info(f"Downloaded Sucessfully ... {media.file_name}")
         await asyncio.sleep(5)
-    except UnknownError as e:
-        LOGGER.info(e)
-        pass
     except Exception as downloadErr:
         LOGGER.info(f"Failed to download Error: {downloadErr}")
-        await cb.message.edit("Download Error")
-        await asyncio.sleep(4)
+        await cb.message.edit("Download verification failed. Extraction stopped.")
+        return
     await _hold.edit_text("Fetching data")
     await asyncio.sleep(3)
     if exAudios:

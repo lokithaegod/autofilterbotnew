@@ -14,7 +14,8 @@ from pyromod.exceptions import ListenerStopped, ListenerTimeout
 from pyromod.types import ListenerTypes
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail
+from helpers.mux_integrity import MuxIntegrityError, verified_download
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases, release_cut
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
@@ -124,10 +125,10 @@ def batch_media_key(name, subtitle=False):
     normalized = assume_season_one(name)
     if normalized == name and not EPISODE.search(name) and EPISODE_ONLY.search(name):
         return None
-    return media_key(normalized, subtitle)
+    return media_key(normalized, subtitle, allow_yearless=True)
 
 
-def match_episodes(files):
+def match_episodes(files, aliases=None):
     groups = defaultdict(lambda: ([], []))
     issues = []
     for item in files:
@@ -143,11 +144,17 @@ def match_episodes(files):
         label = f"S{season:02d}E{episode:02d}"
         if videos and len(subtitles) == 1:
             subtitle = subtitles[0]
+            compatible = [video for video in videos if release_cut(video[1]) == release_cut(subtitle[1])]
+            if len(compatible) != len(videos):
+                issues.extend(f"Incompatible edition · {video[1][:140]}" for video in videos if video not in compatible)
+                videos = compatible
+            if not videos:
+                continue
             if len(videos) == 1:
                 pairs.append((label, videos[0], subtitle))
                 continue
-            video_keys = {batch_media_key(video[1]) for video in videos}
-            subtitle_key = batch_media_key(subtitle[1], subtitle=True)
+            video_keys = {apply_title_alias(batch_media_key(video[1]), aliases or {}) for video in videos}
+            subtitle_key = apply_title_alias(batch_media_key(subtitle[1], subtitle=True), aliases or {})
             if len(video_keys) == 1 and None not in video_keys and (
                 subtitle_key is None or subtitle_key in video_keys
             ):
@@ -157,26 +164,31 @@ def match_episodes(files):
     return pairs, issues
 
 
-def match_direct_files(files):
-    groups = defaultdict(lambda: ([], []))
-    issues = []
+def match_direct_files(files, aliases=None):
+    aliases = load_title_aliases("trymoviesgsllery") if aliases is None else aliases
+    videos, subtitles, issues = [], [], []
     for item in files:
         message, name, is_subtitle = item
         media = message.video or message.document
-        key = batch_media_key(name, is_subtitle)
+        key = apply_title_alias(batch_media_key(name, is_subtitle), aliases)
         if (media.file_size or 0) > MAX_FILE_BYTES:
             issues.append(f"Over 2 GB · {name[:180]}")
         elif key is None:
-            issues.append(f"Missing title, year, or episode number · {name[:180]}")
+            issues.append(f"Missing title or ambiguous episode number · {name[:180]}")
         else:
-            groups[key][is_subtitle].append(item)
+            (subtitles if is_subtitle else videos).append((key, name, item))
     pairs = []
-    for videos, subtitles in groups.values():
-        if videos and len(subtitles) == 1:
-            pairs.extend((video[1][:100], video, subtitles[0]) for video in videos)
+    used = set()
+    video_keys = {key for key, _, _ in videos}
+    for key, name, video in videos:
+        matches = subtitle_candidates(key, name, subtitles, video_keys)
+        if len(matches) == 1:
+            pairs.append((name[:100], video, matches[0]))
+            used.add(id(matches[0]))
         else:
-            reason = "No matching video" if not videos else "No subtitle" if not subtitles else "Multiple subtitle matches"
-            issues.extend(f"{reason} · {item[1][:180]}" for item in [*videos, *subtitles])
+            reason = "No compatible subtitle" if not matches else "Multiple subtitle matches"
+            issues.append(f"{reason} · {name[:180]}")
+    issues.extend(f"No matched video · {name[:180]}" for _, name, item in subtitles if id(item) not in used)
     return pairs, issues
 
 
@@ -185,8 +197,9 @@ def match_private_batch(files):
     for item in files:
         name = item[1]
         (episodes if EPISODE.search(name) or EPISODE_ONLY.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
-    episode_pairs, episode_issues = match_episodes(episodes)
-    movie_pairs, movie_issues = match_direct_files(movies)
+    aliases = load_title_aliases("trymoviesgsllery")
+    episode_pairs, episode_issues = match_episodes(episodes, aliases)
+    movie_pairs, movie_issues = match_direct_files(movies, aliases)
     return episode_pairs + movie_pairs, episode_issues + movie_issues
 
 
@@ -236,12 +249,12 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
             with tempfile.TemporaryDirectory(prefix="merge-batch-") as temp:
                 folder = Path(temp)
                 video_path = await retry_flood_wait(
-                    "batch-download", client.download_media, video[0], file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
+                    "batch-download", verified_download, client, video[0], file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
                     progress=stage_progress(progress_status, f"{label} · Downloading video…", unit="bytes", edit_interval=edit_interval),
                 )
                 await progress_status.edit(f"{label} · Downloading subtitles…")
                 subtitle_path = await retry_flood_wait(
-                    "batch-download", client.download_media, subtitle[0], file_name=str(folder / f"sub{Path(subtitle[1]).suffix.lower()}"),
+                    "batch-download", verified_download, client, subtitle[0], file_name=str(folder / f"sub{Path(subtitle[1]).suffix.lower()}"),
                 )
                 if not video_path or not subtitle_path:
                     raise ValueError("Download failed.")
@@ -289,9 +302,10 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
                     logger.exception("Batch upload was not confirmed for %s", video[1])
                     failures.append(f"Check the destination before retrying · {video[1][:180]}")
                     continue
-        except Exception:
+        except Exception as exc:
             logger.exception("Batch episode failed (%s)", episode)
-            failures.append(video[1][:180])
+            reason = f" · {exc}" if isinstance(exc, MuxIntegrityError) else ""
+            failures.append(video[1][:180] + reason)
     unit = "files"
     await edit_mux_progress(status, f"Batch finished. Sent {len(pairs) - len(failures)} of {len(pairs)} {unit}.", final=True)
     if failures:
@@ -341,7 +355,7 @@ async def direct_batch_action(client, message, user, action):
         await send_batch_reply(message, "Open a direct batch with /dmmux first.")
         return
     if action == "review" and batch.stage in ("collect", "approve"):
-        pairs, issues = match_direct_files(batch.files.values())
+        pairs, issues = await asyncio.to_thread(match_direct_files, tuple(batch.files.values()))
         batch.pairs = pairs
         batch.stage = "reviewing" if pairs else "collect"
         lines = [f"{video[1][:180]} → {sub[1][:180]}" for _, video, sub in pairs]
@@ -432,7 +446,7 @@ async def batch_callback(client, callback, user):
         await callback.answer()
         await send_batch_reply(status, "Batch cancelled.")
     elif action == "review" and batch.stage == "collect":
-        pairs, issues = match_private_batch(batch.files.values())
+        pairs, issues = await asyncio.to_thread(match_private_batch, tuple(batch.files.values()))
         if not pairs:
             await callback.answer("No unambiguous pairs yet.", show_alert=True)
             if issues:

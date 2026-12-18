@@ -2,12 +2,13 @@ import asyncio
 import logging
 import re
 from pathlib import Path
+from difflib import SequenceMatcher
 
 from PIL import Image
 from pyrogram.errors import FloodWait, RPCError
 
 from config import Config
-from helpers.database import getUserMergeSettings
+from helpers.database import Database, getUserMergeSettings
 from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS
 
 
@@ -18,6 +19,7 @@ EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
 YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
 MOVIE_TITLE_ALIASES = {
+    ("ghandi", "1982"): "gandhi",
     ("qué tan lejos", "2006"): "que tan lejos",
     ("how much further", "2006"): "que tan lejos",
     ("el cuerpo", "2012"): "the body",
@@ -36,7 +38,7 @@ def normalize_title(title):
     return re.sub(r"[^\w]+|_", " ", title).strip()
 
 
-def media_key(name, subtitle=False):
+def media_key(name, subtitle=False, *, allow_yearless=False):
     stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
     stem = re.sub(r"(?i)^@(?:cine_budd_y|cc_links|cc)(?:[. _-]+|$)", "", stem)
     stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
@@ -57,13 +59,85 @@ def media_key(name, subtitle=False):
         if not years:
             title = normalize_title(re.split(r"(?i)[. _-]+msone(?:[. _-]|$)", title_part, maxsplit=1)[0])
             year = KNOWN_SUBTITLE_YEARS.get(title) if subtitle else None
-            return f"{title}:{year}" if year else None
+            return f"{title}:{year or '?'}" if title and (year or allow_yearless) else None
         year = years[-1]
         title = title_part[:year.start()]
         identifier = year[0]
     title = normalize_title(title)
     title = MOVIE_TITLE_ALIASES.get((title, identifier), title)
     return f"{title}:{identifier}" if title else None
+
+
+def load_title_aliases(source):
+    return {
+        (entry["scope"], entry["alias"]): entry["title"]
+        for entry in Database.mergebot.channel_mux_settings.find({"kind": "channel_title_alias", "source": source})
+    }
+
+
+def apply_title_alias(key, aliases):
+    if not key:
+        return None
+    title, identifier = key.rsplit(":", 1)
+    scope = "series" if identifier.startswith("s") else identifier
+    visited = []
+    while (scope, title) in aliases and title not in visited:
+        visited.append(title)
+        title = aliases[scope, title]
+    if title in visited:
+        title = min(visited[visited.index(title):])
+    return f"{title}:{identifier}"
+
+
+CUT_PATTERNS = {
+    "extended": r"\bextended\b",
+    "director": r"\bdirectors cut\b",
+    "theatrical": r"\btheatrical\b",
+    "unrated": r"\b(?:unrated|uncut)\b",
+    "final": r"\bfinal cut\b",
+}
+
+
+def release_cut(name):
+    normalized = normalize_title(name)
+    return {cut for cut, pattern in CUT_PATTERNS.items() if re.search(pattern, normalized)}
+
+
+def subtitle_candidates(video_key, video_name, subtitles, video_keys):
+    if not video_key:
+        return []
+    title, identifier = video_key.rsplit(":", 1)
+    video_cut = release_cut(video_name)
+    exact, yearless, fuzzy = [], [], []
+    for sub_key, sub_name, item in subtitles:
+        if not sub_key:
+            continue
+        sub_title, sub_id = sub_key.rsplit(":", 1)
+        if video_cut != release_cut(sub_name):
+            continue
+        if video_key == sub_key and identifier != "?":
+            exact.append(item)
+        elif title == sub_title and "?" in (identifier, sub_id):
+            known_years = {
+                year for key in video_keys
+                for name, year in [key.rsplit(":", 1)] if name == title and year.isdigit()
+            }
+            if sub_id.isdigit():
+                known_years.add(sub_id)
+            if len(known_years) < 2 and (identifier == "?" or identifier.isdigit()) and (sub_id == "?" or sub_id.isdigit()):
+                yearless.append(item)
+        elif identifier.isdigit() and identifier == sub_id and min(len(title), len(sub_title)) >= 6:
+            if re.findall(r"\d+", title) != re.findall(r"\d+", sub_title):
+                continue
+            differences = [i for i, (left, right) in enumerate(zip(title, sub_title)) if left != right]
+            transposed = (
+                len(title) == len(sub_title) and len(differences) == 2
+                and differences[1] == differences[0] + 1
+                and title[differences[0]:differences[1] + 1] == sub_title[differences[0]:differences[1] + 1][::-1]
+            )
+            if transposed or SequenceMatcher(None, title, sub_title, autojunk=False).ratio() >= 0.92:
+                fuzzy.append(item)
+    return exact or yearless or fuzzy
 
 
 async def owner_thumbnail(client, folder):

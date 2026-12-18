@@ -16,6 +16,7 @@ from bot import (
 from config import Config
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
+from helpers.mux_integrity import verified_download
 from helpers.display_progress import Progress, edit_mux_progress
 from helpers.ffmpeg_helper import MergeSubNew, take_screen_shot
 from helpers.rclone_upload import rclone_driver, rclone_upload
@@ -62,8 +63,8 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         try:
             c_time = time.time()
             prog = Progress(cb.from_user.id, c, cb.message)
-            file_dl_path = await c.download_media(
-                message=media,
+            file_dl_path = await verified_download(
+                c, media,
                 file_name=f"downloads/{str(cb.from_user.id)}/{str(i.id)}/{tmpFileName}",
                 progress=prog.progress_for_pyrogram,
                 progress_args=(f"🚀 Downloading: `{media.file_name}`", c_time,f"\n**Downloading: {n}/{all}**"),
@@ -76,21 +77,22 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             await asyncio.sleep(5)
         except Exception as downloadErr:
             LOGGER.warning(f"Failed to download Error: {downloadErr}")
-            queueDB.get(cb.from_user.id)["subtitles"].remove(i.id)
-            await edit_mux_progress(cb.message, "❗File Skipped!")
-            await asyncio.sleep(4)
-            await cb.message.delete(True)
-            continue
+            await edit_mux_progress(cb.message, "Download verification failed. Muxing stopped.", final=True)
+            return
         vid_list.append(f"{file_dl_path}")
 
-    subbed_video = await MergeSubNew(
-        filePath=vid_list[0],
-        subPath=vid_list[1],
-        user_id=cb.from_user.id,
-        file_list=vid_list,
-        remove_tracks=remove_tracks,
-        status=cb.message,
-    )
+    try:
+        subbed_video = await MergeSubNew(
+            filePath=vid_list[0],
+            subPath=vid_list[1],
+            user_id=cb.from_user.id,
+            file_list=vid_list,
+            remove_tracks=remove_tracks,
+            status=cb.message,
+        )
+    except (ValueError, OSError, TimeoutError) as error:
+        LOGGER.warning("Manual subtitle mux failed: %s", error)
+        subbed_video = None
     _cache = list()
     if subbed_video is None:
         await edit_mux_progress(cb.message, "❌ Failed to add subs video !")

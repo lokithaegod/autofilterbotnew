@@ -13,8 +13,9 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
+from helpers.mux_integrity import verified_download
 from helpers.database import Database
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
@@ -60,7 +61,7 @@ def channel_media(message):
     post_id = f"{message.chat.id}:file:{identity}" if identity else f"{message.chat.id}:{message.id}"
     return {
         "_id": post_id, "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
-        "name": name, "subtitle": subtitle, "key": media_key(name, subtitle),
+        "name": name, "subtitle": subtitle, "key": media_key(name, subtitle, allow_yearless=True),
         "state": "oversized" if (media.file_size or 0) > MAX_FILE_BYTES else "pending",
         "attempts": 0,
     }
@@ -147,31 +148,21 @@ def existing_video(video):
 
 
 def match_range(candidates):
-    aliases = {
-        (entry["scope"], entry["alias"]): entry["title"]
-        for entry in settings.find({"kind": "channel_title_alias", "source": SOURCE})
-    }
+    candidates = list(candidates)
+    aliases = load_title_aliases(SOURCE)
     for post in candidates:
-        if post["key"]:
-            title, identifier = post["key"].rsplit(":", 1)
-            scope = identifier if identifier.isdigit() else "series"
-            visited = []
-            while (scope, title) in aliases and title not in visited:
-                visited.append(title)
-                title = aliases[scope, title]
-            if title in visited:
-                title = min(visited[visited.index(title):])
-            post["key"] = f"{title}:{identifier}"
-    subtitles = {}
-    for post in candidates:
-        if post["subtitle"] and post["key"] and post["state"] != "oversized":
-            subtitles.setdefault(post["key"], []).append(post)
+        post["key"] = apply_title_alias(post["key"], aliases)
+    subtitles = [
+        (post["key"], post["name"], post) for post in candidates
+        if post["subtitle"] and post["key"] and post["state"] != "oversized"
+    ]
+    video_keys = {post["key"] for post in candidates if not post["subtitle"] and post["key"]}
     pairs = []
     skipped = []
     for video in sorted(candidates, key=lambda post: post["message_id"]):
         if video["subtitle"]:
             continue
-        matches = subtitles.get(video["key"], [])
+        matches = subtitle_candidates(video["key"], video["name"], subtitles, video_keys)
         existing = existing_video(video)
         if video["state"] == "oversized":
             reason = "over 2 GB"
@@ -269,32 +260,44 @@ async def save_title_alias(message, user_id, value):
     if user_id != int(Config.OWNER):
         await paced_send(chat_id, message.reply_text, "Only the owner can add title aliases.")
         return
-    parts = [part.strip() for part in value.split("|")]
-    if len(parts) != 3:
-        await paced_send(chat_id, message.reply_text, ALIAS_USAGE)
+    lines = [line for line in value.splitlines() if line.strip()]
+    if not lines or len(lines) > 50:
+        await paced_send(chat_id, message.reply_text, ALIAS_USAGE + " Send at most 50 lines.")
         return
-    scope, alternate, matching = parts
-    scope = scope.casefold()
-    if (scope != "series" and not re.fullmatch(r"(?:19|20)[0-9]{2}", scope)
-            or any(not title or len(title) > 160 for title in (alternate, matching))):
-        await paced_send(chat_id, message.reply_text, ALIAS_USAGE)
-        return
-    identifier = "s1e1" if scope == "series" else scope
-    suffix = "S01E01" if scope == "series" else scope
-    keys = [media_key(f"{title}.{suffix}.mkv") for title in (alternate, matching)]
-    if any(not key or key.rsplit(":", 1)[1] != identifier for key in keys):
-        await paced_send(chat_id, message.reply_text, "Use plain titles without release tags or episode numbers.")
-        return
-    alias, title = (key.rsplit(":", 1)[0] for key in keys)
-    if alias == title:
-        await paced_send(chat_id, message.reply_text, "These titles already match.")
-        return
-    entry = {"kind": "channel_title_alias", "source": SOURCE, "scope": scope, "alias": alias, "title": title}
-    await asyncio.to_thread(
-        settings.update_one, {"_id": f"{SOURCE}:title-alias:{scope}:{alias}"},
-        {"$set": entry}, upsert=True,
-    )
-    await paced_send(chat_id, message.reply_text, "Alias saved. Submit the range again to review the new matches.")
+    entries = {}
+    for number, line in enumerate(lines, 1):
+        parts = [part.strip() for part in line.split("|")]
+        if len(parts) != 3:
+            await paced_send(chat_id, message.reply_text, f"Line {number} is invalid. " + ALIAS_USAGE)
+            return
+        scope, alternate, matching = parts
+        scope = scope.casefold()
+        if (scope != "series" and not re.fullmatch(r"(?:19|20)[0-9]{2}", scope)
+                or any(not title or len(title) > 160 for title in (alternate, matching))):
+            await paced_send(chat_id, message.reply_text, f"Line {number} is invalid. " + ALIAS_USAGE)
+            return
+        identifier = "s1e1" if scope == "series" else scope
+        suffix = "S01E01" if scope == "series" else scope
+        keys = [media_key(f"{title}.{suffix}.mkv") for title in (alternate, matching)]
+        if any(not key or key.rsplit(":", 1)[1] != identifier for key in keys):
+            await paced_send(chat_id, message.reply_text, f"Line {number}: use plain titles without release tags or episode numbers.")
+            return
+        alias, title = (key.rsplit(":", 1)[0] for key in keys)
+        if alias != title:
+            entries[scope, alias] = title
+    if entries:
+        from pymongo import UpdateOne
+
+        await asyncio.to_thread(settings.bulk_write, [
+            UpdateOne(
+                {"_id": f"{SOURCE}:title-alias:{scope}:{alias}"},
+                {"$set": {"kind": "channel_title_alias", "source": SOURCE,
+                          "scope": scope, "alias": alias, "title": title}},
+                upsert=True,
+            )
+            for (scope, alias), title in entries.items()
+        ])
+    await paced_send(chat_id, message.reply_text, f"Saved {len(entries)} alias(es). Submit the range again to review matches.")
 
 
 @Client.on_message(filters.private & filters.command("channelmux"))
@@ -305,7 +308,8 @@ async def channel_mux_command(client, message):
         return
     args = message.command[1:]
     if args[:1] == ["alias"]:
-        await save_title_alias(message, user.id, " ".join(args[1:]))
+        parts = message.text.split(maxsplit=2)
+        await save_title_alias(message, user.id, parts[2] if len(parts) > 2 else "")
         return
     if args[:1] == ["range"]:
         await review_range(client, message, args[1:])
@@ -431,10 +435,6 @@ class FileTooLarge(ValueError):
 async def download_post(client, post, folder, role):
     path = folder / (f"{role}-{post['message_id']}" + Path(post["name"]).suffix.lower())
     marker = folder / f"{role}-{post['message_id']}.ready"
-    if path.is_file() and marker.is_file():
-        if path.stat().st_size > MAX_FILE_BYTES:
-            raise FileTooLarge(f"The cached {role} exceeds 2 GB.")
-        return str(path)
     # Resolve the public username so a cold session can fetch the channel.
     message = await client.get_messages(SOURCE, post["message_id"])
     if message.empty:
@@ -446,17 +446,15 @@ async def download_post(client, post, folder, role):
         raise ValueError("The source post no longer contains a video or document.")
     if (media.file_size or 0) > MAX_FILE_BYTES:
         raise FileTooLarge(f"The source {role} exceeds 2 GB.")
-    partial = path.with_name(path.name + ".partial")
-    result = await client.download_media(
-        message, file_name=str(partial),
-    )
-    if not result:
-        raise ValueError("The source download failed.")
+    identity = media.file_unique_id
+    if (identity and media.file_size and path.is_file() and marker.is_file()
+            and marker.read_text() == identity and path.stat().st_size == media.file_size):
+        return str(path)
+    result = await verified_download(client, message, file_name=str(path))
     if Path(result).stat().st_size > MAX_FILE_BYTES:
         raise FileTooLarge(f"The downloaded {role} exceeds 2 GB.")
-    Path(result).replace(path)
-    marker.touch()
-    return str(path)
+    marker.write_text(identity or "")
+    return result
 
 
 async def save_cooldown(error):

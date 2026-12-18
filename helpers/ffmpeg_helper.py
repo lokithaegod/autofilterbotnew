@@ -4,13 +4,15 @@ import shutil
 import os
 import time
 import ffmpeg
+from pathlib import Path
 from pyrogram.types import CallbackQuery
 from config import Config
 from pyrogram.types import Message
 from __init__ import LOGGER
 from helpers.utils import get_path_size
 from helpers.display_progress import stage_progress
-from helpers.subtitle_preview import MissingPacketTimestamp, media_command, media_duration
+from helpers.subtitle_preview import media_command, media_duration
+from helpers.mux_integrity import MuxIntegrityError, probe_media, validate_mux
 
 
 async def MergeVideo(input_file: str, user_id: int, message: Message, format_: str, duration=None):
@@ -67,19 +69,17 @@ async def MergeSub(filePath: str, subPath: str, user_id):
 async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None):
     from helpers.subtitle_preview import SUBTITLE_TITLE
 
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
     inputs = [arg for path in file_list for arg in ("-i", path)]
     muxcmd = ["-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
-    existing = [
-        stream["index"] for stream in ffmpeg.probe(filename=filePath)["streams"]
-        if stream["codec_type"] == "subtitle"
-    ]
+    original = await probe_media(filePath)
+    existing = [stream["index"] for stream in original["streams"] if stream["codec_type"] == "subtitle"]
     if not set(remove_tracks).issubset(existing):
         return None
     kept = [index for index in existing if index not in remove_tracks]
     sub_track = 0
     for input_index, path in enumerate(file_list[1:], 1):
-        for stream in ffmpeg.probe(filename=path)["streams"]:
+        for stream in (await probe_media(path))["streams"]:
             if stream["codec_type"] != "subtitle":
                 continue
             muxcmd += [
@@ -97,24 +97,28 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
     for index in range(1, sub_track + len(kept)):
         muxcmd += [f"-disposition:s:{index}", "-default"]
     muxcmd.append(output)
-    try:
-        duration = await media_duration(filePath)
+    duration = await media_duration(filePath)
+    for attempt in range(2):
+        verified = False
         try:
-            await media_command(
-                *command, *inputs, *muxcmd, timeout=900, duration=duration,
-                progress=stage_progress(status, "Muxing subtitle tracks…") if status else None,
-            )
-        except MissingPacketTimestamp:
-            retry_inputs = [
+            source_args = inputs if not attempt else [
                 arg for path in file_list for arg in ("-fflags", "+genpts", "-i", path)
             ]
             await media_command(
-                *command, *retry_inputs, *muxcmd, timeout=900, duration=duration,
-                progress=stage_progress(status, "Retrying mux with generated timestamps…") if status else None,
+                *command, *source_args, *muxcmd, timeout=900, duration=duration,
+                progress=stage_progress(status, "Muxing subtitle tracks…" if not attempt else "Retrying mux…") if status else None,
             )
-    except (ValueError, OSError, TimeoutError):
-        return None
-    return output
+            await validate_mux(filePath, output, original)
+            verified = True
+            return output
+        except (ValueError, OSError, TimeoutError) as exc:
+            LOGGER.warning("Mux attempt %s failed validation or processing: %s", attempt + 1, exc)
+            if attempt:
+                raise MuxIntegrityError(f"Mux validation failed: {exc}") from exc
+        finally:
+            if not verified:
+                Path(output).unlink(missing_ok=True)
+
 
 
 async def MergeAudio(videoPath: str, files_list: list, user_id, status=None):

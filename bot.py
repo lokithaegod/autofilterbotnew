@@ -50,8 +50,9 @@ from __init__ import (
 )
 from config import Config
 from helpers import database
+from helpers.mux_integrity import probe_media, validate_mux, verified_download
 from helpers.display_progress import edit_mux_progress, stage_progress
-from helpers.telegram_flood import retry_flood_wait
+from helpers.telegram_flood import paced_send, retry_flood_wait
 from helpers.media_cleanup import daily_media_cleanup, media_job
 from helpers.subtitle_preview import media_command, media_duration
 from helpers.utils import UserSettings, get_readable_file_size, get_readable_time
@@ -70,6 +71,7 @@ BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
     BotCommand("batchsubs", "Mux movies or episodes with matching subtitles"),
     BotCommand("removesubs", "Reply to a video to remove embedded subtitles"),
+    BotCommand("removeaudio", "Reply to a video to remove embedded audio"),
     BotCommand("extract", "Reply to a video to extract audio or subtitles"),
     BotCommand("settings", "Choose a media mode"),
     BotCommand("login", "Sign in with the bot password"),
@@ -94,7 +96,8 @@ class MergeBot(Client):
             self.set_bot_commands(
                 [*BOT_MENU, BotCommand("dmmux", "Mux private batches to Muxed files"),
                  BotCommand("channelmux", "Control automatic channel muxing"),
-                 BotCommand("cancelall", "Stop active muxes")],
+                 BotCommand("cancelall", "Stop active muxes"),
+                 BotCommand("ffmpeg", "Apply stream-copy metadata options")],
                 scope=BotCommandScopeChat(chat_id=int(Config.OWNER)),
             )
         except Exception:
@@ -544,73 +547,102 @@ async def photo_handler(c: Client, m: Message):
     del user
 
 
-subtitle_removals = set()
+track_edits = set()
 
 
-@mergeApp.on_message(filters.command(["removesubs"]) & filters.private)
+@mergeApp.on_message(filters.command(["removesubs", "removeaudio", "ffmpeg"]) & filters.private)
 @media_job
-async def remove_subtitle_tracks(c: Client, m: Message):
+async def edit_media_tracks(c: Client, m: Message):
     user_id = m.from_user.id
     user = UserSettings(uid=user_id, name=m.from_user.first_name)
-    if user_id != int(Config.OWNER) and not user.allowed:
+    owner = user_id == int(Config.OWNER)
+    if user.banned or (not owner and not user.allowed):
         await m.reply("Use /login with the bot password first.")
         return
+    command = m.command[0].lower()
+    custom = command == "ffmpeg"
+    if custom and not owner:
+        await m.reply("Only the owner can use /ffmpeg.")
+        return
+    track_type = "audio" if command == "removeaudio" else "subtitle"
+    stream_type = "a" if track_type == "audio" else "s"
+    options = ["-map", f"-0:{stream_type}"]
+    label = f"Removing embedded {track_type} tracks"
+    suffix = f".no-{track_type}"
+    if custom:
+        options = parse_copy_options(m.command[1:])
+        if options is None:
+            await m.reply(
+                'Reply to an MKV or MP4 with /ffmpeg -metadata "title=New title". '
+                'Supported options are -metadata title=… or comment=…, -map_metadata -1, and -map_chapters -1.'
+            )
+            return
+        label, suffix = "Applying stream-copy options", ".custom"
     source = m.reply_to_message
     media = (source.video or source.document) if source else None
     filename = Path(media.file_name or "video.mp4").name if media else ""
     extension = Path(filename).suffix.lower()
     if not media or extension not in (".mkv", ".mp4"):
-        await m.reply("Reply to an MKV or MP4 with /removesubs.")
+        await m.reply("Reply to an MKV or MP4 with this command.")
         return
     if not media.file_size or media.file_size > 2_000_000_000:
         await m.reply("Choose a video under 2,000 MB.")
         return
-    if user_id in subtitle_removals:
-        await m.reply("A subtitle removal is already running.")
+    if user_id in track_edits:
+        await m.reply("A media edit is already running.")
         return
-    subtitle_removals.add(user_id)
+    track_edits.add(user_id)
     status = None
     try:
         status = await m.reply("Downloading the video…")
         async with asyncio.timeout(60 * 60):
-            with tempfile.TemporaryDirectory(prefix="merge-remove-subs-") as directory:
+            with tempfile.TemporaryDirectory(prefix="merge-track-edit-") as directory:
                 folder = Path(directory)
                 if shutil.disk_usage(folder).free < 2 * media.file_size:
                     await status.edit("There is too little free storage for this video.")
                     return
                 download = stage_progress(status, "Downloading the video…", unit="bytes")
-                await download(0, media.file_size)
-                path = await c.download_media(
-                    source, file_name=str(folder / ("source" + extension)), progress=download,
+                path = await verified_download(
+                    c, source, file_name=str(folder / ("source" + extension)), progress=download,
                 )
-                if not path:
-                    await status.edit("Could not download the video.")
+                original = await probe_media(path)
+                if not custom and not any(stream["codec_type"] == track_type for stream in original["streams"]):
+                    await status.edit(f"This file has no embedded {track_type} tracks.")
                     return
-                tracks = await media_command(
-                    "ffprobe", "-v", "error", "-select_streams", "s",
-                    "-show_entries", "stream=index", "-of", "csv=p=0", path,
-                )
-                if not tracks.strip():
-                    await status.edit("This file has no embedded subtitle tracks. Burned-in text is part of the picture.")
-                    return
-                output = folder / (Path(filename).stem[:150] + ".no-subs" + extension)
-                await status.edit("Removing embedded subtitle tracks…")
+                output = folder / (Path(filename).stem[:150] + suffix + extension)
                 await media_command(
-                    "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0",
-                    "-map", "-0:s", "-c", "copy", str(output), timeout=900,
-                    progress=stage_progress(status, "Removing embedded subtitle tracks…"),
-                    duration=await media_duration(path),
+                    "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0",
+                    *options, "-c", "copy", str(output), timeout=900,
+                    progress=stage_progress(status, label + "…"), duration=await media_duration(path),
                 )
-                await status.edit("Uploading the video without subtitle tracks…")
-                upload = stage_progress(status, "Uploading the video without subtitle tracks…", unit="bytes")
-                await upload(0, output.stat().st_size)
-                await m.reply_document(str(output), progress=upload)
-        await status.edit("Done. Embedded subtitles removed.")
-    except (ValueError, OSError, TimeoutError, RPCError):
+                await validate_mux(
+                    path, output, original, preserve_audio=custom or track_type != "audio",
+                    minimum_ratio=0.75 if custom else 0,
+                )
+                if output.stat().st_size > 2_000_000_000:
+                    await status.edit("Finished file exceeds the 2 GB upload limit.")
+                    return
+                upload = stage_progress(status, "Uploading the verified video…", unit="bytes")
+                await paced_send(m.chat.id, m.reply_document, str(output), media=True, progress=upload)
+        await status.edit("Done. Verified video uploaded.")
+    except (ValueError, OSError, TimeoutError, RPCError) as exc:
+        LOGGER.warning("Media edit failed: %s", exc)
         if status:
-            await status.edit("Subtitle removal failed. Try again or use a smaller video.")
+            await status.edit("Media edit failed. Check the bot log for the processing error.")
     finally:
-        subtitle_removals.discard(user_id)
+        track_edits.discard(user_id)
+
+
+def parse_copy_options(args):
+    if not args or len(args) % 2 or len(args) > 12:
+        return None
+    for option, value in zip(args[::2], args[1::2]):
+        if option in ("-map_metadata", "-map_chapters") and value == "-1":
+            continue
+        key, separator, text = value.partition("=")
+        if option != "-metadata" or key not in ("title", "comment") or not separator or len(text) > 200 or not text.isprintable():
+            return None
+    return args
 
 
 @mergeApp.on_message(filters.command(["extract"]) & filters.private)
