@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"github.com/amarnathcjd/gogram"
 	"slices"
 	"strings"
 	"time"
@@ -23,60 +25,86 @@ func accountRequest(ctx context.Context, client *telegram.Client, req interface{
 
 // accountDialogs caches access hashes for private channels without using the
 // library's unbounded dialog pagination or storing account details on disk.
-func accountDialogs(ctx context.Context, client *telegram.Client) error {
+func accountDialogs(ctx context.Context, client *telegram.Client, resolved func() bool) error {
 	for _, folder := range []int32{0, 1} {
-		req := &telegram.MessagesGetDialogsParams{OffsetPeer: &telegram.InputPeerEmpty{}, Limit: 100, FolderID: folder}
+		req := &telegram.MessagesGetDialogsParams{OffsetPeer: &telegram.InputPeerEmpty{}, Limit: 100, FolderID: folder, ExcludePinned: false}
 		for {
 			result, err := accountRequest(ctx, client, req)
 			if err != nil {
-				return err
+				var rpc *gogram.ErrResponseCode
+				switch {
+				case errors.Is(err, context.Canceled):
+					return fmt.Errorf("request canceled")
+				case errors.Is(err, context.DeadlineExceeded):
+					return fmt.Errorf("Telegram did not respond before the request timed out")
+				case errors.As(err, &rpc):
+					return fmt.Errorf("Telegram rejected the folder %d request with RPC code %d", folder, rpc.Code)
+				default:
+					return fmt.Errorf("Telegram did not return the requested dialogs for folder %d", folder)
+				}
 			}
 			var dialogs []telegram.Dialog
 			var messages []telegram.Message
 			switch page := result.(type) {
 			case *telegram.MessagesDialogsObj:
 				client.Cache.UpdatePeersToCache(page.Users, page.Chats)
-				dialogs, messages = page.Dialogs, page.Messages
+				if resolved() {
+					return nil
+				}
+				// Telegram returned the entire folder.
 			case *telegram.MessagesDialogsSlice:
 				client.Cache.UpdatePeersToCache(page.Users, page.Chats)
 				dialogs, messages = page.Dialogs, page.Messages
+				if resolved() {
+					return nil
+				}
+			case *telegram.MessagesDialogsNotModified:
+				// No additional dialogs.
 			default:
 				return fmt.Errorf("unexpected Telegram dialog response")
 			}
-			if len(dialogs) < int(req.Limit) {
+			if len(dialogs) == 0 {
 				break
 			}
-			last, ok := dialogs[len(dialogs)-1].(*telegram.DialogObj)
-			if !ok {
-				return fmt.Errorf("could not page Telegram dialogs")
+			if !advanceAccountDialogCursor(client, req, dialogs, messages) {
+				break
 			}
-			peer, err := client.ResolvePeer(last.Peer)
-			if err != nil {
-				return err
-			}
-			var date int32
-			for _, item := range messages {
-				switch msg := item.(type) {
-				case *telegram.MessageObj:
-					if msg.ID == last.TopMessage && client.GetPeerID(msg.PeerID) == client.GetPeerID(last.Peer) {
-						date = msg.Date
-					}
-				case *telegram.MessageService:
-					if msg.ID == last.TopMessage && client.GetPeerID(msg.PeerID) == client.GetPeerID(last.Peer) {
-						date = msg.Date
-					}
-				}
-				if date != 0 {
-					break
-				}
-			}
-			if date == 0 || req.OffsetID == last.TopMessage && req.OffsetDate == date && client.GetPeerID(req.OffsetPeer) == client.GetPeerID(peer) {
-				return fmt.Errorf("Telegram dialog cursor did not advance")
-			}
-			req.OffsetID, req.OffsetDate, req.OffsetPeer = last.TopMessage, date, peer
+			req.ExcludePinned = true
 		}
 	}
 	return nil
+}
+
+func advanceAccountDialogCursor(client *telegram.Client, req *telegram.MessagesGetDialogsParams, dialogs []telegram.Dialog, messages []telegram.Message) bool {
+	for i := len(dialogs) - 1; i >= 0; i-- {
+		d, ok := dialogs[i].(*telegram.DialogObj)
+		if !ok || d.Pinned {
+			continue
+		}
+		for _, item := range messages {
+			var id, date int32
+			var peer telegram.Peer
+			switch msg := item.(type) {
+			case *telegram.MessageObj:
+				id, date, peer = msg.ID, msg.Date, msg.PeerID
+			case *telegram.MessageService:
+				id, date, peer = msg.ID, msg.Date, msg.PeerID
+			}
+			if id != d.TopMessage || date == 0 || peer == nil || fmt.Sprintf("%T", peer) != fmt.Sprintf("%T", d.Peer) || client.GetPeerID(peer) != client.GetPeerID(d.Peer) {
+				continue
+			}
+			input, err := client.ResolvePeer(d.Peer)
+			if err != nil {
+				continue
+			}
+			if req.OffsetID == id && req.OffsetDate == date && client.GetPeerID(req.OffsetPeer) == client.GetPeerID(input) {
+				return false
+			}
+			req.OffsetPeer, req.OffsetID, req.OffsetDate = input, id, date
+			return true
+		}
+	}
+	return false
 }
 
 type accountPostKey struct {
