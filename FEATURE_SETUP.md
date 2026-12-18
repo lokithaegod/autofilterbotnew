@@ -58,3 +58,17 @@ For an existing range, use `/forwardfiles @destination <first-link> <last-link>`
 Use `/forwardstatus` for confirmed progress and `/forwardstop` to stop the copy.
 The stop message gives the next source post ID for a manual restart. Run the
 history copy first if you want old posts before enabling a live route.
+
+### Forward using your Telegram account
+
+Set `APP_ID`, `APP_HASH`, and `FORWARD_ACCOUNT_SESSION` in your bot host's
+secret environment. The last value is a gogram string session for your
+Telegram user account. Only the bot admin with that same Telegram user ID
+can run the command. Keep the session out of chat and source control.
+
+In the bot's private chat, use
+`/forwardaccount @destination <first-post-link> [last-post-link]`.
+One request can cover up to 100 IDs. The account must be able to open the
+source and post to the destination. It does not need to add the bot to the
+source. This runs a one-time native Telegram forward and honors Telegram's
+forwarding restrictions.

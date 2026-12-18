@@ -90,6 +90,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCommand("broadcast", Broadcast), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("index", CmdIndex), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("forwardfiles", ForwardFiles), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCommand("forwardaccount", ForwardAccount), commandHandlerGroup)
 	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"forwardstatus", "forwardstop"}, ForwardBatchControl), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("autoforward", ManageAutoForward), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.All, AutoForwardPost).SetAllowChannel(true), forwardHandlerGroup)
