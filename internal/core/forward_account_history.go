@@ -303,7 +303,7 @@ func accountSend(ctx context.Context, client *telegram.Client, source, destinati
 	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("account-forward/%d/%d/%d/%d", owner, source.ChannelID, destination.ChannelID, id)))
 	randomID := int64(binary.LittleEndian.Uint64(fingerprint[:8]))
 	response, err := accountRequest(ctx, client, &telegram.MessagesForwardMessagesParams{
-		FromPeer: source, ToPeer: destination, ID: []int32{id}, RandomID: []int64{randomID}, Silent: true,
+		FromPeer: source, ToPeer: destination, ID: []int32{id}, RandomID: []int64{randomID}, Silent: true, DropAuthor: true,
 	})
 	if err != nil {
 		return err
