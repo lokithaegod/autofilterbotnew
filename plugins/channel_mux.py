@@ -317,8 +317,16 @@ async def channel_mux_command(client, message):
     if len(args) == 2 and args[0] != "retry":
         await review_range(client, message, args)
         return
-    if user.id != int(Config.OWNER) and (args == ["off"] or args[:1] == ["retry"]):
-        await paced_send(message.chat.id, message.reply_text, "Only the owner can pause channel muxing or retry failed jobs.")
+    if args == ["cancel"]:
+        await pause_and_stop_channel_mux(client, clear_reviews=False)
+        await paced_send(
+            message.chat.id, message.reply_text,
+            "Channel muxing stopped and paused. Queued jobs are saved. "
+            "Check interrupted uploads before asking the owner to retry.",
+        )
+        return
+    if user.id != int(Config.OWNER) and args[:1] == ["retry"]:
+        await paced_send(message.chat.id, message.reply_text, "Only the owner can retry failed jobs.")
         return
     if args in (["on"], ["off"]):
         enabled = args[0] == "on"
@@ -341,7 +349,7 @@ async def channel_mux_command(client, message):
         await paced_send(message.chat.id, message.reply_text, "Video queued again." if result.modified_count else "No failed or interrupted job with that post ID.")
         return
     if args:
-        await paced_send(message.chat.id, message.reply_text, "Use /channelmux on, /channelmux off, /channelmux range, or /channelmux.")
+        await paced_send(message.chat.id, message.reply_text, "Use /channelmux on, /channelmux off, /channelmux cancel, /channelmux range, or /channelmux.")
         return
     await paced_send(
         message.chat.id, message.reply_text, await asyncio.to_thread(range_progress, user.id),
@@ -383,6 +391,7 @@ def range_progress(user_id):
     status = "enabled" if queue.get("range_enabled") else "paused"
     lines = [
         f"{heading} · queue {status}",
+        "/channelmux on resumes · /channelmux off pauses after this job · /channelmux cancel stops now",
         f"{bar}  {delivered}/{total} delivered",
         f"Completed: {delivered} · Remaining: {total - delivered}",
         f"Waiting: {waiting} · In progress: {len(current)} · Need review: {len(review)}",
@@ -559,17 +568,18 @@ async def channel_mux_worker(client):
         await asyncio.sleep(15)
 
 
-async def pause_and_stop_channel_mux(client):
+async def pause_and_stop_channel_mux(client, *, clear_reviews=True):
     async with range_lock(client):
-        range_reviews(client).clear()
+        if clear_reviews:
+            range_reviews(client).clear()
         await asyncio.to_thread(
             settings.update_one, {"_id": SOURCE},
             {"$set": {"automation_enabled": False, "range_enabled": False}}, upsert=True,
         )
-    worker = getattr(client, "channel_mux_task", None)
-    if worker is not None:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
-        if client.channel_mux_task is not worker:
-            return
-    client.channel_mux_task = asyncio.create_task(channel_mux_worker(client))
+        worker = getattr(client, "channel_mux_task", None)
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            if client.channel_mux_task is not worker:
+                return
+        client.channel_mux_task = asyncio.create_task(channel_mux_worker(client))
