@@ -1,19 +1,17 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 	"github.com/amarnathcjd/gogram/telegram"
 )
-
-var accountForwardRunning atomic.Bool
 
 // ForwardAccount forwards a limited range through Telegram as the session owner.
 func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
@@ -24,22 +22,23 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	reply := func(text string) error { _, err := msg.Reply(bot, text, nil); return err }
 	args := strings.Fields(msg.Text)
 	if len(args) != 3 && len(args) != 4 {
-		return reply("Use /forwardaccount <destination @username or -100 ID> <first post link> [last post link].")
+		return reply("Use /forwardaccount <destination> <first post link> [last post link], or /forwardaccount <destination> all <last post link>.")
 	}
-	first, err := forwardingPostLink(args[2])
+	wholeChannel := len(args) == 4 && args[2] == "all"
+	firstLink := args[2]
+	if wholeChannel {
+		firstLink = args[3]
+	}
+	first, err := forwardingPostLink(firstLink)
 	if err != nil {
 		return reply("Use a valid Telegram source post link.")
 	}
 	last := first
-	if len(args) == 4 {
+	if len(args) == 4 && !wholeChannel {
 		last, err = forwardingPostLink(args[3])
 		if err != nil || last.MessageId < first.MessageId {
 			return reply("Use a valid last post link at or after the first post.")
 		}
-	}
-	const maxPosts = 100
-	if last.MessageId-first.MessageId >= maxPosts {
-		return reply("Choose at most 100 consecutive post IDs per account-forward request.")
 	}
 	if !strings.HasPrefix(args[1], "@") && !strings.HasPrefix(args[1], "-100") {
 		return reply("Use a destination channel @username or -100 ID.")
@@ -50,13 +49,35 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if session == "" || idErr != nil || apiID <= 0 || apiHash == "" {
 		return reply("Account forwarding needs a configured Telegram user session, APP_ID and APP_HASH.")
 	}
-	if !accountForwardRunning.CompareAndSwap(false, true) {
-		return reply("An account-forward request is already running.")
+	forwardBatch.Lock()
+	if forwardBatch.cancel != nil {
+		forwardBatch.Unlock()
+		return reply("A channel copy is already running. Use /forwardstatus or /forwardstop.")
 	}
-	defer accountForwardRunning.Store(false)
+	work, cancel := context.WithCancel(_app.Ctx)
+	forwardBatch.cancel, forwardBatch.copied = cancel, 0
+	forwardBatch.Unlock()
+	finish := func() {
+		cancel()
+		forwardBatch.Lock()
+		forwardBatch.cancel = nil
+		forwardBatch.Unlock()
+	}
+	if err := reply("Starting account forwarding. Checking Telegram access. Use /forwardstatus for progress or /forwardstop to stop."); err != nil {
+		finish()
+		return err
+	}
+	go func() {
+		defer finish()
+		_ = runAccountForward(work, msg.From.Id, args[1], first, last, wholeChannel, session, int32(apiID), apiHash, reply)
+	}()
+	return nil
+}
+
+func runAccountForward(work context.Context, owner int64, target string, first, last *functions.MessageLink, wholeChannel bool, session string, apiID int32, apiHash string, reply func(string) error) error {
 
 	client, err := telegram.NewClient(telegram.ClientConfig{
-		AppID: int32(apiID), AppHash: apiHash, StringSession: session,
+		AppID: apiID, AppHash: apiHash, StringSession: session,
 		NoUpdates: true, NoPreconnect: true, MemorySession: true, LogLevel: telegram.LogError,
 		Cache: telegram.NewCache("", &telegram.CacheConfig{Memory: true, LogLevel: telegram.LogError}),
 	})
@@ -68,14 +89,14 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return reply("The configured Telegram session could not connect.")
 	}
 	user, err := client.GetMe()
-	if err != nil || user == nil || user.Bot || user.ID != msg.From.Id {
+	if err != nil || user == nil || user.Bot || user.ID != owner {
 		return reply("This command is available to the bot admin who owns the configured Telegram user session.")
 	}
 
-	if first.ChatId != 0 || last.ChatId != 0 || strings.HasPrefix(args[1], "-100") {
+	if first.ChatId != 0 || last.ChatId != 0 || strings.HasPrefix(target, "-100") {
 		// Telegram supplies private channel access hashes through the user's dialogs.
-		if _, err := client.GetDialogs(&telegram.DialogOptions{}); err != nil {
-			return reply("Telegram could not read the account's channel list.")
+		if err := accountDialogs(work, client); err != nil {
+			return reply("Telegram could not read the account's channel list in time. Check the account session and channel membership.")
 		}
 	}
 	source := accountSource(client, first)
@@ -83,26 +104,21 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if source == nil || endSource == nil || source.ChannelID != endSource.ChannelID {
 		return reply("Use links from the same channel that the account can open. For private channels, the account must already be a member.")
 	}
-	destination := accountChannel(client, args[1])
+	destination := accountChannel(client, target)
 	if destination == nil || destination.ChannelID == source.ChannelID {
 		return reply("Choose a different destination channel that the account can open and post in.")
 	}
-	ids := make([]int32, 0, last.MessageId-first.MessageId+1)
-	for id := first.MessageId; id <= last.MessageId; id++ {
-		ids = append(ids, int32(id))
+	start := int32(first.MessageId)
+	if wholeChannel {
+		start = 1
 	}
-	posts, err := client.Forward(destination, source, ids, &telegram.ForwardOptions{Silent: true})
-	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "CHAT_FORWARDS_RESTRICTED"):
-			return reply("Telegram has disabled forwarding for these posts.")
-		case strings.Contains(err.Error(), "CHAT_WRITE_FORBIDDEN"), strings.Contains(err.Error(), "CHAT_ADMIN_REQUIRED"):
-			return reply("The Telegram account needs permission to post in the destination channel.")
-		default:
-			return reply("Telegram did not confirm the forward. Check the destination before retrying.")
-		}
+	if start == int32(last.MessageId) {
+		return accountCopyOne(work, client, source, destination, start, reply)
 	}
-	return reply(fmt.Sprintf("Telegram confirmed %d forwarded posts out of %d requested IDs.", len(posts), len(ids)))
+	if err := reply(fmt.Sprintf("Scanning the destination for duplicates, then forwarding source posts %d through %d.", start, last.MessageId)); err != nil {
+		return err
+	}
+	return accountCopyHistory(work, client, source, destination, start, int32(last.MessageId), reply)
 }
 
 func accountSource(client *telegram.Client, link *functions.MessageLink) *telegram.InputPeerChannel {
