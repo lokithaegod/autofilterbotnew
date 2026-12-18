@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/functions"
@@ -15,7 +15,11 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 )
 
-var forwardingFiles atomic.Bool
+var forwardBatch struct {
+	sync.Mutex
+	cancel context.CancelFunc
+	copied int64
+}
 
 // ForwardFiles copies an explicit range of channel posts to a destination.
 func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
@@ -57,6 +61,9 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if err != nil || source == nil || source.Type != "channel" {
 		return reply("I couldn't resolve the source channel. Make sure the bot has access to it.")
 	}
+	if source.HasProtectedContent {
+		return reply("Telegram forwarding is disabled for the source channel.")
+	}
 	if source.Id == destination.Id {
 		return reply("Choose a destination channel different from the source.")
 	}
@@ -78,20 +85,35 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if end < start {
 		return reply("The last post must be at or after the first post.")
 	}
-	if !forwardingFiles.CompareAndSwap(false, true) {
+	forwardBatch.Lock()
+	if forwardBatch.cancel != nil {
+		forwardBatch.Unlock()
 		return reply("A channel copy is already running. Try again when it finishes.")
 	}
+	work, cancel := context.WithCancel(_app.Ctx)
+	forwardBatch.cancel, forwardBatch.copied = cancel, 0
+	forwardBatch.Unlock()
+	finish := func() {
+		cancel()
+		forwardBatch.Lock()
+		forwardBatch.cancel = nil
+		forwardBatch.Unlock()
+	}
 	if err := reply(fmt.Sprintf("Copying post IDs %d through %d to %s.", start, end, destination.Title)); err != nil {
-		forwardingFiles.Store(false)
+		finish()
 		return err
 	}
 
 	go func() {
-		defer forwardingFiles.Store(false)
+		defer finish()
 		const batchSize = 5
 		opts := &gotgbot.CopyMessagesOpts{DisableNotification: true, RequestOpts: &gotgbot.RequestOpts{Timeout: 60 * time.Second}}
 		var sent int64
 		for next := start; next <= end; next += batchSize {
+			if work.Err() != nil {
+				_ = reply(fmt.Sprintf("Copy stopped after %d confirmed posts. Next source post ID: %d.", sent, next))
+				return
+			}
 			last := min(next+batchSize-1, end)
 			ids := make([]int64, 0, last-next+1)
 			for id := next; id <= last; id++ {
@@ -108,8 +130,9 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 				}
 				timer := time.NewTimer(time.Duration(wait.Duration) * time.Second)
 				select {
-				case <-_app.Ctx.Done():
+				case <-work.Done():
 					timer.Stop()
+					_ = reply(fmt.Sprintf("Copy stopped after %d confirmed posts. Next source post ID: %d.", sent, next))
 					return
 				case <-timer.C:
 				}
@@ -121,6 +144,9 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 				}
 			}
 			sent += int64(len(copied))
+			forwardBatch.Lock()
+			forwardBatch.copied = sent
+			forwardBatch.Unlock()
 		}
 		total := end - start + 1
 		_ = reply(fmt.Sprintf("Copied %d posts to %s. Skipped %d unavailable or non-copyable post IDs.", sent, destination.Title, total-sent))
@@ -172,4 +198,28 @@ func forwardingPostLink(raw string) (*functions.MessageLink, error) {
 		return nil, errors.New("invalid post ID")
 	}
 	return result, nil
+}
+
+// ForwardBatchControl reports or stops the current manual channel copy.
+func ForwardBatchControl(bot *gotgbot.Bot, ctx *ext.Context) error {
+	msg := ctx.Message
+	if msg == nil || msg.Chat.Type != "private" || !_app.AuthAdmin(ctx) {
+		return nil
+	}
+	forwardBatch.Lock()
+	running, copied := forwardBatch.cancel != nil, forwardBatch.copied
+	stop := strings.HasPrefix(strings.Fields(msg.Text)[0], "/forwardstop")
+	if running && stop {
+		forwardBatch.cancel()
+	}
+	forwardBatch.Unlock()
+	status := "No channel copy is running."
+	if running {
+		status = fmt.Sprintf("Channel copy running. %d posts confirmed.", copied)
+		if stop {
+			status = "Stopping the channel copy after the current Telegram request."
+		}
+	}
+	_, err := msg.Reply(bot, status, nil)
+	return err
 }
