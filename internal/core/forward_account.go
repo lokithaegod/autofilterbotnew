@@ -93,18 +93,35 @@ func runAccountForward(work context.Context, owner int64, target string, first, 
 		return reply("This command is available to the bot admin who owns the configured Telegram user session.")
 	}
 
-	if first.ChatId != 0 || last.ChatId != 0 || strings.HasPrefix(target, "-100") {
-		// Telegram supplies private channel access hashes through the user's dialogs.
-		if err := accountDialogs(work, client); err != nil {
-			return reply("Telegram could not read the account's channel list in time. Check the account session and channel membership.")
-		}
-	}
 	source := accountSource(client, first)
 	endSource := accountSource(client, last)
-	if source == nil || endSource == nil || source.ChannelID != endSource.ChannelID {
-		return reply("Use links from the same channel that the account can open. For private channels, the account must already be a member.")
-	}
 	destination := accountChannel(client, target)
+	if source == nil || endSource == nil || destination == nil {
+		if err := accountDialogs(work, client, func() bool {
+			if source == nil {
+				source = accountSource(client, first)
+			}
+			if endSource == nil {
+				if first.ChatId == last.ChatId && strings.EqualFold(first.Username, last.Username) {
+					endSource = source
+				} else {
+					endSource = accountSource(client, last)
+				}
+			}
+			if destination == nil {
+				destination = accountChannel(client, target)
+			}
+			return source != nil && endSource != nil && destination != nil
+		}); err != nil {
+			return reply("Telegram channel lookup stopped: " + err.Error())
+		}
+	}
+	if source == nil || endSource == nil {
+		return reply("The Telegram account could not find the source channel. Open it in Telegram and check that this account is a member.")
+	}
+	if source.ChannelID != endSource.ChannelID {
+		return reply("The first and last links must point to the same Telegram channel.")
+	}
 	if destination == nil || destination.ChannelID == source.ChannelID {
 		return reply("Choose a different destination channel that the account can open and post in.")
 	}
