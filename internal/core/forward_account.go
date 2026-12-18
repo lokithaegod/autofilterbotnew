@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -21,8 +22,17 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	reply := func(text string) error { _, err := msg.Reply(bot, text, nil); return err }
 	args := strings.Fields(msg.Text)
+	delay := defaultAccountForwardDelay
+	if value, ok := strings.CutPrefix(args[len(args)-1], "delay="); ok {
+		var err error
+		delay, err = accountForwardDelay(value)
+		if err != nil {
+			return reply(err.Error())
+		}
+		args = args[:len(args)-1]
+	}
 	if len(args) != 3 && len(args) != 4 {
-		return reply("Use /forwardaccount <destination> <first post link> [last post link], or /forwardaccount <destination> all <last post link>.")
+		return reply("Use /forwardaccount <destination> <first post link> [last post link], or /forwardaccount <destination> all <last post link>. Append delay=10 to set the delay in seconds.")
 	}
 	wholeChannel := len(args) == 4 && args[2] == "all"
 	firstLink := args[2]
@@ -69,13 +79,23 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	go func() {
 		defer finish()
-		_ = runAccountForward(work, msg.From.Id, args[1], first, last, wholeChannel, session, int32(apiID), apiHash, reply)
+		_ = runAccountForward(work, msg.From.Id, args[1], first, last, wholeChannel, session, int32(apiID), apiHash, delay, reply)
 	}()
 	return nil
 }
 
-func runAccountForward(work context.Context, owner int64, target string, first, last *functions.MessageLink, wholeChannel bool, session string, apiID int32, apiHash string, reply func(string) error) error {
+func runAccountForward(work context.Context, owner int64, target string, first, last *functions.MessageLink, wholeChannel bool, session string, apiID int32, apiHash string, delay time.Duration, reply func(string) error) error {
 
+	work = context.WithValue(work, accountForwardWaitContextKey{}, accountForwardWaitState{owner: owner})
+	waitCtx, cancel := context.WithTimeout(work, accountRequestTimeout)
+	until, err := _app.DB.AccountForwardWait(waitCtx, owner)
+	cancel()
+	if err != nil {
+		return reply("Could not load the saved Telegram wait from MongoDB.")
+	}
+	if err := waitForAccountForward(work, until, "Telegram FloodWait"); err != nil {
+		return reply("Stopped during the Telegram wait. Run the same command to resume.")
+	}
 	client, err := telegram.NewClient(telegram.ClientConfig{
 		AppID: apiID, AppHash: apiHash, StringSession: session,
 		NoUpdates: true, NoPreconnect: true, MemorySession: true, LogLevel: telegram.LogError,
@@ -129,13 +149,10 @@ func runAccountForward(work context.Context, owner int64, target string, first, 
 	if wholeChannel {
 		start = 1
 	}
-	if start == int32(last.MessageId) {
-		return accountCopyOne(work, client, source, destination, start, reply)
-	}
-	if err := reply(fmt.Sprintf("Scanning the destination for duplicates, then forwarding source posts %d through %d.", start, last.MessageId)); err != nil {
+	if err := reply(fmt.Sprintf("Checking saved progress and duplicates for source posts %d through %d.", start, last.MessageId)); err != nil {
 		return err
 	}
-	return accountCopyHistory(work, client, source, destination, start, int32(last.MessageId), reply)
+	return accountCopyHistory(work, client, source, destination, start, int32(last.MessageId), owner, delay, reply)
 }
 
 func accountSource(client *telegram.Client, link *functions.MessageLink) *telegram.InputPeerChannel {

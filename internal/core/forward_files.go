@@ -17,8 +17,10 @@ import (
 
 var forwardBatch struct {
 	sync.Mutex
-	cancel context.CancelFunc
-	copied int64
+	cancel     context.CancelFunc
+	copied     int64
+	waitUntil  time.Time
+	waitReason string
 }
 
 // ForwardFiles copies an explicit range of channel posts to a destination.
@@ -208,6 +210,7 @@ func ForwardBatchControl(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	forwardBatch.Lock()
 	running, copied := forwardBatch.cancel != nil, forwardBatch.copied
+	until, reason := forwardBatch.waitUntil, forwardBatch.waitReason
 	stop := strings.HasPrefix(strings.Fields(msg.Text)[0], "/forwardstop")
 	if running && stop {
 		forwardBatch.cancel()
@@ -216,8 +219,11 @@ func ForwardBatchControl(bot *gotgbot.Bot, ctx *ext.Context) error {
 	status := "No channel copy is running."
 	if running {
 		status = fmt.Sprintf("Channel copy running. %d posts confirmed.", copied)
+		if remaining := time.Until(until); remaining > 0 {
+			status += fmt.Sprintf(" %s. Remaining wait: %s.", reason, (remaining + time.Second - 1).Truncate(time.Second))
+		}
 		if stop {
-			status = "Stopping the channel copy after the current Telegram request."
+			status = "Stopping the channel copy."
 		}
 	}
 	_, err := msg.Reply(bot, status, nil)
