@@ -201,10 +201,10 @@ func AutoForwardPost(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		opts := &gotgbot.CopyMessageOpts{DisableNotification: true}
 		if route.Caption != "" && msg.Text == "" {
-			opts.Caption = route.Caption
+			opts.Caption = &route.Caption
 		}
 		if route.ButtonURL != "" {
-			opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: route.ButtonText, URL: route.ButtonURL}}}}
+			opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: route.ButtonText, Url: route.ButtonURL}}}}
 		}
 		if _, err := bot.CopyMessage(route.Destination, route.Source, msg.MessageId, opts); err != nil {
 			copyErrors = errors.Join(copyErrors, fmt.Errorf("copy channel post %d to %d: %w", msg.MessageId, route.Destination, err))
