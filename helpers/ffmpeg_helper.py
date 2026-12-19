@@ -66,7 +66,7 @@ async def MergeSub(filePath: str, subPath: str, user_id):
     return shutil.move(output, filePath)
 
 
-async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None):
+async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None, live=None):
     from helpers.subtitle_preview import SUBTITLE_TITLE
 
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
@@ -112,10 +112,16 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
             source_args = inputs if not attempt else [
                 arg for path in file_list for arg in ("-fflags", "+genpts", "-i", path)
             ]
+            label = "Retrying mux" if attempt else "Muxing subtitle tracks"
+            progress = stage_progress(status, label + "…") if status else None
+            if live:
+                progress = live.stage(label, video_time=True)
             await media_command(
                 *command, *source_args, *muxcmd, timeout=900, duration=duration,
-                progress=stage_progress(status, "Muxing subtitle tracks…" if not attempt else "Retrying mux…") if status else None,
+                progress=progress,
             )
+            if live:
+                live.stage("Checking video, audio and subtitles")
             await validate_mux(filePath, output, original, expected_subtitles=expected_subtitles)
             verified = True
             return output
