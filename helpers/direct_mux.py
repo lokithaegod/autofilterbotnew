@@ -19,6 +19,8 @@ EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
 YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
 MOVIE_TITLE_ALIASES = {
+    ("terminator 2", "1991"): "terminator 2 judgment day",
+    ("terminator 2 judgement day", "1991"): "terminator 2 judgment day",
     ("ghandi", "1982"): "gandhi",
     ("qué tan lejos", "2006"): "que tan lejos",
     ("how much further", "2006"): "que tan lejos",
@@ -35,7 +37,8 @@ KNOWN_SUBTITLE_YEARS = {
 
 def normalize_title(title):
     title = re.sub(r"['’]", "", title.casefold())
-    return re.sub(r"[^\w]+|_", " ", title).strip()
+    title = re.sub(r"[^\w]+|_", " ", title).strip()
+    return re.sub(r"\bspider man\b", "spiderman", title)
 
 
 def media_key(name, subtitle=False, *, allow_yearless=False):
@@ -94,6 +97,7 @@ def apply_title_alias(key, aliases):
 
 
 CUT_PATTERNS = {
+    "ultimate": r"\bultimate\b",
     "extended": r"\bextended\b",
     "director": r"\bdirectors cut\b",
     "theatrical": r"\btheatrical\b",

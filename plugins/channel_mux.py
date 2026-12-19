@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import re
 import shutil
@@ -16,7 +17,7 @@ from config import Config
 from helpers.mux_integrity import MuxIntegrityError, check_video, verified_download
 from helpers.database import Database
 from helpers.destination import Duplicate, destination_lock, history
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, release_cut, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
@@ -64,7 +65,7 @@ def channel_media(message):
         "_id": post_id, "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
         "name": name, "subtitle": subtitle, "key": media_key(name, subtitle, allow_yearless=True),
         "state": "oversized" if (media.file_size or 0) > MAX_FILE_BYTES else "pending",
-        "attempts": 0,
+        "attempts": 0, "file_size": media.file_size,
     }
 
 
@@ -73,14 +74,61 @@ POST_LINK = re.compile(r"(?:https?://)?t\.me/(?:" + SOURCE + r"|c/([0-9]{1,16}))
 RANGE_USAGE = f"Send /channelmux https://t.me/{SOURCE}/100 https://t.me/{SOURCE}/150. Both posts are included."
 
 
-async def review_range(client, message, links):
+async def unique_subtitles(client, candidates, messages):
+    """Collapse reuploads only after checking the complete bytes of small files."""
+    groups = {}
+    for post in candidates.values():
+        size = post.get("file_size")
+        if post["subtitle"] and post["key"] and size and 0 < size <= 2_000_000:
+            key = (post["key"], frozenset(release_cut(post["name"])), size, Path(post["name"]).suffix.lower())
+            groups.setdefault(key, []).append(post)
+    unique = dict(candidates)
+    budget = 32_000_000
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        seen = set()
+        for post in group:
+            size = post["file_size"]
+            if size > budget:
+                break
+            budget -= size
+            try:
+                data = await client.download_media(messages[post["_id"]], in_memory=True)
+                if not data:
+                    continue
+                with data:
+                    content = data.getvalue()
+                if len(content) != size:
+                    continue
+                digest = hashlib.sha256(content).digest()
+            except FloodWait:
+                raise
+            except Exception:
+                logger.warning("Could not compare subtitle #%s", post["message_id"])
+                continue
+            if digest in seen:
+                unique.pop(post["_id"])
+            seen.add(digest)
+    return unique
+
+
+async def review_range(client, message, links, *, manual=False):
     chat_id = message.chat.id
     user_id = message.from_user.id
+    if manual:
+        if len(links) != 2 or not all(re.fullmatch(r"[1-9][0-9]{0,9}", x) and int(x) <= 2147483647 for x in links):
+            await paced_send(chat_id, message.reply_text, "Use /channelmux pair VIDEO_ID SUBTITLE_ID")
+            return
+        links = [f"https://t.me/{SOURCE}/{x}" for x in links]
     endpoints = [POST_LINK.fullmatch(link) for link in links]
     if len(endpoints) != 2 or not all(endpoints):
         await paced_send(chat_id, message.reply_text, RANGE_USAGE)
         return
     start, end = (int(endpoint[2]) for endpoint in endpoints)
+    video_id, subtitle_id = start, end
+    if manual:
+        start = end = video_id
     if not 0 < start <= end <= 2_147_483_647 or end - start >= MAX_RANGE_POSTS:
         await paced_send(chat_id, message.reply_text, f"Use ascending post links spanning at most {MAX_RANGE_POSTS} post IDs.")
         return
@@ -94,17 +142,27 @@ async def review_range(client, message, links):
             await paced_send(chat_id, message.reply_text, f"Telegram requested a wait until {cooldown:%Y-%m-%d %H:%M:%S} UTC.")
             return
         candidates = {}
+        messages = {}
         try:
             source = await client.get_chat(SOURCE)
             if any(endpoint[1] and source.id != int("-100" + endpoint[1]) for endpoint in endpoints):
                 await paced_send(chat_id, message.reply_text, "Both links must point to the configured source channel.")
                 return
             for first in range(start, end + 1, 100):
-                batch = await client.get_messages(SOURCE, list(range(first, min(first + 100, end + 1))))
+                ids = [video_id, subtitle_id] if manual else list(range(first, min(first + 100, end + 1)))
+                batch = await client.get_messages(SOURCE, ids)
                 for item in batch:
                     post = channel_media(item)
-                    if post and post["chat_id"] == source.id and start <= post["message_id"] <= end:
+                    if post and post["chat_id"] == source.id and post["message_id"] in ids:
                         candidates.setdefault(post["_id"], post)
+                        messages.setdefault(post["_id"], item)
+            if manual:
+                selected = {(post["message_id"], post["subtitle"]) for post in candidates.values()}
+                if selected != {(video_id, False), (subtitle_id, True)}:
+                    await paced_send(chat_id, message.reply_text, "Choose a source video ID followed by an accessible SRT or ASS post ID.")
+                    return
+            else:
+                candidates = await unique_subtitles(client, candidates, messages)
         except FloodWait as exc:
             until = await save_cooldown(exc)
             await paced_send(chat_id, message.reply_text, f"Telegram requested a wait until {until:%Y-%m-%d %H:%M:%S} UTC. Review the range again after that.")
@@ -114,13 +172,23 @@ async def review_range(client, message, links):
             await paced_send(chat_id, message.reply_text, "Could not read the source channel posts. Check the links and that the bot can access the channel.")
             return
 
-        pairs, skipped = await asyncio.to_thread(match_range, candidates.values())
+        pairs, skipped = await asyncio.to_thread(match_range, candidates.values(), manual=manual)
         await asyncio.to_thread(
             settings.update_one, {"_id": f"{SOURCE}:range-view:{user_id}"},
             {"$set": {"chat_id": source.id, "start": start, "end": end}}, upsert=True,
         )
         range_reviews(client).pop(user_id, None)
         lines = [f"Posts {start}–{end}: {len(pairs)} matched video(s), {len(skipped)} skipped."]
+        sub_ids = [str(p["message_id"]) for p in candidates.values() if p["subtitle"]]
+        lines.append(f"Subtitle posts considered ({len(sub_ids)}): " + (", ".join(sub_ids[:40]) or "none"))
+        if skipped and len(sub_ids) <= 40:
+            for sub in candidates.values():
+                if sub["subtitle"]:
+                    label = "over 2 GB" if sub["state"] == "oversized" else sub["key"] or "unrecognized title"
+                    lines.append(f"Subtitle #{sub['message_id']} · {label[:100]}")
+        lines.append("To review two specific source posts use /channelmux pair VIDEO_ID SUBTITLE_ID")
+        if manual and pairs:
+            lines.append("Manual selection. Edition checks are overridden. Verify subtitle timing before approval.")
         for video, subtitle in pairs:
             lines.append(f"#{video['message_id']} {video['name'][:140]} → #{subtitle['message_id']} {subtitle['name'][:140]}")
         lines.extend(skipped)
@@ -148,7 +216,26 @@ def existing_video(video):
     return posts.find_one({"_id": legacy_id}) or posts.find_one({"_id": video["_id"]})
 
 
-def match_range(candidates):
+def rejection_reason(video, matches, subtitles):
+    if matches:
+        return "multiple subtitle matches " + ", ".join(f"#{p['message_id']}" for p in matches[:8])
+    if not video["key"]:
+        return "unrecognized video title or episode"
+    title = video["key"].rsplit(":", 1)[0]
+    for key, name, post in subtitles:
+        if key == video["key"] and release_cut(name) != release_cut(video["name"]):
+            def cuts(name):
+                return ", ".join(sorted(release_cut(name))) or "unspecified"
+            return (f"edition mismatch ({cuts(video['name'])} vs {cuts(name)}). Check timing before using "
+                    f"/channelmux pair {video['message_id']} {post['message_id']}")
+    if any(key.rsplit(":", 1)[0] == title for key, _, _ in subtitles):
+        return "year or episode conflict, or ambiguous yearless match"
+    if not subtitles:
+        return "no usable subtitles in these posts"
+    return f"no unique title match for {video['key']} in these posts"
+
+
+def match_range(candidates, *, manual=False):
     candidates = list(candidates)
     aliases = load_title_aliases(SOURCE)
     for post in candidates:
@@ -169,8 +256,11 @@ def match_range(candidates):
             reason = "over 2 GB"
         elif existing and (existing["state"] != "pending" or existing.get("range_subtitle")):
             reason = f"already {existing['state']}" if existing["state"] != "pending" else "already approved"
+        elif manual and len(subtitles) == 1 and video["key"] == subtitles[0][0]:
+            pairs.append((video, subtitles[0][2]))
+            continue
         elif len(matches) != 1:
-            reason = "multiple matching subtitles" if matches else "no matching subtitle in this range"
+            reason = rejection_reason(video, matches, subtitles)
         else:
             pairs.append((video, matches[0]))
             continue
@@ -308,6 +398,9 @@ async def channel_mux_command(client, message):
         await paced_send(message.chat.id, message.reply_text, "Only the owner and approved members can select channel ranges.")
         return
     args = message.command[1:]
+    if args[:1] == ["pair"]:
+        await review_range(client, message, args[1:], manual=True)
+        return
     if args[:1] == ["alias"]:
         parts = message.text.split(maxsplit=2)
         await save_title_alias(message, user.id, parts[2] if len(parts) > 2 else "")
