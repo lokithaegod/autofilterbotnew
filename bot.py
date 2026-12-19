@@ -117,6 +117,9 @@ class MergeBot(Client):
         if torrent_task is not None:
             torrent_task.cancel()
             self.loop.run_until_complete(asyncio.gather(torrent_task, return_exceptions=True))
+        reader = getattr(self, "history_reader", None)
+        if reader is not None and reader.is_connected:
+            reader.stop()
         super().stop()
         return LOGGER.info("Bot Stopped")
 
@@ -960,11 +963,11 @@ except KeyError:
 
 
 if __name__ == "__main__":
-    # with mergeApp:
-    #     bot:User = mergeApp.get_me()
-    #     bot_username = bot.username
+    Config.IS_PREMIUM = False
     try:
-        with userBot:
+        if userBot is not None:
+            userBot.start()
+            mergeApp.history_reader = userBot
             userBot.send_message(
                 chat_id=int(LOGCHANNEL),
                 text="Bot booted with Premium Account,\n\n  Thanks for using <a href='https://github.com/yashoswalyo/merge-bot'>this repo</a>",

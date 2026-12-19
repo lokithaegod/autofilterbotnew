@@ -14,6 +14,8 @@ from pyromod.types import ListenerTypes
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from helpers.mux_integrity import MuxIntegrityError, verified_download
+from contextlib import nullcontext
+from helpers.destination import Duplicate, destination_lock, history
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
@@ -216,6 +218,7 @@ async def send_sample(client, status, pair, position):
 
 async def mux_batch(client, status, pairs, user, *, direct=False):
     failures = []
+    skipped = []
     edit_interval = 15
 
     async def edit_batch_progress(text, **_kwargs):
@@ -226,68 +229,82 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
     for position, (episode, video, subtitle) in enumerate(pairs, 1):
         label = f"{episode} ({position}/{len(pairs)})"
         try:
-            with tempfile.TemporaryDirectory(prefix="merge-batch-") as temp:
-                folder = Path(temp)
-                video_path = await retry_flood_wait(
-                    "batch-download", verified_download, client, video[0], verify_video=True, file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
-                    progress=stage_progress(progress_status, f"{label} · Downloading video…", unit="bytes", edit_interval=edit_interval),
-                )
-                await progress_status.edit(f"{label} · Downloading subtitles…")
-                subtitle_path = await retry_flood_wait(
-                    "batch-download", verified_download, client, subtitle[0], file_name=str(folder / f"sub{Path(subtitle[1]).suffix.lower()}"),
-                )
-                if not video_path or not subtitle_path:
-                    raise ValueError("Download failed.")
-                if direct and any(Path(path).stat().st_size > MAX_FILE_BYTES for path in (video_path, subtitle_path)):
-                    raise ValueError("Downloaded file exceeds 2 GB.")
-                output = folder / suggested_name(video[1])
-                await progress_status.edit(f"{label} · Muxing…")
-                result = await MergeSubNew(
-                    video_path, subtitle_path, user.user_id, [video_path, subtitle_path],
-                    status=progress_status, output_path=output,
-                )
-                if not result:
-                    raise ValueError("Mux failed.")
-                if direct and output.stat().st_size > MAX_FILE_BYTES:
-                    raise ValueError("Finished MKV exceeds 2 GB.")
-                thumbnail = None
-                if direct:
-                    thumbnail = await retry_flood_wait("batch-download", owner_thumbnail, client, folder)
-                elif user.thumbnail:
-                    try:
-                        thumbnail = await retry_flood_wait(
-                            "batch-download", client.download_media, str(user.thumbnail),
-                            file_name=str(folder / "thumb.jpg"),
-                        )
-                    except (OSError, RPCError):
-                        logger.warning("Could not load batch thumbnail.")
-                upload = {
-                    "thumb": thumbnail,
-                    "caption": mux_caption(output.name),
-                    "parse_mode": enums.ParseMode.DISABLED,
-                    "progress": stage_progress(progress_status, f"{label} · Uploading MKV…",
-                                               unit="bytes", edit_interval=edit_interval),
-                }
-                try:
+            guard = destination_lock(video[1]) if direct else nullcontext()
+            async with guard:
+                with tempfile.TemporaryDirectory(prefix="merge-batch-") as temp:
                     if direct:
-                        sent = await paced_send(
-                            DESTINATION_CHANNEL_ID, client.send_document, DESTINATION_CHANNEL_ID, str(output),
-                            media=True, **upload,
-                        )
-                    else:
-                        sent = await paced_send(status.chat.id, status.reply_document, str(output), media=True, **upload)
-                    if not sent:
-                        raise ValueError("Telegram did not confirm delivery.")
-                except Exception:
-                    logger.exception("Batch upload was not confirmed for %s", video[1])
-                    failures.append(f"Check the destination before retrying · {video[1][:180]}")
-                    continue
+                        await progress_status.edit(f"{label} · Checking destination history…")
+                        media = video[0].video or video[0].document
+                        await history.check(client, video[1], media.file_size)
+                    folder = Path(temp)
+                    video_path = await retry_flood_wait(
+                        "batch-download", verified_download, client, video[0], verify_video=True, file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
+                        progress=stage_progress(progress_status, f"{label} · Downloading video…", unit="bytes", edit_interval=edit_interval),
+                    )
+                    await progress_status.edit(f"{label} · Downloading subtitles…")
+                    subtitle_path = await retry_flood_wait(
+                        "batch-download", verified_download, client, subtitle[0], file_name=str(folder / f"sub{Path(subtitle[1]).suffix.lower()}"),
+                    )
+                    if not video_path or not subtitle_path:
+                        raise ValueError("Download failed.")
+                    if direct and any(Path(path).stat().st_size > MAX_FILE_BYTES for path in (video_path, subtitle_path)):
+                        raise ValueError("Downloaded file exceeds 2 GB.")
+                    output = folder / suggested_name(video[1])
+                    await progress_status.edit(f"{label} · Muxing…")
+                    result = await MergeSubNew(
+                        video_path, subtitle_path, user.user_id, [video_path, subtitle_path],
+                        status=progress_status, output_path=output,
+                    )
+                    if not result:
+                        raise ValueError("Mux failed.")
+                    if direct and output.stat().st_size > MAX_FILE_BYTES:
+                        raise ValueError("Finished MKV exceeds 2 GB.")
+                    thumbnail = None
+                    if direct:
+                        thumbnail = await retry_flood_wait("batch-download", owner_thumbnail, client, folder)
+                    elif user.thumbnail:
+                        try:
+                            thumbnail = await retry_flood_wait(
+                                "batch-download", client.download_media, str(user.thumbnail),
+                                file_name=str(folder / "thumb.jpg"),
+                            )
+                        except (OSError, RPCError):
+                            logger.warning("Could not load batch thumbnail.")
+                    upload = {
+                        "thumb": thumbnail,
+                        "caption": mux_caption(output.name),
+                        "parse_mode": enums.ParseMode.DISABLED,
+                        "progress": stage_progress(progress_status, f"{label} · Uploading MKV…",
+                                                   unit="bytes", edit_interval=edit_interval),
+                    }
+                    if direct:
+                        await history.check(client, video[1], output.stat().st_size)
+                    try:
+                        if direct:
+                            sent = await paced_send(
+                                DESTINATION_CHANNEL_ID, client.send_document, DESTINATION_CHANNEL_ID, str(output),
+                                media=True, **upload,
+                            )
+                        else:
+                            sent = await paced_send(status.chat.id, status.reply_document, str(output), media=True, **upload)
+                        if not sent:
+                            raise ValueError("Telegram did not confirm delivery.")
+                        if direct:
+                            history.remember(sent)
+                    except Exception:
+                        logger.exception("Batch upload was not confirmed for %s", video[1])
+                        failures.append(f"Check the destination before retrying · {video[1][:180]}")
+                        continue
+        except Duplicate as duplicate:
+            skipped.append(f"Existing post {duplicate} · {video[1][:180]}")
         except Exception as exc:
             logger.exception("Batch episode failed (%s)", episode)
             reason = f" · {exc}" if isinstance(exc, MuxIntegrityError) else ""
             failures.append(video[1][:180] + reason)
     unit = "files"
-    await edit_mux_progress(status, f"Batch finished. Sent {len(pairs) - len(failures)} of {len(pairs)} {unit}.", final=True)
+    await edit_mux_progress(status, f"Batch finished. Sent {len(pairs) - len(failures) - len(skipped)} of {len(pairs)} {unit}. Duplicates skipped: {len(skipped)}.", final=True)
+    if skipped:
+        await send_summary(status, ["Duplicates skipped", *skipped])
     if failures:
         await send_summary(status, [f"Failed {unit}", *failures])
 

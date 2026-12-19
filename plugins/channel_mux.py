@@ -15,6 +15,7 @@ from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
 from helpers.mux_integrity import MuxIntegrityError, check_video, verified_download
 from helpers.database import Database
+from helpers.destination import Duplicate, destination_lock, history
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
@@ -369,7 +370,7 @@ def range_progress(user_id):
         heading = f"Posts {start}–{end}"
     now = datetime.now(UTC)
     jobs = list(posts.find(query, {"name": 1, "state": 1, "lease_until": 1, "range_video_message_id": 1}))
-    delivered = waiting = 0
+    delivered = waiting = duplicates = 0
     review = []
     current = []
     for job in jobs:
@@ -378,6 +379,8 @@ def range_progress(user_id):
         expired = lease is not None and lease.replace(tzinfo=UTC) <= now
         if state == "done":
             delivered += 1
+        elif state == "duplicate":
+            duplicates += 1
         elif state == "pending" or (state == "processing" and expired):
             waiting += 1
         elif state in ("processing", "sending") and not expired:
@@ -386,14 +389,14 @@ def range_progress(user_id):
         else:
             review.append(str(job["range_video_message_id"]))
     total = len(jobs)
-    filled = 10 * delivered // total if total else 0
+    filled = 10 * (delivered + duplicates) // total if total else 0
     bar = "█" * filled + "░" * (10 - filled)
     status = "enabled" if queue.get("range_enabled") else "paused"
     lines = [
         f"{heading} · queue {status}",
         "/channelmux on resumes · /channelmux off pauses after this job · /channelmux cancel stops now",
         f"{bar}  {delivered}/{total} delivered",
-        f"Completed: {delivered} · Remaining: {total - delivered}",
+        f"Sent: {delivered} · Duplicates skipped: {duplicates} · Remaining: {total - delivered - duplicates}",
         f"Waiting: {waiting} · In progress: {len(current)} · Need review: {len(review)}",
         *(current[:5] or ["Current video: none in this view"]),
     ]
@@ -455,6 +458,8 @@ async def download_post(client, post, folder, role):
         raise ValueError("The source post no longer contains a video or document.")
     if (media.file_size or 0) > MAX_FILE_BYTES:
         raise FileTooLarge(f"The source {role} exceeds 2 GB.")
+    if role == "video":
+        await history.check(client, post["name"], media.file_size)
     identity = media.file_unique_id
     if (identity and media.file_size and path.is_file() and marker.is_file()
             and marker.read_text() == identity and path.stat().st_size == media.file_size):
@@ -487,30 +492,33 @@ async def process_job(client, video, subtitle):
     lease = asyncio.create_task(renew_lease(video))
     sending = False
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        source = await download_post(client, video, folder, "video")
-        subs = await download_post(client, subtitle, folder, "subtitle")
-        output = folder / suggested_name(video["name"])
-        result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], output_path=output)
-        if not result:
-            raise ValueError("FFmpeg could not mux the channel video.")
-        if output.stat().st_size > MAX_FILE_BYTES:
-            raise FileTooLarge("The finished MKV exceeds 2 GB.")
-        thumbnail = await owner_thumbnail(client, folder)
-        update = await asyncio.to_thread(
-            posts.update_one, {**key, "state": "processing"},
-            {"$set": {"state": "sending", "lease_until": datetime.now(UTC) + LEASE}},
-        )
-        if not update.modified_count:
-            return
-        sending = True
-        sent = await paced_send(
-            DESTINATION_CHANNEL_ID, client.send_document, DESTINATION_CHANNEL_ID, str(output),
-            media=True, thumb=thumbnail,
-            caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
-        )
-        if not sent:
-            raise ValueError("Telegram did not confirm the upload.")
+        async with destination_lock(video["name"]):
+            folder.mkdir(parents=True, exist_ok=True)
+            source = await download_post(client, video, folder, "video")
+            subs = await download_post(client, subtitle, folder, "subtitle")
+            output = folder / suggested_name(video["name"])
+            result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], output_path=output)
+            if not result:
+                raise ValueError("FFmpeg could not mux the channel video.")
+            if output.stat().st_size > MAX_FILE_BYTES:
+                raise FileTooLarge("The finished MKV exceeds 2 GB.")
+            thumbnail = await owner_thumbnail(client, folder)
+            await history.check(client, video["name"], output.stat().st_size)
+            update = await asyncio.to_thread(
+                posts.update_one, {**key, "state": "processing"},
+                {"$set": {"state": "sending", "lease_until": datetime.now(UTC) + LEASE}},
+            )
+            if not update.modified_count:
+                return
+            sending = True
+            sent = await paced_send(
+                DESTINATION_CHANNEL_ID, client.send_document, DESTINATION_CHANNEL_ID, str(output),
+                media=True, thumb=thumbnail,
+                caption=mux_caption(output.name), parse_mode=enums.ParseMode.DISABLED,
+            )
+            if not sent:
+                raise ValueError("Telegram did not confirm the upload.")
+            history.remember(sent)
         await asyncio.to_thread(
             posts.update_one, key, {"$set": {
                 "state": "done", "delivery_chat_id": DESTINATION_CHANNEL_ID,
@@ -522,6 +530,14 @@ async def process_job(client, video, subtitle):
         except OSError:
             logger.warning("Could not clean the completed channel mux directory.")
         return True
+    except Duplicate as duplicate:
+        await asyncio.to_thread(
+            posts.update_one, {**key, "state": "processing"},
+            {"$set": {"state": "duplicate", "delivery_chat_id": DESTINATION_CHANNEL_ID,
+                      "delivery_message_id": duplicate.args[0], "completed_at": datetime.now(UTC)}},
+        )
+        await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
+        logger.info("Skipped source %s, already posted as %s", video["message_id"], duplicate)
     except asyncio.CancelledError:
         state = "sending" if sending else "processing"
         changes = {"lease_until": datetime.now(UTC)} if sending else {"state": "pending"}
