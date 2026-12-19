@@ -173,14 +173,31 @@ async def review_range(client, message, links, *, manual=False):
             return
 
         pairs, skipped = await asyncio.to_thread(match_range, candidates.values(), manual=manual)
-        await asyncio.to_thread(
-            settings.update_one, {"_id": f"{SOURCE}:range-view:{user_id}"},
-            {"$set": {"chat_id": source.id, "start": start, "end": end}}, upsert=True,
-        )
-        range_reviews(client).pop(user_id, None)
+        reviews = range_reviews(client)
+        previous = reviews.get(user_id)
+        combined = False
+        if manual and not pairs:
+            await paced_send(chat_id, message.reply_text,
+                             "\n".join(skipped) + "\nNo changes to your pending review.",
+                             parse_mode=enums.ParseMode.DISABLED)
+            return
+        if manual and previous:
+            _, pending, first, last, channel, old_skips = previous
+            if pending and (channel != source.id or not first <= video_id <= last):
+                await paced_send(chat_id, message.reply_text,
+                                 "This video is outside your pending range. Approve or cancel that review first.")
+                return
+            if channel == source.id and first <= video_id <= last:
+                start, end = first, last
+                pairs = merge_pair(pending, pairs[0])
+                skipped = [line for line in old_skips if not line.startswith(f"#{video_id} ")]
+                combined = True
         lines = [f"Posts {start}–{end}: {len(pairs)} matched video(s), {len(skipped)} skipped."]
         sub_ids = [str(p["message_id"]) for p in candidates.values() if p["subtitle"]]
-        lines.append(f"Subtitle posts considered ({len(sub_ids)}): " + (", ".join(sub_ids[:40]) or "none"))
+        if combined:
+            lines.append(f"Updated video #{video_id} with subtitle #{subtitle_id}. Use the newest approval button for the whole batch.")
+        else:
+            lines.append(f"Subtitle posts considered ({len(sub_ids)}): " + (", ".join(sub_ids[:40]) or "none"))
         if skipped and len(sub_ids) <= 40:
             for sub in candidates.values():
                 if sub["subtitle"]:
@@ -201,14 +218,35 @@ async def review_range(client, message, links, *, manual=False):
         await paced_send(chat_id, message.reply_text, page, parse_mode=enums.ParseMode.DISABLED)
         if pairs:
             token = uuid4().hex
-            range_reviews(client)[user_id] = (token, pairs)
             await paced_send(
-                chat_id, message.reply_text, "Approve these matches to mux and send them to Muxed files.",
+                chat_id, message.reply_text, f"Approve all {len(pairs)} listed videos for delivery to Muxed files.",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("Approve range", callback_data=f"cmrange:approve:{token}")],
+                    [InlineKeyboardButton(f"Approve {len(pairs)} videos", callback_data=f"cmrange:approve:{token}")],
                     [InlineKeyboardButton("Cancel review", callback_data=f"cmrange:cancel:{token}")],
                 ]),
             )
+            reviews[user_id] = (token, pairs, start, end, source.id, skipped)
+        elif skipped:
+            reviews[user_id] = (None, [], start, end, source.id, skipped)
+        else:
+            reviews.pop(user_id, None)
+        if manual and not combined:
+            view = await asyncio.to_thread(settings.find_one, {"_id": f"{SOURCE}:range-view:{user_id}"})
+            if view and not (view["chat_id"] == source.id and view["start"] <= video_id <= view["end"]):
+                await asyncio.to_thread(settings.delete_one, {"_id": f"{SOURCE}:range-view:{user_id}"})
+        else:
+            await asyncio.to_thread(
+                settings.update_one, {"_id": f"{SOURCE}:range-view:{user_id}"},
+                {"$set": {"chat_id": source.id, "start": start, "end": end}}, upsert=True,
+            )
+
+
+def merge_pair(pending, selected):
+    """Replace only the selected video, including a repost of the same Telegram file."""
+    video, _ = selected
+    kept = [(v, sub) for v, sub in pending
+            if v["_id"] != video["_id"] and v["message_id"] != video["message_id"]]
+    return sorted([*kept, selected], key=lambda pair: pair[0]["message_id"])
 
 
 def existing_video(video):
@@ -312,7 +350,7 @@ async def handle_range_callback(client, query):
         reviews = range_reviews(client)
         review = reviews.get(user_id)
         if review is None or review[0] != token:
-            await paced_send(chat_id, query.message.reply_text, "This range review has expired.")
+            await paced_send(chat_id, query.message.reply_text, "This button is no longer active. Use the latest review or send the full range again.")
             return
         if action == "cancel":
             del reviews[user_id]
@@ -320,7 +358,7 @@ async def handle_range_callback(client, query):
             return
         queued = await asyncio.to_thread(approve_range, review[1])
         del reviews[user_id]
-        await paced_send(chat_id, query.message.reply_text, f"Queued {queued} selected video(s). Check progress with /channelmux.")
+        await paced_send(chat_id, query.message.reply_text, f"Queued {queued} of {len(review[1])} selected videos. Check all jobs with /channelmux all.")
 
 
 def can_select_range(account):
@@ -442,25 +480,25 @@ async def channel_mux_command(client, message):
         )
         await paced_send(message.chat.id, message.reply_text, "Video queued again." if result.modified_count else "No failed or interrupted job with that post ID.")
         return
-    if args:
-        await paced_send(message.chat.id, message.reply_text, "Use /channelmux on, /channelmux off, /channelmux cancel, /channelmux range, or /channelmux.")
+    if args and args != ["all"]:
+        await paced_send(message.chat.id, message.reply_text, "Use /channelmux all, /channelmux on, /channelmux off, /channelmux cancel, /channelmux range, or /channelmux.")
         return
     await paced_send(
-        message.chat.id, message.reply_text, await asyncio.to_thread(range_progress, user.id),
+        message.chat.id, message.reply_text, await asyncio.to_thread(range_progress, user.id, show_all=bool(args)),
         parse_mode=enums.ParseMode.DISABLED,
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Select post range", callback_data="cmrange:select")]]),
     )
 
 
-def range_progress(user_id):
-    selection = settings.find_one({"_id": f"{SOURCE}:range-view:{user_id}"})
+def range_progress(user_id, *, show_all=False):
+    selection = None if show_all else settings.find_one({"_id": f"{SOURCE}:range-view:{user_id}"})
     queue = settings.find_one({"_id": SOURCE}) or {}
     query = {"source": SOURCE, "subtitle": False, "range_subtitle": {"$exists": True}}
     heading = "Approved channel ranges"
     if selection:
         start, end = selection["start"], selection["end"]
         query.update(chat_id=selection["chat_id"], range_video_message_id={"$gte": start, "$lte": end})
-        heading = f"Posts {start}–{end}"
+        heading = f"Posts {start}–{end} · /channelmux all shows every range"
     now = datetime.now(UTC)
     jobs = list(posts.find(query, {"name": 1, "state": 1, "lease_until": 1, "range_video_message_id": 1}))
     delivered = waiting = duplicates = 0
