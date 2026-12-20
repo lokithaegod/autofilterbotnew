@@ -16,6 +16,7 @@ from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
 from helpers.mux_integrity import MuxIntegrityError, check_video, verified_download
 from helpers.database import Database
+from helpers.channel_review import Review
 from helpers.channel_progress import ChannelProgress, bar
 from helpers.destination import Duplicate, destination_lock, history
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, release_cut, subtitle_candidates, apply_title_alias, load_title_aliases
@@ -173,64 +174,41 @@ async def review_range(client, message, links, *, manual=False):
             await paced_send(chat_id, message.reply_text, "Could not read the source channel posts. Check the links and that the bot can access the channel.")
             return
 
-        pairs, skipped = await asyncio.to_thread(match_range, candidates.values(), manual=manual)
+        reasons, blocked = {}, []
+        pairs, skipped = await asyncio.to_thread(
+            match_range, candidates.values(), manual=manual, reasons=reasons, blocked=blocked,
+        )
         reviews = range_reviews(client)
         previous = reviews.get(user_id)
         combined = False
         if manual and not pairs:
             await paced_send(chat_id, message.reply_text,
-                             "\n".join(skipped) + "\nNo changes to your pending review.",
+                             "\n".join(skipped) + "\nUse Fix unmatched files in the batch review to choose a subtitle.",
                              parse_mode=enums.ParseMode.DISABLED)
             return
+        selected = {v["message_id"]: sub["message_id"] for v, sub in pairs}
+        videos = {p["message_id"]: p for p in candidates.values()
+                  if not p["subtitle"] and (p["message_id"] in selected or p["message_id"] in reasons)}
+        subtitles = {p["message_id"]: p for p in candidates.values()
+                     if p["subtitle"] and p["state"] != "oversized"}
+        manual_ids = frozenset(selected) if manual else frozenset()
         if manual and previous:
-            _, pending, first, last, channel, old_skips = previous
-            if pending and (channel != source.id or not first <= video_id <= last):
+            if previous.channel != source.id or not previous.start <= video_id <= previous.end:
                 await paced_send(chat_id, message.reply_text,
                                  "This video is outside your pending range. Approve or cancel that review first.")
                 return
-            if channel == source.id and first <= video_id <= last:
-                start, end = first, last
-                pairs = merge_pair(pending, pairs[0])
-                skipped = [line for line in old_skips if not line.startswith(f"#{video_id} ")]
-                combined = True
-        lines = [f"Posts {start}–{end}: {len(pairs)} matched video(s), {len(skipped)} skipped."]
-        sub_ids = [str(p["message_id"]) for p in candidates.values() if p["subtitle"]]
-        if combined:
-            lines.append(f"Updated video #{video_id} with subtitle #{subtitle_id}. Use the newest approval button for the whole batch.")
-        else:
-            lines.append(f"Subtitle posts considered ({len(sub_ids)}): " + (", ".join(sub_ids[:40]) or "none"))
-        if skipped and len(sub_ids) <= 40:
-            for sub in candidates.values():
-                if sub["subtitle"]:
-                    label = "over 2 GB" if sub["state"] == "oversized" else sub["key"] or "unrecognized title"
-                    lines.append(f"Subtitle #{sub['message_id']} · {label[:100]}")
-        lines.append("To review two specific source posts use /channelmux pair VIDEO_ID SUBTITLE_ID")
-        if manual and pairs:
-            lines.append("Manual selection. Edition checks are overridden. Verify subtitle timing before approval.")
-        for video, subtitle in pairs:
-            lines.append(f"#{video['message_id']} {video['name'][:140]} → #{subtitle['message_id']} {subtitle['name'][:140]}")
-        lines.extend(skipped)
-        page = ""
-        for line in lines:
-            if len(page) + len(line) > 1600:
-                await paced_send(chat_id, message.reply_text, page, parse_mode=enums.ParseMode.DISABLED)
-                page = ""
-            page += line + "\n"
-        await paced_send(chat_id, message.reply_text, page, parse_mode=enums.ParseMode.DISABLED)
-        if pairs:
-            token = uuid4().hex
-            await paced_send(
-                chat_id, message.reply_text, f"Approve all {len(pairs)} listed videos for delivery to Muxed files.",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton(f"Approve {len(pairs)} videos", callback_data=f"cmrange:approve:{token}")],
-                    [InlineKeyboardButton("Cancel review", callback_data=f"cmrange:cancel:{token}")],
-                ]),
-            )
-            reviews[user_id] = (token, pairs, start, end, source.id, skipped)
-        elif skipped:
-            reviews[user_id] = (None, [], start, end, source.id, skipped)
-        else:
-            reviews.pop(user_id, None)
+            start, end = previous.start, previous.end
+            selected = {**previous.selected, **selected}
+            videos = {**previous.videos, **videos}
+            subtitles = {**previous.subtitles, **subtitles}
+            reasons, blocked = previous.reasons, previous.blocked
+            manual_ids |= previous.manual
+            combined = True
+        review = Review(start, end, source.id, videos, subtitles, selected, reasons, blocked, manual_ids)
+        text, markup = review_message(review)
+        await paced_send(chat_id, message.reply_text, text, parse_mode=enums.ParseMode.DISABLED,
+                         reply_markup=markup)
+        reviews[user_id] = review
         if manual and not combined:
             view = await asyncio.to_thread(settings.find_one, {"_id": f"{SOURCE}:range-view:{user_id}"})
             if view and not (view["chat_id"] == source.id and view["start"] <= video_id <= view["end"]):
@@ -242,12 +220,12 @@ async def review_range(client, message, links, *, manual=False):
             )
 
 
-def merge_pair(pending, selected):
-    """Replace only the selected video, including a repost of the same Telegram file."""
-    video, _ = selected
-    kept = [(v, sub) for v, sub in pending
-            if v["_id"] != video["_id"] and v["message_id"] != video["message_id"]]
-    return sorted([*kept, selected], key=lambda pair: pair[0]["message_id"])
+def review_message(review):
+    text, rows = review.render()
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, callback_data=data) for label, data in row]
+        for row in rows
+    ])
 
 
 def existing_video(video):
@@ -265,8 +243,7 @@ def rejection_reason(video, matches, subtitles):
         if key == video["key"] and release_cut(name) != release_cut(video["name"]):
             def cuts(name):
                 return ", ".join(sorted(release_cut(name))) or "unspecified"
-            return (f"edition mismatch ({cuts(video['name'])} vs {cuts(name)}). Check timing before using "
-                    f"/channelmux pair {video['message_id']} {post['message_id']}")
+            return f"Edition mismatch ({cuts(video['name'])} vs {cuts(name)}). Verify timing."
     if any(key.rsplit(":", 1)[0] == title for key, _, _ in subtitles):
         return "year or episode conflict, or ambiguous yearless match"
     if not subtitles:
@@ -274,7 +251,7 @@ def rejection_reason(video, matches, subtitles):
     return f"no unique title match for {video['key']} in these posts"
 
 
-def match_range(candidates, *, manual=False):
+def match_range(candidates, *, manual=False, reasons=None, blocked=None):
     candidates = list(candidates)
     aliases = load_title_aliases(SOURCE)
     for post in candidates:
@@ -300,10 +277,14 @@ def match_range(candidates, *, manual=False):
             continue
         elif len(matches) != 1:
             reason = rejection_reason(video, matches, subtitles)
+            if reasons is not None:
+                reasons[video["message_id"]] = reason
         else:
             pairs.append((video, matches[0]))
             continue
         skipped.append(f"#{video['message_id']} {video['name'][:140]} · {reason}")
+        if blocked is not None and reasons is not None and video["message_id"] not in reasons:
+            blocked.append(skipped[-1])
     return pairs, skipped
 
 
@@ -328,7 +309,7 @@ def approve_range(pairs):
     return queued
 
 
-@Client.on_callback_query(filters.regex(r"^cmrange:(?:select|(?:approve|cancel):[0-9a-f]{32})$"), group=-1)
+@Client.on_callback_query(filters.regex(r"^cmrange:(?:select|[0-9a-f]{32}:[0-9]{1,2})$"), group=-1)
 async def channel_range_callback(client, query):
     await handle_range_callback(client, query)
     query.stop_propagation()
@@ -347,21 +328,34 @@ async def handle_range_callback(client, query):
         return
     await query.answer()
     async with range_lock(client):
-        action, token = query.data.split(":")[1:]
+        token, index = query.data.split(":")[1:]
         reviews = range_reviews(client)
         review = reviews.get(user_id)
-        if review is None or review[0] != token:
-            await paced_send(chat_id, query.message.reply_text, "This button is no longer active. Use the latest review or send the full range again.")
+        if not review or review.token != token or int(index) >= len(review.actions):
+            await paced_send(chat_id, query.message.reply_text, "Use your latest batch review or submit the range again.")
+            return
+        choice = review.actions[int(index)]
+        action = choice[0]
+        if action not in ("approve", "cancel"):
+            updated = review.move(choice)
+            text, markup = review_message(updated)
+            await query.message.edit_text(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
+            reviews[user_id] = updated
             return
         if action == "cancel":
             del reviews[user_id]
-            await paced_send(chat_id, query.message.reply_text, "Range review cancelled.")
+            await query.message.edit_text("Range review cancelled.")
             return
-        queued = await asyncio.to_thread(approve_range, review[1])
+        pairs = review.pairs
+        queued = await asyncio.to_thread(approve_range, pairs)
         del reviews[user_id]
+        try:
+            await query.message.edit_text(f"Batch approved. Queued {queued} of {len(pairs)} videos.")
+        except Exception:
+            logger.warning("Could not close the approval message", exc_info=True)
         await open_dashboard(client, query.message, query.from_user,
-                             intro=f"Queued {queued} of {len(review[1])} selected videos.",
-                             ids=[v["message_id"] for v, _ in review[1]])
+                             intro=f"Queued {queued} of {len(pairs)} selected videos.",
+                             ids=[v["message_id"] for v, _ in pairs])
 
 
 def can_select_range(account):
