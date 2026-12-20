@@ -140,12 +140,20 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
  if end>len(selected){end=len(selected)}
  if start<end{
   // Use the same file-delivery links as the existing bot.
-  if franchise:=organizeDirectFranchise(selected); franchise!=nil {
+  franchise:=organizeDirectFranchise(selected)
+  var numbered numberedFranchise
+  if franchise==nil && len(originalLanguage)>1 {
+   numbered=findNumberedFranchise(originalLanguage[1],g.regular(),g.TamilVideos)
+   franchise=numbered.entries(selected)
+  }
+  if franchise!=nil {
    previous:=0
    for _,entry:=range franchise[start:end] {
     if entry.part!=previous {
      label:="Other matching files"
      switch {
+     case numbered.title!="" && entry.part<100: label=fmt.Sprintf("🎬 %s %d",numbered.title,entry.part)
+     case numbered.title!="":
      case entry.part<=8: label=fmt.Sprintf("🎬 Harry Potter %d",entry.part)
      case entry.part==9: label="Harry Potter extras & unclassified files"
      }
@@ -225,7 +233,7 @@ func DirectFileCallback(bot *gotgbot.Bot,ctx *ext.Context)error{
   _,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Audio labels unavailable. Please retry.",ShowAlert:true})
   return nil
  }
- keyboard:=directFileKeyboard(id,groups,kind,page,c.Message.GetChat().Id,bot.Username,_app.Config,session.OriginalLanguage)
+ keyboard:=directFileKeyboard(id,groups,kind,page,c.Message.GetChat().Id,bot.Username,_app.Config,session.OriginalLanguage,session.FranchiseTitle)
  _,_,err=c.Message.EditReplyMarkup(bot,&gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup:gotgbot.InlineKeyboardMarkup{InlineKeyboard:keyboard}})
  if err!=nil{_app.Log.Warn("direct files: edit markup failed",zap.Error(err))}
  _,_=c.Answer(bot,nil)

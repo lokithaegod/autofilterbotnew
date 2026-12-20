@@ -10,6 +10,7 @@ type SearchResult struct {
 	FromUser int64 `json:"from_user"`
 	// Id of the chat where the query was started.
 	ChatID           int64  `json:"chat_id,omitempty"`
+	FranchiseTitle   string `json:"franchise_title,omitempty"`
 	OriginalLanguage string `json:"original_language,omitempty"`
 	// Files are the files fetched from the database.
 	Files        []Files `json:"files,omitempty"`

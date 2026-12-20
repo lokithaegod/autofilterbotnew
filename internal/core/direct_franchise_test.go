@@ -34,3 +34,29 @@ func TestHarryPotterDirectSections(t *testing.T) {
 		}
 	}
 }
+
+func TestNumberedFranchiseAcrossLanguageSections(t *testing.T) {
+	regular := autofilter.Files{
+		testDirectFile("first", "Shrek.2001.1080p.mkv"),
+		testDirectFile("first-low", "Shrek.720p.mkv"),
+	}
+	tamil := autofilter.Files{
+		testDirectFile("third", "Shrek III 2007 Tamil 1080p.mkv"),
+		testDirectFile("second", "Shrek 2 2004 Tamil 720p.mkv"),
+	}
+	franchise := findNumberedFranchise("shrek", regular, tamil)
+	if franchise.title != "Shrek" || franchise.entries(regular)[0].file.UniqueId != "first-low" || franchise.entries(tamil)[0].part != 2 {
+		t.Fatalf("unexpected franchise grouping: %+v", franchise)
+	}
+	if f := findNumberedFranchise("shrek", regular, nil); f.title != "" {
+		t.Fatal("one film in multiple resolutions must not become a franchise")
+	}
+	if f := findNumberedFranchise("shrek 2", tamil, nil); f.title != "" {
+		t.Fatal("a specific sequel search must not infer another franchise")
+	}
+	groups := directMovieGroups{RegularVideos: regular, TamilVideos: tamil}
+	keyboard := directFileKeyboard("abcdefghijklmno", groups, "ta", 0, 1, "AutofilterMGbot", &config.Config{}, "", "shrek")
+	if keyboard[1][0].Text != "🎬 Shrek 2" || keyboard[3][0].Text != "🎬 Shrek 3" {
+		t.Fatalf("wrong Tamil film headers: %v", keyboard)
+	}
+}

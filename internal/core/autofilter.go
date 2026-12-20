@@ -231,7 +231,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             if search.audio == "tam" && len(groups.TamilVideos) > 0 {
                 kind = "ta"
             }
-            buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config,originalLanguage)
+            buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config,originalLanguage,search.title)
         }
     } else if len(premiumPages) == 0 {
         buttons = append(buttons, headerRow(uniqueId, 0))
@@ -243,7 +243,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 
 	result := &autofilter.SearchResult{
 		UniqueId: uniqueId, Query: query, FromUser: fromUser.Id,
-		ChatID: inputMessage.GetChat().Id, OriginalLanguage: originalLanguage,
+		ChatID: inputMessage.GetChat().Id, OriginalLanguage: originalLanguage, FranchiseTitle: search.title,
 		Files: files, PremiumFiles: premiumPages,
 	}
 	if len(premiumPages) > 0 {
