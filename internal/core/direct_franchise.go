@@ -141,8 +141,50 @@ func normalizeFilmTitle(value string) string {
 	return strings.TrimSpace(filmTitleSeparators.ReplaceAllString(strings.ToLower(value), " "))
 }
 
+// transformersPart resolves titles that are usually released without a number.
+func transformersPart(name string) int {
+	if strings.Contains(name, "bumblebee") && strings.Contains(name, "2018") {
+		return 6
+	}
+	if !strings.Contains(" "+name+" ", " transformers ") {
+		return 0
+	}
+	switch {
+	case strings.Contains(name, "revenge of the fallen"):
+		return 2
+	case strings.Contains(name, "dark of the moon"):
+		return 3
+	case strings.Contains(name, "age of extinction"):
+		return 4
+	case strings.Contains(name, "the last knight"):
+		return 5
+	case strings.Contains(name, "rise of the beasts"):
+		return 7
+	case strings.Contains(name, "transformers one"):
+		return 8
+	}
+	return 0
+}
+
+func hasMixedMovieFranchise(query string, pages []autofilter.Files) bool {
+	var movies autofilter.Files
+	for _, page := range pages {
+		for _, file := range page {
+			if !autofilter.IsEpisode(sourceFileName(file.File)) {
+				movies = append(movies, file)
+			}
+		}
+	}
+	return findNumberedFranchise(query, movies, nil).title != ""
+}
+
 func (f numberedFranchise) part(name string) int {
 	normalized := normalizeFilmTitle(name)
+	if f.normalized == "transformers" {
+		if part := transformersPart(normalized); part > 0 {
+			return part
+		}
+	}
 	// Surround the title with spaces so short titles never match inside a word.
 	_, suffix, found := strings.Cut(" "+normalized+" ", " "+f.normalized+" ")
 	if !found {

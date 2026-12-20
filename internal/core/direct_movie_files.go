@@ -36,6 +36,7 @@ type directMovieGroups struct {
  RegularVideos autofilter.Files
  RegularSubs autofilter.Files
  TamilVideos autofilter.Files
+ Episodes autofilter.Files
 }
 
 func isMovieSubtitleDocument(name string)bool{
@@ -81,6 +82,10 @@ func groupDirectMovieFiles(pages []autofilter.Files,tamilTagged map[string]bool)
  var g directMovieGroups
  for _,page:=range pages{for _,f:=range page{
   name:=sourceFileName(f.File)
+  if autofilter.IsEpisode(name) {
+   g.Episodes=append(g.Episodes,f)
+   continue
+  }
   subtitle:=isMovieSubtitleDocument(name)
   tamil:=tamilTagged[f.UniqueId]
   if f.Caption!=nil {
@@ -110,6 +115,7 @@ func (g directMovieGroups)selected(kind string)autofilter.Files{
  switch kind{
  case "en":return g.regular()
  case "ta":return g.TamilVideos
+ case "tv":return g.Episodes
  case "other":return g.regular() // Backward-compatible with previously sent buttons.
  }
  return nil
@@ -125,7 +131,7 @@ func directFileCallback(id,kind string,page int)string{
 }
 
 func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatID int64,username string,opts autofilter.ProcessFilesOptions,originalLanguage ...string)[][]gotgbot.InlineKeyboardButton{
- if kind!="ml"&&kind!="en"&&kind!="ta"&&kind!="other"{kind=g.firstKind()}
+ if kind!="ml"&&kind!="en"&&kind!="ta"&&kind!="tv"&&kind!="other"{kind=g.firstKind()}
  if kind=="other"||kind=="ml"{kind="en"} // Older callback compatibility
  selected:=g.selected(kind)
  if len(selected)==0{kind=g.firstKind();selected=g.selected(kind)}
@@ -140,9 +146,10 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
  if end>len(selected){end=len(selected)}
  if start<end{
   // Use the same file-delivery links as the existing bot.
-  franchise:=organizeDirectFranchise(selected)
+  var franchise []directFranchiseEntry
+  if kind!="tv" {franchise=organizeDirectFranchise(selected)}
   var numbered numberedFranchise
-  if franchise==nil && len(originalLanguage)>1 {
+  if kind!="tv" && franchise==nil && len(originalLanguage)>1 {
    numbered=findNumberedFranchise(originalLanguage[1],g.regular(),g.TamilVideos)
    franchise=numbered.entries(selected)
   }
@@ -181,6 +188,9 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
  if len(g.TamilVideos)>0&&kind!="ta"{
   result=append(result,[]gotgbot.InlineKeyboardButton{movieSectionButton("ta",len(g.TamilVideos),directFileCallback(id,"ta",0))})
  }
+ if len(g.Episodes)>0&&kind!="tv"{
+  result=append(result,[]gotgbot.InlineKeyboardButton{movieSectionButton("tv",len(g.Episodes),directFileCallback(id,"tv",0))})
+ }
  result=append(result,filterButtons(id)...)
  if len(originalLanguage)>0 {
   if row:=originalLanguageRow(id,originalLanguage[0]);len(row)>0 {result=append(result,row)}
@@ -195,6 +205,8 @@ func movieSectionButton(kind string,count int,callback string) gotgbot.InlineKey
  switch kind {
  case "ta":
   label,style="🎙️ Tamil Dubbed Files 👇","success"
+ case "tv":
+  label,style="📺 TV Episodes","primary"
  }
  return gotgbot.InlineKeyboardButton{Text:fmt.Sprintf("%s (%d)",label,count),Style:style,CallbackData:callback}
 }
@@ -224,9 +236,9 @@ func DirectFileCallback(bot *gotgbot.Bot,ctx *ext.Context)error{
  if session.FromUser!=c.From.Id{_,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Only the requester can use these buttons.",ShowAlert:true});return nil}
  blocked,err:=_app.DB.IsUserBlocked(c.From.Id)
  if err!=nil||blocked{_,_=c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Search temporarily unavailable.",ShowAlert:true});return nil}
- if kind!="ml"&&kind!="en"&&kind!="ta"&&kind!="other"{_,_=c.Answer(bot,nil);return nil}
+ if kind!="ml"&&kind!="en"&&kind!="ta"&&kind!="tv"&&kind!="other"{_,_=c.Answer(bot,nil);return nil}
  if kind=="other"||kind=="ml"{kind="en"} // Old button messages keep working
- if hasEpisodes(session.Files){_,_=c.Answer(bot,nil);return nil}
+ if hasEpisodes(session.Files)&&!hasMixedMovieFranchise(session.FranchiseTitle,session.Files){_,_=c.Answer(bot,nil);return nil}
  groups,err:=directMovieGroupsFromDB(session.Files)
  if err!=nil{
   _app.Log.Warn("direct files: tag lookup unavailable",zap.Error(err))

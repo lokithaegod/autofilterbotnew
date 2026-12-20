@@ -216,7 +216,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		uniqueId = functions.RandString(15)
 	)
 
-	if len(premiumPages) == 0 && !hasEpisodes(files) {
+	if len(premiumPages) == 0 && (!hasEpisodes(files) || hasMixedMovieFranchise(search.title,files)) {
         groups,groupErr:=directMovieGroupsFromDB(files)
         if groupErr!=nil {
             _app.Log.Warn("autofilter: movie language tags unavailable",zap.Error(groupErr))
