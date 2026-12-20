@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
+
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 )
 
@@ -121,11 +124,100 @@ func organizeDirectFranchise(files autofilter.Files) []directFranchiseEntry {
 	if recognized == 0 || recognized*2 <= len(entries) {
 		return nil
 	}
+	sortFranchiseEntries(entries)
+	return entries
+}
+
+var numberedFilm = regexp.MustCompile(`^(?:(part|chapter|volume|vol) )?([0-9]{1,2}|viii|vii|vi|iv|iii|ii|ix|i|v|x)(?: |$)`)
+var unnumberedFilm = regexp.MustCompile(`^(?:19[0-9]{2}|20[0-9]{2}|[0-9]{3,4}p|[248]k|bluray|webrip|web|hdrip|mkv|mp4)(?: |$)`)
+var filmTitleSeparators = regexp.MustCompile(`[^\pL\pN]+`)
+
+type numberedFranchise struct {
+	title      string
+	normalized string
+}
+
+func normalizeFilmTitle(value string) string {
+	return strings.TrimSpace(filmTitleSeparators.ReplaceAllString(strings.ToLower(value), " "))
+}
+
+func (f numberedFranchise) part(name string) int {
+	normalized := normalizeFilmTitle(name)
+	// Surround the title with spaces so short titles never match inside a word.
+	_, suffix, found := strings.Cut(" "+normalized+" ", " "+f.normalized+" ")
+	if !found {
+		return 0
+	}
+	suffix = strings.TrimSpace(suffix)
+	if unnumberedFilm.MatchString(suffix) || suffix == "" {
+		return 1
+	}
+	m := numberedFilm.FindStringSubmatch(suffix)
+	if len(m) == 0 {
+		return 0
+	}
+	if number, err := strconv.Atoi(m[2]); err == nil && number > 0 {
+		return number
+	}
+	roman := []string{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"}
+	return max(0, slices.Index(roman, m[2]))
+}
+
+func (f numberedFranchise) filePart(file autofilter.File) int {
+	part := f.part(sourceFileName(file.File))
+	if part == 0 {
+		part = f.part(file.FileName)
+	}
+	return part
+}
+
+func findNumberedFranchise(query string, regular, tamil autofilter.Files) numberedFranchise {
+	title := normalizeFilmTitle(query)
+	if title == "" {
+		return numberedFranchise{}
+	}
+	f := numberedFranchise{title: cases.Title(language.Und).String(title), normalized: title}
+	var parts [100]bool
+	var recognized, total, distinct int
+	for _, files := range []autofilter.Files{regular, tamil} {
+		for _, file := range files {
+			total++
+			if part := f.filePart(file); part > 0 {
+				recognized++
+				if !parts[part] {
+					parts[part] = true
+					distinct++
+				}
+			}
+		}
+	}
+	if distinct < 2 || recognized*2 <= total {
+		return numberedFranchise{}
+	}
+	return f
+}
+
+func (f numberedFranchise) entries(files autofilter.Files) []directFranchiseEntry {
+	if f.title == "" {
+		return nil
+	}
+	entries := make([]directFranchiseEntry, 0, len(files))
+	for _, file := range files {
+		part := f.filePart(file)
+		if part == 0 {
+			part = 100
+		}
+		entries = append(entries, directFranchiseEntry{file: file, part: part, quality: franchiseFileQuality(sourceFileName(file.File))})
+	}
+	sortFranchiseEntries(entries)
+	return entries
+}
+
+func sortFranchiseEntries(entries []directFranchiseEntry) {
 	slices.SortStableFunc(entries, func(a, b directFranchiseEntry) int {
 		if a.part != b.part {
 			return a.part - b.part
 		}
 		return a.quality - b.quality
 	})
-	return entries
 }
