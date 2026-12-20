@@ -140,7 +140,23 @@ func directFileKeyboard(id string,g directMovieGroups,kind string,page int,chatI
  if end>len(selected){end=len(selected)}
  if start<end{
   // Use the same file-delivery links as the existing bot.
-  result=append(result,selected[start:end].Process(chatID,username,opts)...)
+  if franchise:=organizeDirectFranchise(selected); franchise!=nil {
+   previous:=0
+   for _,entry:=range franchise[start:end] {
+    if entry.part!=previous {
+     label:="Other matching files"
+     switch {
+     case entry.part<=8: label=fmt.Sprintf("🎬 Harry Potter %d",entry.part)
+     case entry.part==9: label="Harry Potter extras & unclassified files"
+     }
+     result=append(result,[]gotgbot.InlineKeyboardButton{{Text:label,CallbackData:"ignore"}})
+     previous=entry.part
+    }
+    result=append(result,autofilter.Files{entry.file}.Process(chatID,username,opts)...)
+   }
+  } else {
+   result=append(result,selected[start:end].Process(chatID,username,opts)...)
+  }
  }else{
   result=append(result,[]gotgbot.InlineKeyboardButton{{Text:"No files in this section",CallbackData:"ignore"}})
  }
