@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import hashlib
 import logging
 import re
@@ -115,6 +116,22 @@ async def unique_subtitles(client, candidates, messages):
     return unique
 
 
+async def review_exclusions(client, videos):
+    checks, excluded = {}, {}
+    for video in videos:
+        if video["subtitle"] or video["state"] == "oversized":
+            continue
+        number = video["message_id"]
+        if not video.get("file_size") or not media_key(video["name"], allow_yearless=True):
+            excluded[number] = "Cannot verify destination copy without a title and file size"
+        else:
+            checks[number] = (video["name"], video["file_size"])
+    hits = await history.find_duplicates(client, checks)
+    for number, post_id in hits.items():
+        excluded[number] = f"Duplicate in Muxed files · post #{post_id}"
+    return excluded
+
+
 async def review_range(client, message, links, *, manual=False):
     chat_id = message.chat.id
     user_id = message.from_user.id
@@ -165,6 +182,11 @@ async def review_range(client, message, links, *, manual=False):
                     return
             else:
                 candidates = await unique_subtitles(client, candidates, messages)
+            exclusions = await review_exclusions(client, candidates.values())
+        except MuxIntegrityError:
+            logger.exception("Destination review failed")
+            await paced_send(chat_id, message.reply_text, "Cannot verify Muxed files. Check channel access and submit the range again.")
+            return
         except FloodWait as exc:
             until = await save_cooldown(exc)
             await paced_send(chat_id, message.reply_text, f"Telegram requested a wait until {until:%Y-%m-%d %H:%M:%S} UTC. Review the range again after that.")
@@ -174,7 +196,13 @@ async def review_range(client, message, links, *, manual=False):
             await paced_send(chat_id, message.reply_text, "Could not read the source channel posts. Check the links and that the bot can access the channel.")
             return
 
-        reasons, blocked = {}, []
+        reasons = {}
+        blocked = [f"#{p['message_id']} {p['name'][:140]} · {exclusions[p['message_id']]}"
+                   for p in candidates.values() if p["message_id"] in exclusions]
+        if manual and blocked:
+            await paced_send(chat_id, message.reply_text, blocked[0], parse_mode=enums.ParseMode.DISABLED)
+            return
+        candidates = {k: p for k, p in candidates.items() if p["message_id"] not in exclusions}
         pairs, skipped = await asyncio.to_thread(
             match_range, candidates.values(), manual=manual, reasons=reasons, blocked=blocked,
         )
@@ -336,6 +364,26 @@ async def handle_range_callback(client, query):
             return
         choice = review.actions[int(index)]
         action = choice[0]
+        excluded = {}
+        if action not in ("cancel", "blocked", "home"):
+            try:
+                excluded = await review_exclusions(client, review.videos.values())
+            except (FloodWait, MuxIntegrityError) as exc:
+                wait = f" Wait {exc.value}s." if isinstance(exc, FloodWait) else ""
+                await paced_send(chat_id, query.message.reply_text,
+                                 "Cannot verify Muxed files. Review unchanged." + wait + " Please retry.")
+                return
+        if excluded:
+            skipped = [f"#{i} {review.videos[i]['name'][:140]} · {reason}" for i, reason in excluded.items()]
+            updated = replace(review.move(("home", 0, 0, 0)),
+                              videos={i: v for i, v in review.videos.items() if i not in excluded},
+                              selected={i: s for i, s in review.selected.items() if i not in excluded},
+                              manual=review.manual.difference(excluded), blocked=review.blocked + skipped)
+            text, markup = review_message(updated)
+            await query.message.edit_text("Destination changed. Review the updated batch.\n" + text,
+                                          parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
+            reviews[user_id] = updated
+            return
         if action not in ("approve", "cancel"):
             updated = review.move(choice)
             text, markup = review_message(updated)

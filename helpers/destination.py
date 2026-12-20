@@ -80,29 +80,53 @@ class History:
             newest = max(newest, message.id)
         self.latest = newest
 
-    async def check(self, client, name, size):
+    async def find_duplicates(self, client, videos):
+        """Refresh once per batch and verify likely hits against current Telegram posts."""
+        if not videos:
+            return {}
         reader = getattr(client, "history_reader", None)
-        if not reader or not size:
-            raise MuxIntegrityError("Duplicate check requires channel history access and video size.")
-        title, _ = identity(name)
+        if not reader:
+            raise MuxIntegrityError("Destination history access is required.")
         async with self.lock:
             try:
                 await self.refresh(reader)
-                entries = self.files.get(title, {})
-                for post_id, (other, length) in list(entries.items()):
-                    if not matches(name, size, other, length):
-                        continue
-                    # Confirm cached hits in case a moderator deleted or edited a post.
-                    post = await reader.get_messages(DESTINATION_CHANNEL_ID, post_id)
-                    entries.pop(post_id)
-                    if not post.empty:
-                        self.remember(post)
-                        if post_id in entries and matches(name, size, *entries[post_id]):
-                            raise Duplicate(post_id)
-            except (Duplicate, FloodWait, MuxIntegrityError):
+                hits = {}
+                for key, (name, size) in videos.items():
+                    if not size:
+                        raise MuxIntegrityError("Video size is required for duplicate checking.")
+                    title, _ = identity(name)
+                    for post_id, (other, length) in self.files.get(title, {}).items():
+                        if matches(name, size, other, length):
+                            hits[post_id] = title
+                ids = list(hits)
+                for start in range(0, len(ids), 100):
+                    batch = ids[start:start + 100]
+                    posts = await reader.get_messages(DESTINATION_CHANNEL_ID, batch)
+                    if len(posts) != len(batch):
+                        raise MuxIntegrityError("Incomplete destination lookup.")
+                    for post_id, post in zip(batch, posts):
+                        if not post.empty and post.id != post_id:
+                            raise MuxIntegrityError("Unexpected destination post.")
+                        self.files[hits[post_id]].pop(post_id, None)
+                        if not post.empty:
+                            self.remember(post)
+                duplicates = {}
+                for key, (name, size) in videos.items():
+                    title, _ = identity(name)
+                    for post_id, (other, length) in self.files.get(title, {}).items():
+                        if matches(name, size, other, length):
+                            duplicates[key] = post_id
+                            break
+                return duplicates
+            except (FloodWait, MuxIntegrityError):
                 raise
             except Exception as exc:
-                raise MuxIntegrityError("Could not verify destination history. Upload blocked.") from exc
+                raise MuxIntegrityError("Could not verify destination history.") from exc
+
+    async def check(self, client, name, size):
+        duplicates = await self.find_duplicates(client, {0: (name, size)})
+        if 0 in duplicates:
+            raise Duplicate(duplicates[0])
 
 
 history = History()
