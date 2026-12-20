@@ -6,13 +6,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
-from pyrogram import enums, filters
+from pyrogram import Client, enums, filters
 from pyrogram.errors import FloodWait, RPCError
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pyromod.exceptions import ListenerStopped, ListenerTimeout
 from pyromod.types import ListenerTypes
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
+from config import Config
+from helpers.channel_review import Review
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from contextlib import nullcontext
 from helpers.destination import Duplicate, destination_lock, history
@@ -43,6 +45,7 @@ class Batch:
     task: asyncio.Task | None = None
     sample_index: int = 0
     warned_unsupported: bool = False
+    review: Review | None = None
 
 
 def controls(*options):
@@ -421,6 +424,102 @@ async def choose_sample_file(batch, message, page):
     await batch_prompt(batch, message, "sample_file", "Choose a video version for the 30-second sample.", buttons)
 
 
+def private_review(batch, automatic):
+    videos, subtitles, blocked = {}, {}, []
+    for item in batch.files.values():
+        message, name, is_subtitle = item
+        if ((message.video or message.document).file_size or 0) > MAX_FILE_BYTES:
+            blocked.append(f"Over 2 GB · {name[:180]}")
+            continue
+        target = subtitles if is_subtitle else videos
+        target[message.id] = {"name": name, "item": item}
+    for index, (episode, video, _) in enumerate(automatic):
+        if video[0].id in videos:
+            videos[video[0].id].update(order=index, label=episode)
+    selected = {v[0].id: sub[0].id for _, v, sub in automatic
+                if v[0].id in videos and sub[0].id in subtitles}
+    manual = frozenset()
+    if batch.review:
+        # Returning to collection must not undo a confirmed correction.
+        for vid in batch.review.manual:
+            sid = batch.review.selected[vid]
+            if vid in videos and sid in subtitles:
+                selected[vid] = sid
+                manual |= {vid}
+    return Review(0, 0, 0, videos, subtitles, selected, {}, blocked, manual, private=True)
+
+
+def private_markup(review):
+    text, rows = review.render()
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, callback_data=data) for label, data in row]
+        for row in rows
+    ])
+
+
+async def start_private_review(batch, status):
+    batch.stage = "reviewing"
+    try:
+        automatic, _ = await asyncio.to_thread(match_private_batch, tuple(batch.files.values()))
+        if batches.get(status.chat.id) is not batch:
+            return
+        review = private_review(batch, automatic)
+        text, markup = private_markup(review)
+        prompt = await send_batch_reply(status, text, reply_markup=markup, parse_mode=enums.ParseMode.DISABLED)
+        batch.control, batch.review, batch.stage = prompt.id, review, "pairing"
+    finally:
+        if batch.stage == "reviewing":
+            batch.stage = "collect"
+
+
+@Client.on_callback_query(filters.regex(r"^pbpair:[0-9a-f]{32}:[0-9]{1,2}$"), group=-2)
+async def private_pair_callback(client, callback):
+    await handle_private_pair(callback)
+    callback.stop_propagation()
+
+
+async def handle_private_pair(callback):
+    account, status = callback.from_user, callback.message
+    batch = batches.get(account.id)
+    _, token, index = callback.data.split(":")
+    if (not status or status.chat.id != account.id or not batch or batch.direct
+            or batch.stage != "pairing" or status.id != batch.control or not batch.review
+            or token != batch.review.token or int(index) >= len(batch.review.actions)):
+        await callback.answer("Use your latest private batch review.", show_alert=True)
+        return
+    user = UserSettings(account.id, account.first_name)
+    if user.banned or (account.id != int(Config.OWNER) and not user.allowed):
+        await callback.answer("Batch access is restricted.", show_alert=True)
+        return
+    choice = batch.review.actions[int(index)]
+    action = choice[0]
+    batch.stage = "editing"
+    try:
+        await callback.answer()
+        if batches.get(account.id) is not batch:
+            return
+        if action == "cancel":
+            batches.pop(account.id)
+            await status.edit_text("Private batch cancelled.")
+        elif action == "collect":
+            await batch_prompt(batch, status, "collect", "Send more videos or subtitles, then review the batch.",
+                               [("Review batch", "review"), ("Cancel batch", "cancel")])
+        elif action == "approve":
+            ordered = sorted(batch.review.pairs, key=lambda pair: pair[0].get("order", len(batch.files)))
+            batch.pairs = [(video.get("label", video["name"][:100]), video["item"], sub["item"])
+                           for video, sub in ordered]
+            if not await confirm_inferred_seasons(batch, status):
+                await batch_sample_prompt(batch, status)
+        else:
+            updated = batch.review.move(choice)
+            text, markup = private_markup(updated)
+            await status.edit_text(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
+            batch.review = updated
+    finally:
+        if batch.stage in ("editing", "confirm_season") and batch.control == status.id:
+            batch.stage = "pairing"
+
+
 async def batch_callback(client, callback, user):
     status = callback.message
     user_id = callback.from_user.id
@@ -443,23 +542,12 @@ async def batch_callback(client, callback, user):
         await callback.answer()
         await send_batch_reply(status, "Batch cancelled.")
     elif action == "review" and batch.stage == "collect":
-        pairs, issues = await asyncio.to_thread(match_private_batch, tuple(batch.files.values()))
-        if not pairs:
-            await callback.answer("No unambiguous pairs yet.", show_alert=True)
-            if issues:
-                await send_summary(status, issues)
+        if not batch.files:
+            await callback.answer("Send videos and subtitles first.", show_alert=True)
             return
-        batch.pairs, batch.stage = pairs, "reviewing"
         await callback.answer()
-        lines = ["Matched files"]
-        lines.extend(f"{episode} · {video[1][:180]} → {sub[1][:180]}" for episode, video, sub in pairs)
-        if issues:
-            lines.extend(["", "Files that will be skipped", *issues])
-        await send_summary(status, lines)
-        if batches.get(user_id) is not batch:
-            return
-        if not await confirm_inferred_seasons(batch, status):
-            await batch_sample_prompt(batch, status)
+        if batches.get(user_id) is batch and batch.stage == "collect":
+            await start_private_review(batch, status)
     elif action == "confirm_season" and batch.stage == "confirm_season":
         batch.stage = "reviewing"
         await callback.answer()

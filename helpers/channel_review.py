@@ -27,6 +27,7 @@ class Review:
     subtitle: int = 0
     token: str = field(default_factory=lambda: uuid4().hex)
     actions: list = field(default_factory=list)
+    private: bool = False
 
     @property
     def pairs(self):
@@ -46,13 +47,15 @@ class Review:
         self.actions.clear()
 
         def button(text, screen, page=0, video=0, subtitle=0):
-            data = f"cmrange:{self.token}:{len(self.actions)}"
+            prefix = "pbpair" if self.private else "cmrange"
+            data = f"{prefix}:{self.token}:{len(self.actions)}"
             self.actions.append((screen, page, video, subtitle))
             return text, data
 
         missing = sorted(self.videos.keys() - self.selected.keys())
         matched = len(self.selected)
-        lines = [f"🎬 CineBuddy · Posts {self.start}–{self.end}",
+        heading = "Private batch · Files return to this chat" if self.private else f"Posts {self.start}–{self.end}"
+        lines = [f"🎬 CineBuddy · {heading}",
                  f"Videos {len(self.videos) + len(self.blocked)} · Subtitles {len(self.subtitles)}",
                  f"Matched {matched} · Unmatched {len(missing)} · Skipped {len(self.blocked)}", ""]
         if self.screen == "home":
@@ -66,10 +69,13 @@ class Review:
             if self.blocked:
                 rows.append([button(f"Skipped files ({len(self.blocked)})", "blocked")])
             if matched:
-                rows.append([button(f"✅ Approve matched files ({matched})", "approve")])
+                label_text = "Continue to preview" if self.private else "Approve matched files"
+                rows.append([button(f"✅ {label_text} ({matched})", "approve")])
             else:
                 lines.append("No matches ready for approval.")
-            rows.append([button("Cancel review", "cancel")])
+            if self.private:
+                rows.append([button("➕ Add more files", "collect")])
+            rows.append([button("Cancel batch" if self.private else "Cancel review", "cancel")])
         elif self.screen == "check":
             v, sub = self.videos[self.video], self.subtitles[self.subtitle]
             lines.extend(["🎬 " + v["name"][:500], "📝 " + sub["name"][:500],
@@ -83,7 +89,8 @@ class Review:
                 items = sorted(self.subtitles)
                 lines.extend(["🎬 " + self.videos[self.video]["name"][:250], "Choose a subtitle."])
                 if not items:
-                    lines.append("No usable subtitles. Select a range that includes the subtitle posts.")
+                    lines.append("Back to batch → Add more files to send subtitles." if self.private else
+                                 "No usable subtitles. Select a range that includes the subtitle posts.")
             elif self.screen == "blocked":
                 items = self.blocked
                 lines.append("Skipped files")
