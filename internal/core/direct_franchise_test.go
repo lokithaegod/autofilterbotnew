@@ -60,3 +60,30 @@ func TestNumberedFranchiseAcrossLanguageSections(t *testing.T) {
 		t.Fatalf("wrong Tamil film headers: %v", keyboard)
 	}
 }
+
+func TestTransformersMixedMovieAndEpisodeResults(t *testing.T) {
+	pages := []autofilter.Files{{
+		testDirectFile("episode", "Transformers.War.for.Cybertron.S03E06.720p.mkv"),
+		testDirectFile("rise", "Transformers.Rise.of.the.Beasts.2023.720p.mkv"),
+		testDirectFile("knight", "Transformers.The.Last.Knight.2017.1080p.mkv"),
+		testDirectFile("first", "Transformers.2007.720p.mkv"),
+		testDirectFile("dub", "Transformers_4_Age_of_Extinction_2014_720p_Tamil.mkv"),
+	}}
+	if !hasMixedMovieFranchise("transformers", pages) {
+		t.Fatal("movies should qualify when episodes are also present")
+	}
+	pages[0][4].File.FileType = "video"
+	groups := groupDirectMovieFiles(pages, nil)
+	if len(groups.Episodes) != 1 || len(groups.TamilVideos) != 1 || len(groups.regular()) != 3 {
+		t.Fatalf("incorrect section membership: %+v", groups)
+	}
+	f := findNumberedFranchise("transformers", groups.regular(), groups.TamilVideos)
+	entries := f.entries(groups.regular())
+	if len(entries) != 3 || entries[0].part != 1 || entries[1].part != 5 || entries[2].part != 7 {
+		t.Fatalf("incorrect release order: %+v", entries)
+	}
+	keyboard := directFileKeyboard("abcdefghijklmno", groups, "tv", 0, 1, "AutofilterMGbot", &config.Config{}, "", "transformers")
+	if keyboard[0][0].Text != "📺 TV Episodes (1)" {
+		t.Fatalf("missing TV section: %v", keyboard)
+	}
+}
