@@ -58,12 +58,13 @@ func RemoveWelcomePhoto(bot *gotgbot.Bot,ctx *ext.Context)error{
  _,err=ctx.Message.Reply(bot,msg,nil);return err
 }
 func sendRandomWelcome(bot *gotgbot.Bot,ctx *ext.Context)error {
- photos,err:=_app.DB.ListWelcomePhotos()
- if err!=nil||len(photos)==0{return StaticCommands(bot,ctx)}
- photo:=photos[rand.Intn(len(photos))]
  welcome:=_app.Config.GetStartMessage(bot.Username)
  welcome.Format(_app.BasicMessageValues(ctx))
  keyboard:=gotgbot.InlineKeyboardMarkup{InlineKeyboard:button.UnwrapKeyboard(welcome.Keyboard)}
+ if ctx.EffectiveChat.Type=="private" && sendWelcomeAnimation(bot,ctx.EffectiveChat.Id,welcome.Text,keyboard)==nil{return nil}
+ photos,err:=_app.DB.ListWelcomePhotos()
+ if err!=nil||len(photos)==0{return StaticCommands(bot,ctx)}
+ photo:=photos[rand.Intn(len(photos))]
  _,err=bot.SendPhoto(ctx.EffectiveChat.Id,gotgbot.InputFileByID(photo),&gotgbot.SendPhotoOpts{
   Caption:welcome.Text,ParseMode:gotgbot.ParseModeHTML,ReplyMarkup:keyboard,
  })
