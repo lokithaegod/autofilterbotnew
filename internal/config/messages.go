@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -9,21 +8,26 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/model/message"
 )
 
-// GetStartMessage returns the custom start message if available or the default values.
-// botUsername must be provided to create the add to group button.
-func (c *Config) GetStartMessage(botUsername string) *message.Message {
-	var (
-		text    string
-		buttons [][]button.InlineKeyboardButton
-	)
+// GetStartMessage preserves saved welcome text and keyboard settings.
+func (c *Config) GetStartMessage(_ string) *message.Message {
+	var buttons [][]button.InlineKeyboardButton
+	text := c.StartText
+	if text == "" {
+		text = `👋 <b>Hey {welcome_name}! I'm your CineBuddy.</b>
 
-	addToGroupUrl := fmt.Sprintf("https://t.me/%s?startgroup&admin=delete_messages+pin_messages+invite_users+ban_users+promote_members", botUsername)
+Confused about where to find your favourite movie? I've got you covered! 😉
 
-	if c.StartText != "" {
-		text = c.StartText
-	} else {
-		text = fmt.Sprintf(`<i><b>Hᴇʏ Tʜᴇʀᴇ <tg-spoiler>{mention}</tg-spoiler> 👅</b></i>
-<blockquote><b>𝖠𝖼𝖼𝖾𝗌𝗌 𝖧𝗎𝗇𝖽𝗋𝖾𝖽𝗌 𝗈𝖿 𝖳𝗁𝗈𝗎𝗌𝖺𝗇𝖽𝗌 𝗈𝖿 𝖥𝗂𝗅𝖾𝗌 𝖤𝖺𝗌𝗂𝗅𝗒... <a href='%s'>𝖠𝖽𝖽 𝖬𝖾</a> 𝖳𝗈 𝖺 𝖦𝗋𝗈𝗎𝗉 𝗈𝗋 𝖳𝗒𝗉𝖾 𝖬𝗒 𝖴𝗌𝖾𝗋𝗇𝖺𝗆𝖾 𝗂𝗇 𝖠𝗇𝗒 𝖢𝗁𝖺𝗍 𝖳𝗈 𝖲𝗍𝖺𝗋𝗍 𝖲𝖾𝖺𝗋𝖼𝗁𝗂𝗇𝗀!!</b></blockquote>`, addToGroupUrl)
+🎬 <b>Tell me what you're looking for.</b>
+
+🔹 Send a movie name
+🔹 Search for a web series
+🔹 Find Malayalam subtitled movies
+
+💡 <i>Example: Interstellar 2014</i>
+
+⭐ Support us with just ₹1 and unlock Premium Features.
+
+<b>Happy Watching! 🍿</b>`
 	}
 
 	if len(c.StartButtons) != 0 {
