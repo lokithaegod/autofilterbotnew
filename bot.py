@@ -329,7 +329,7 @@ async def cancel_all_muxes_handler(c: Client, m: Message):
 
 
 @mergeApp.on_message(
-    (filters.document | filters.video | filters.audio) & filters.private
+    (filters.document | filters.video | filters.audio) & filters.private & ~filters.me
 )
 @media_job
 async def files_handler(c: Client, m: Message):
@@ -527,7 +527,7 @@ async def files_handler(c: Client, m: Message):
             await m.reply("Send a supported subtitle file for the currently queued video.")
 
 
-@mergeApp.on_message(filters.photo & filters.private)
+@mergeApp.on_message(filters.photo & filters.private & ~filters.me)
 @media_job
 async def photo_handler(c: Client, m: Message):
     user = UserSettings(m.chat.id, m.from_user.first_name)
