@@ -8,11 +8,19 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/model/message"
 )
 
-// GetStartMessage preserves saved welcome text and keyboard settings.
+// Only the previous stock caption should give way to the new default.
+// Leave MongoDB and other admin-written greetings untouched.
+func isLegacyWelcome(text string) bool {
+	const legacy = "Welcome to CINE BUDDY! 🎬 Search our available files and enjoy!"
+	text = strings.ReplaceAll(text, "\ufe0f", "")
+	return strings.Join(strings.Fields(text), " ") == legacy
+}
+
+// GetStartMessage preserves custom welcome text and keyboard settings.
 func (c *Config) GetStartMessage(_ string) *message.Message {
 	var buttons [][]button.InlineKeyboardButton
 	text := c.StartText
-	if text == "" {
+	if text == "" || isLegacyWelcome(text) {
 		text = `👋 <b>Hey {welcome_name}! I'm your CineBuddy.</b>
 
 Confused about where to find your favourite movie? I've got you covered! 😉
