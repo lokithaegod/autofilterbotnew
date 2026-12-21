@@ -36,7 +36,7 @@ func StaticCommands(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 
 		if m, ok := c.Message.(gotgbot.Message); ok {
-			isMedia = m.Animation != nil || functions.HasMedia(&m)
+			isMedia = functions.HasMedia(&m)
 		}
 	} else {
 		m := ctx.EffectiveMessage
