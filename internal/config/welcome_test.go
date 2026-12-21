@@ -41,3 +41,20 @@ func TestWelcomeKeyboardPreservesSavedConfiguration(t *testing.T) {
 		t.Fatal("default welcome is missing donation action")
 	}
 }
+
+func TestLegacyWelcomeUsesFriendlyCaption(t *testing.T) {
+	const old = "Welcome to CINE BUDDY! 🎬 Search our available files and enjoy!"
+	const username = "AutofilterMGbot"
+	for _, saved := range []string{old, " Welcome to CINE BUDDY! 🎬️\nSearch our available files and enjoy! "} {
+		cfg := &Config{StartText: saved}
+		got := cfg.GetStartMessage(username).Format(map[string]string{"welcome_name": "Sonat"})
+		want := (&Config{}).GetStartMessage(username).Format(map[string]string{"welcome_name": "Sonat"})
+		if got.Text != want.Text || !reflect.DeepEqual(got.Keyboard, want.Keyboard) || cfg.StartText != saved {
+			t.Fatal("legacy welcome should render the personalized default without modifying settings")
+		}
+	}
+	custom := old + " New announcements below."
+	if got := (&Config{StartText: custom}).GetStartMessage(username).Text; got != custom {
+		t.Fatal("custom welcome was replaced")
+	}
+}
