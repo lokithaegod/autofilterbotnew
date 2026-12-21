@@ -1,0 +1,18 @@
+name: CineBuddy welcome check
+on:
+  push:
+    branches: ['test/cinebuddy-animation-7b54a56']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
