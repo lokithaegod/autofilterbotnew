@@ -10,25 +10,12 @@ import (
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
-	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/captiontags"
 	"github.com/Jisin0/autofilterbot/internal/database/mongo"
-	"github.com/Jisin0/autofilterbot/internal/model/message"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 	"go.uber.org/zap"
 )
-
-func addSurpriseButton(welcome *message.Message, chatType string) {
-	if chatType != "private" {
-		return
-	}
-	// Copy the outer slice so configured welcome buttons can be shared safely.
-	rows := append([][]button.InlineKeyboardButton(nil), welcome.Keyboard...)
-	welcome.Keyboard = append(rows, []button.InlineKeyboardButton{{
-		Text: "🎲 Surprise Me", CallbackData: "surprise|all",
-	}})
-}
 
 type surpriseMovie struct {
 	fileID string

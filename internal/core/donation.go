@@ -29,6 +29,10 @@ func donationSupportButton() gotgbot.InlineKeyboardButton {
 var donationQR []byte
 
 func Donate(bot *gotgbot.Bot, ctx *ext.Context) error {
+	if callback := ctx.CallbackQuery; callback != nil {
+		_, _ = callback.Answer(bot, nil)
+		return sendDonationDetails(bot, callback.From.Id, "")
+	}
 	if ctx.Message == nil || ctx.Message.Chat.Type != "private" {
 		return nil
 	}

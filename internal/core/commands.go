@@ -54,7 +54,8 @@ func StaticCommands(bot *gotgbot.Bot, ctx *ext.Context) error {
 	switch commandName {
 	case "start":
 		msg = _app.Config.GetStartMessage(bot.Username)
-		addSurpriseButton(msg, ctx.EffectiveChat.Type)
+	case "donate":
+		return Donate(bot, ctx)
 	case "about":
 		msg = _app.Config.GetAboutMessage()
 		extraValues = map[string]any{

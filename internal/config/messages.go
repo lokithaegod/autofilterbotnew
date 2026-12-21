@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/model/message"
@@ -29,15 +31,35 @@ func (c *Config) GetStartMessage(botUsername string) *message.Message {
 	} else {
 		buttons = [][]button.InlineKeyboardButton{
 			{{Text: "ᴀʙᴏᴜᴛ", CallbackData: "cmd:about"}, {Text: "ʜᴇʟᴘ", CallbackData: "cmd:help"}},
-			{{Text: "ᴘʀɪᴠᴀᴄʏ", CallbackData: "cmd:privacy"}, {Text: "sᴇᴀʀᴄʜ 🔎", SwitchInlineQueryCurrentChat: "", IsInline: true}},
-			{{Text: "➕ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ  ➕", Url: addToGroupUrl}},
+			{{Text: "ᴘʀɪᴠᴀᴄʏ", CallbackData: "cmd:privacy"}},
 		}
 	}
 
 	return &message.Message{
 		Text:     text,
-		Keyboard: buttons,
+		Keyboard: welcomeKeyboard(buttons),
 	}
+}
+
+// welcomeKeyboard filters legacy actions without mutating saved custom buttons.
+func welcomeKeyboard(buttons [][]button.InlineKeyboardButton) [][]button.InlineKeyboardButton {
+	rows := make([][]button.InlineKeyboardButton, 0, len(buttons)+1)
+	for _, row := range buttons {
+		kept := make([]button.InlineKeyboardButton, 0, len(row))
+		for _, btn := range row {
+			link, _ := url.Parse(btn.Url)
+			if btn.IsInline || btn.SwitchInlineQueryCurrentChat != "" ||
+				strings.HasPrefix(btn.CallbackData, "surprise|") || btn.CallbackData == "cmd:search" ||
+				btn.CallbackData == "cmd:donate" || (link != nil && link.Query().Has("startgroup")) {
+				continue
+			}
+			kept = append(kept, btn)
+		}
+		if len(kept) > 0 {
+			rows = append(rows, kept)
+		}
+	}
+	return append(rows, []button.InlineKeyboardButton{{Text: "⭐ Premium from ₹1", CallbackData: "cmd:donate"}})
 }
 
 func (c *Config) GetAboutMessage() *message.Message {
