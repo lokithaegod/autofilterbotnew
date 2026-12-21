@@ -27,6 +27,7 @@ var privateBotCommands = append(append([]gotgbot.BotCommand{},publicBotCommands.
 )
 
 var adminBotCommands = append(append([]gotgbot.BotCommand{},privateBotCommands...),
+ gotgbot.BotCommand{Command:"requests", Description:"Unavailable movie request dashboard"},
  gotgbot.BotCommand{Command:"captionaudit",Description:"Audit indexed video captions"},
  gotgbot.BotCommand{Command:"admin",Description:"Open my private admin menu"},
  gotgbot.BotCommand{Command:"dashboard",Description:"Private admin dashboard"},
@@ -84,7 +85,7 @@ func AdminMenu(bot *gotgbot.Bot,ctx *ext.Context) error {
  keyboard:=gotgbot.InlineKeyboardMarkup{InlineKeyboard:[][]gotgbot.InlineKeyboardButton{
   {{Text:"📊 Dashboard",CallbackData:"admenu|dashboard"},{Text:"💓 Alive",CallbackData:"admenu|alive"}},
   {{Text:"📈 Stats",CallbackData:"admenu|stats"},{Text:"⚙️ Settings",CallbackData:"admenu|settings"}},
-  {{Text:"🩺 Health details",CallbackData:"admenu|health"}},
+  {{Text:"🩺 Health details",CallbackData:"admenu|health"},{Text:"🎬 Requests",CallbackData:"rq|list|1|pending|0|"}},
   {{Text:"📥 Index help",CallbackData:"admenu|index"},{Text:"📣 Broadcast help",CallbackData:"admenu|broadcast"}},
  }}
  _,err:=bot.SendMessage(ctx.EffectiveChat.Id,msg,&gotgbot.SendMessageOpts{ReplyMarkup:keyboard})
