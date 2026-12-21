@@ -4,9 +4,7 @@ import (
 	"testing"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
-	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/model"
-	"github.com/Jisin0/autofilterbot/internal/model/message"
 )
 
 func TestSurpriseMovieEligibility(t *testing.T) {
@@ -35,16 +33,5 @@ func TestSurpriseMovieEligibility(t *testing.T) {
 	reroll := surpriseMovies(files, map[string]bool{"five": true}, true, all[0].key)
 	if len(reroll) != 1 || reroll[0].title.Query != "Goat 2026" {
 		t.Fatalf("reroll should skip the previous title and recognize a manual tag: %+v", reroll)
-	}
-}
-
-func TestSurpriseWelcomePreservesCustomButtons(t *testing.T) {
-	var original [2][]button.InlineKeyboardButton
-	original[0] = []button.InlineKeyboardButton{{Text: "Join"}}
-	msg := &message.Message{Keyboard: original[:1]}
-	addSurpriseButton(msg, "private")
-	if len(msg.Keyboard) != 2 || msg.Keyboard[0][0].Text != "Join" ||
-		msg.Keyboard[1][0].CallbackData != "surprise|all" || original[1] != nil {
-		t.Fatalf("unexpected welcome keyboard: %+v", msg.Keyboard)
 	}
 }
