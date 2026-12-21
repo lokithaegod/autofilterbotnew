@@ -101,6 +101,8 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCommand("resetwelcome", ResetWelcome), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("setwelcomebutton", SetWelcomeButton), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("resetwelcomebuttons", ResetWelcomeButtons), commandHandlerGroup)
+ d.AddHandlerToGroup(handlers.NewCommand("requests", RequestDashboard), commandHandlerGroup)
+ d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("rq|"), RequestDashboard), callbackQueryGroup)
  d.AddHandlerToGroup(handlers.NewCommand("addfilter", AddKeywordFilter), commandHandlerGroup)
  d.AddHandlerToGroup(handlers.NewCommand("addglobalfilter", AddKeywordFilter), commandHandlerGroup)
  d.AddHandlerToGroup(handlers.NewCommand("delfilter", DeleteKeywordFilter), commandHandlerGroup)

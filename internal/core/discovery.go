@@ -143,6 +143,7 @@ func AdvancedFind(bot *gotgbot.Bot,ctx *ext.Context)error{
  files,err:=searchCatalog(filter,40)
  if err!=nil{return err}
  if filter.Query!="" {_= _app.DB.LogSearch(filter.Query)}
+ if len(files)==0 {trackAdvancedMiss(ctx.Message,filter)}
  return sendCatalog(bot,ctx.Message.Chat.Id,"Filtered files",filter.Query,files)
 }
 

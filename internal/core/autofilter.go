@@ -175,6 +175,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		_app.Log.Warn("premium search unavailable", zap.Error(premiumErr))
 	}
 	if len(files) == 0 && len(premiumPages) == 0 {
+		if premiumErr == nil && searchContext.Err() == nil && ctx.Message != nil {
+			trackMissingRequest(ctx.Message, search)
+		}
 		if search.audio == "" && search.year == "" {
 			suggestions, suggestErr := SuggestTitles(search.title)
 			if suggestErr == nil && len(suggestions) > 0 {
