@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"html"
 
 	"github.com/Jisin0/autofilterbot/internal/format"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -15,11 +16,15 @@ func (core *Core) BasicMessageValues(ctx *ext.Context, extraValues ...map[string
 	)
 
 	values := map[string]string{
-		"my_name": core.Bot.FirstName,
+		"my_name":      core.Bot.FirstName,
+		"welcome_name": "there",
 	}
 
 	if u != nil {
 		values["first_name"] = u.FirstName
+		if u.FirstName != "" {
+			values["welcome_name"] = html.EscapeString(u.FirstName)
+		}
 		values["user_id"] = fmt.Sprint(u.Id)
 
 		fullName := u.FirstName
