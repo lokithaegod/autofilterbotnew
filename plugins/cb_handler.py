@@ -16,7 +16,8 @@ from helpers import database
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.media_cleanup import media_job, run_manual_mux
 from helpers.output_name import output_name, suggested_name
-from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, preview_subtitle_tracks, subtitle_preview
+from helpers.subtitle_preview import parse_preview_time
+from helpers.manual_preview import manual_preview
 from helpers.utils import UserSettings
 from bot import (
     LOGGER,
@@ -169,26 +170,21 @@ async def prepare_subtitle_approval(c, cb, position):
         if not media or not media.file_name:
             raise ValueError("The queued video is unavailable.")
         filename = f"downloads/{user_id}/{suggested_name(media.file_name)}"
-        if sampled:
-            tracks = await c.get_messages(cb.message.chat.id, list(subtitles))
-            for attempt in range(2):
-                try:
-                    async with subtitle_preview(c, movie, tracks, status=cb.message, position=position) as (sample, start, existing):
-                        if key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
-                            return
-                        progress = stage_progress(cb.message, "Uploading the sample…", unit="bytes")
-                        await progress(0, sample.stat().st_size)
-                        await cb.message.reply_document(
-                            str(sample), progress=progress,
-                            caption=f"Sample from {start}. Open the MKV to check the timing. Subtitles appear where there are cues in the selected section.",
-                        )
-                    break
-                except PreviewStreamError:
-                    if attempt or key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
-                        raise
-                    await edit_mux_progress(cb.message, "The video stream ended early. Retrying the sample…")
-        else:
-            existing = await preview_subtitle_tracks(c, movie)
+        tracks = await c.get_messages(cb.message.chat.id, list(subtitles)) if sampled else []
+
+        def current():
+            return key in pending_subtitle_previews and subtitle_queue(user_id) == queue
+
+        async with manual_preview(c, movie, user_id, cb.message, tracks, position, current) as (sample, start, existing):
+            if not current():
+                return
+            if sampled:
+                progress = stage_progress(cb.message, "Uploading the sample…", unit="bytes")
+                await progress(0, sample.stat().st_size)
+                await cb.message.reply_document(
+                    str(sample), progress=progress,
+                    caption=f"Sample from {start}. Open the MKV to check the timing. Subtitles appear where there are cues in the selected section.",
+                )
         if key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
             return
         prompt = await cb.message.reply_text(

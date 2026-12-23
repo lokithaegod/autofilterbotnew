@@ -16,6 +16,7 @@ from bot import (
 from config import Config
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
+from helpers.manual_preview import cached_video
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from helpers.display_progress import Progress, edit_mux_progress
 from helpers.ffmpeg_helper import MergeSubNew, take_screen_shot
@@ -51,6 +52,13 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
     for message_id in list_message_ids:
         i = messages[message_id]
         media = i.video or i.document
+        if message_id == video_mess:
+            cached = cached_video(cb.from_user.id, i)
+            if cached:
+                await edit_mux_progress(cb.message, "Reusing the verified video download…")
+                vid_list.append(cached)
+                n += 1
+                continue
         await edit_mux_progress(cb.message, f"📥 Starting Download of ... `{media.file_name}`")
         LOGGER.info(f"📥 Starting Download of ... {media.file_name}")
         currentFileNameExt = media.file_name.rsplit(sep=".")[-1].lower()

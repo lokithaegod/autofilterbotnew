@@ -3,13 +3,13 @@ import json
 import logging
 import re
 import tempfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from uuid import uuid4
 
 from pyrogram.errors import RPCError
 
-from helpers.display_progress import stage_progress
+from helpers.display_progress import edit_mux_progress, stage_progress
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ def clip_cues(cues, start):
 async def preview_video_source(client, message):
     media = message.video or message.document
     size = media.file_size
-    budget = min(PREVIEW_BUDGET, size - 1)
+    budget = min(PREVIEW_BUDGET, size)
     path = "/" + uuid4().hex
     clients = set()
 
@@ -171,6 +171,8 @@ async def media_command(*args, timeout=150, progress=None, duration=None):
                     raise PreviewStreamError("The video stream ended early.")
                 if "Can't write packet with unknown timestamp" in detail:
                     raise MissingPacketTimestamp("The muxer could not write a packet without a timestamp.")
+                if args[0] == "ffprobe":
+                    raise ValueError("FFprobe could not read video metadata.")
                 raise ValueError("FFmpeg could not create the sample from these files.")
             if progress is not None and duration:
                 await progress(duration, duration)
@@ -204,20 +206,36 @@ def preview_start(cues, duration, position):
 
 
 async def probe_preview_source(url):
-    raw = await media_command(
-        "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
+    raw = await preview_command(
+        url, "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
         "stream=index:stream_tags=title,language:format=duration", "-of", "json", url,
     )
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise PreviewStreamError("FFprobe returned invalid video metadata.") from exc
 
 
-async def preview_subtitle_tracks(client, movie):
-    async with preview_video_source(client, movie) as url:
+async def preview_command(source, *args, **kwargs):
+    try:
+        return await media_command(*args, **kwargs)
+    except FileNotFoundError as exc:
+        raise ValueError(f"{args[0]} is missing on the server.") from exc
+    except (ValueError, TimeoutError) as exc:
+        if source.startswith("http://"):
+            raise PreviewStreamError(f"{args[0]} could not read the Telegram video stream.") from exc
+        if isinstance(exc, TimeoutError):
+            raise ValueError(f"{args[0]} timed out reading the downloaded video.") from exc
+        raise
+
+
+async def preview_subtitle_tracks(client, movie, *, local=None):
+    async with (nullcontext(local) if local else preview_video_source(client, movie)) as url:
         return (await probe_preview_source(url)).get("streams", [])
 
 
 @asynccontextmanager
-async def subtitle_preview(client, movie, subtitles, status=None, position="beginning"):
+async def subtitle_preview(client, movie, subtitles, status=None, position="beginning", *, local=None):
     with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
         folder = Path(directory)
         tracks = []
@@ -228,8 +246,8 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             data = await media_command("ffmpeg", "-v", "error", "-i", file, "-map", "0:s:0", "-f", "srt", "-")
             tracks.append(list(srt_cues(data.decode("utf-8-sig"))))
         if status is not None:
-            await status.edit("Reading video duration and existing subtitle tracks…")
-        async with preview_video_source(client, movie) as url:
+            await edit_mux_progress(status, "Reading video duration and existing subtitle tracks…")
+        async with (nullcontext(local) if local else preview_video_source(client, movie)) as url:
             info = await probe_preview_source(url)
             existing = info.get("streams", [])
             try:
@@ -257,8 +275,8 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
                              f"-metadata:s:s:{index}", "language=mal"]
             if inputs:
                 metadata += ["-disposition:s:0", "default"]
-            await media_command(
-                *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
+            await preview_command(
+                url, *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
                 "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
                 "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
                 "-c:s", "srt", *metadata, str(sample),
