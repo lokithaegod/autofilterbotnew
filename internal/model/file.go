@@ -2,9 +2,11 @@ package model
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Jisin0/autofilterbot/internal/captiontags"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
@@ -53,6 +55,20 @@ const (
 )
 
 func (f *File) deliveryCaption(caption string) string {
+	// The dedicated mux channel is authoritative. A caption or a branded
+	// filename on a regular upload is not sufficient to label it as muxed.
+	if f.ChatId == PremiumChannelID && (f.FileType == FileTypeDocument || f.FileType == FileTypeVideo) {
+		name := strings.TrimSpace(f.OriginalFileName)
+		if name == "" {
+			name = strings.TrimSpace(f.FileName)
+		}
+		const suffix = "\n\n(Malayalam subtitle ✅)"
+		if name != "" && captiontags.IsVideoUpload(name, f.FileType == FileTypeVideo) &&
+			utf8.RuneCountInString(name+suffix) <= 1024 {
+			return html.EscapeString(name) + suffix
+		}
+	}
+
 	if f.Caption == nil {
 		return caption
 	}
