@@ -235,7 +235,7 @@ async def preview_subtitle_tracks(client, movie, *, local=None):
 
 
 @asynccontextmanager
-async def subtitle_preview(client, movie, subtitles, status=None, position="beginning", *, local=None):
+async def subtitle_preview(client, movie, subtitles, status=None, position="beginning", *, local=None, partial=None, info=None):
     with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
         folder = Path(directory)
         tracks = []
@@ -247,8 +247,9 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             tracks.append(list(srt_cues(data.decode("utf-8-sig"))))
         if status is not None:
             await edit_mux_progress(status, "Reading video duration and existing subtitle tracks…")
-        async with (nullcontext(local) if local else preview_video_source(client, movie)) as url:
-            info = await probe_preview_source(url)
+        source = nullcontext(local) if local else preview_video_source(partial or client, movie)
+        async with source as url:
+            info = info or await probe_preview_source(url)
             existing = info.get("streams", [])
             try:
                 duration = round(float(info.get("format", {}).get("duration")) * 1000)
@@ -283,4 +284,9 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
                 progress=stage_progress(status, "Creating the sync sample…") if status else None,
                 duration=PREVIEW_SECONDS,
             )
+        if partial:
+            expected = min(PREVIEW_SECONDS, (duration - start) / 1000) if duration else PREVIEW_SECONDS
+            actual = await media_duration(sample)
+            if not actual or actual + 0.5 < expected:
+                raise PreviewStreamError("The partial sample ended early.")
         yield sample, timestamp(start), existing

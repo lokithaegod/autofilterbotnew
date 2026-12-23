@@ -16,7 +16,8 @@ from bot import (
 from config import Config
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
-from helpers.manual_preview import cached_video
+from helpers.manual_preview import cached_video, fallback_path
+from helpers.partial_video import PartialVideo
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from helpers.display_progress import Progress, edit_mux_progress
 from helpers.ffmpeg_helper import MergeSubNew, take_screen_shot
@@ -71,8 +72,11 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         try:
             c_time = time.time()
             prog = Progress(cb.from_user.id, c, cb.message)
+            downloader = c
+            if message_id == video_mess:
+                downloader = PartialVideo(c, i, fallback_path(cb.from_user.id, i), lambda: not prog.is_cancelled)
             file_dl_path = await verified_download(
-                c, media, verify_video=currentFileNameExt in SUBTITLE_VIDEO_EXTENSIONS,
+                downloader, media, verify_video=currentFileNameExt in SUBTITLE_VIDEO_EXTENSIONS,
                 file_name=f"downloads/{str(cb.from_user.id)}/{str(i.id)}/{tmpFileName}",
                 progress=prog.progress_for_pyrogram,
                 progress_args=(f"🚀 Downloading: `{media.file_name}`", c_time,f"\n**Downloading: {n}/{all}**"),

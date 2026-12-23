@@ -17,12 +17,27 @@ class TelegramError(Exception):
 
 # Don't start the bot or connect to MongoDB during test discovery.
 with patch.dict(sys.modules, {
-    "pyrogram.errors": SimpleNamespace(RPCError=TelegramError, InternalServerError=TelegramError,
+    "pyrogram.errors": SimpleNamespace(MessageNotModified=TelegramError, RPCError=TelegramError, InternalServerError=TelegramError,
                                         FloodWait=type("FloodWait", (TelegramError,), {})),
     "helpers.display_progress": SimpleNamespace(edit_mux_progress=AsyncMock(), stage_progress=lambda *a, **k: AsyncMock()),
     **{name: MagicMock() for name in ("pyrogram.types", "config", "__init__", "helpers.utils", "ffmpeg")},
 }):
     from helpers import manual_preview as manual
+    from helpers.partial_video import NeedsApproval, PartialVideo
+    from helpers.subtitle_preview import CHUNK_SIZE
+    sys.modules.update({name: MagicMock() for name in (
+        "pyrogram", "pyromod.exceptions", "pyromod.types", "pyromod.listen", "helpers.database",
+        "bot", "plugins.mergeVideo", "plugins.mergeVideoAudio",
+        "plugins.streams_extractor", "plugins.usettings",
+    )})
+    sys.modules["pyromod.listen"].Client.on_callback_query.return_value = lambda handler: handler
+    sys.modules.update({name: MagicMock() for name in (
+        "hachoir.metadata", "hachoir.parser", "helpers.rclone_upload", "helpers.uploader", "PIL",
+        "pyrogram.errors.exceptions.flood_420", "pyrogram.errors.rpc_error",
+    )})
+    sys.modules["helpers.display_progress"].Progress = MagicMock()
+    from plugins import mergeVideoSub as merger
+    from plugins import cb_handler as callbacks
     from helpers.ffmpeg_helper import MergeSubNew
     from helpers.mux_integrity import MuxIntegrityError, probe_media
     from helpers.subtitle_preview import PreviewStreamError
@@ -37,13 +52,17 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         cls.addClassCleanup(directory.cleanup)
         cls.source = Path(directory.name) / "movie.mkv"
         cls.sub = cls.source.with_suffix(".srt")
-        cls.sub.write_text("1\n00:00:01,000 --> 00:00:03,000\nTest\n", encoding="utf-8")
+        cls.sub.write_text("1\n00:00:01,000 --> 00:00:03,000\nTest\n\n2\n00:00:49,000 --> 00:00:51,000\nMiddle\n", encoding="utf-8")
         subprocess.run([
-            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5:duration=32",
-            "-f", "lavfi", "-i", "sine=duration=32", "-i", str(cls.sub),
-            "-c:v", "libx264", "-threads", "1", "-c:a", "aac", "-c:s", "srt",
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=96",
+            "-f", "lavfi", "-i", "sine=duration=96", "-i", str(cls.sub),
+            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-c:a", "aac", "-c:s", "srt",
             "-metadata:s:s:0", "language=eng", str(cls.source),
         ], check=True)
+
+        cls.mp4 = cls.source.with_suffix(".mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(cls.source), "-map", "0", "-c", "copy",
+                        "-c:s", "mov_text", str(cls.mp4)], check=True)
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -51,15 +70,20 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(directory.name)
         self.movie = SimpleNamespace(id=7, document=None, video=SimpleNamespace(
-            file_size=self.source.stat().st_size, file_unique_id="source_A-1"))
+            file_name="Movie.mkv", file_size=self.source.stat().st_size, file_unique_id="source_A-1"))
         self.downloads = self.streams = 0
-        self.failures = 2
+        self.failures = 0
+        self.offsets = []
         self.active = True
 
     async def stream_media(self, movie, **kwargs):
         self.streams += 1
         if self.streams > self.failures:
-            yield self.source.read_bytes()
+            with self.source.open("rb") as data:
+                data.seek(kwargs["offset"] * CHUNK_SIZE)
+                for _ in range(kwargs["limit"]):
+                    self.offsets.append(data.tell() // CHUNK_SIZE)
+                    yield data.read(CHUNK_SIZE)
 
     async def download_media(self, message, file_name, **kwargs):
         if message is self.movie:
@@ -69,8 +93,8 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
             shutil.copyfile(self.sub, file_name)
         return file_name
 
-    def preview(self, position="skip"):
-        return manual.manual_preview(self, self.movie, 42, object(), [self.sub], position, lambda: self.active)
+    def preview(self, position="skip", approved=False):
+        return manual.manual_preview(self, self.movie, 42, object(), [self.sub], position, lambda: self.active, approved=approved)
 
     async def test_retry_recovers_without_full_download(self):
         self.failures = 1
@@ -82,12 +106,18 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         async with self.preview() as (sample, _, tracks):
             self.assertIsNone(sample)
             self.assertEqual(tracks[0]["tags"]["language"], "eng")
+        self.assertEqual(self.offsets, [0])
+        self.assertEqual(self.downloads, 0)
+        async with self.preview(approved=True):
+            pass
+        self.assertEqual(self.offsets, list(range((self.movie.video.file_size + CHUNK_SIZE - 1) // CHUNK_SIZE)))
         cached = manual.cached_video(42, self.movie)
+        self.assertEqual(Path(cached).read_bytes(), self.source.read_bytes())
         self.assertTrue(cached)
         self.assertIsNone(manual.cached_video(43, self.movie))
         async with self.preview() as (_, _, again):
             self.assertEqual(again, tracks)
-        self.assertEqual((self.streams, self.downloads), (2, 1))
+        self.assertEqual((self.streams, self.downloads), (2, 0))
         with patch.dict(sys.modules, {"helpers.subtitle_preview": preview_module}):
             output = await MergeSubNew(cached, str(self.sub), 42, [cached, str(self.sub)], output_path="out.mkv")
         streams = (await probe_media(output))["streams"]
@@ -104,7 +134,7 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(manual.cached_video(42, self.movie))
 
     async def test_sample_from_local_copy(self):
-        async with self.preview("beginning") as (sample, _, tracks):
+        async with self.preview("beginning", approved=True) as (sample, _, tracks):
             self.assertEqual(tracks[0]["index"], 2)
             self.assertAlmostEqual(float((await probe_media(sample))["format"]["duration"]), 30, delta=0.5)
         self.assertFalse(sample.exists())
@@ -113,15 +143,15 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_time_does_not_download(self):
         self.failures = 0
         with self.assertRaisesRegex(ValueError, "past the end"):
-            async with self.preview(90000):
+            async with self.preview(120000):
                 self.fail("invalid position")
         self.assertEqual(self.downloads, 0)
 
     async def test_queue_cancelled_before_retry(self):
         async def cancel(*args, **kwargs):
             self.active = False
-            raise PreviewStreamError("interrupted")
-        with patch.object(manual, "preview_subtitle_tracks", cancel), self.assertRaisesRegex(ValueError, "Queue changed"):
+            return {"streams": []}
+        with patch.object(PartialVideo, "inspect", cancel), self.assertRaisesRegex(ValueError, "Queue changed"):
             async with self.preview():
                 self.fail("cancelled")
         self.assertEqual(self.downloads, 0)
@@ -132,18 +162,18 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
             return file_name
         with patch.object(self, "download_media", truncated), patch.object(asyncio, "sleep", AsyncMock()):
             with self.assertRaisesRegex(MuxIntegrityError, "3 attempts"):
-                async with self.preview():
+                async with self.preview(approved=True):
                     self.fail("accepted truncated video")
         self.assertIsNone(manual.cached_video(42, self.movie))
 
     async def test_cancel_during_fallback(self):
-        async def interrupted(message, file_name, progress):
+        async def interrupted(message, file_name, progress, **kwargs):
             self.active = False
             await progress(1, 100)
             self.fail("continued after cancellation")
         with patch.object(self, "download_media", interrupted), patch.object(asyncio, "sleep", AsyncMock()):
             with self.assertRaisesRegex(ValueError, "cancelled"):
-                async with self.preview():
+                async with self.preview(approved=True):
                     self.fail("cancelled download reached track picker")
         self.assertIsNone(manual.cached_video(42, self.movie))
 
@@ -153,3 +183,153 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
             async with self.preview():
                 raise PreviewStreamError("upload failed")
         self.assertEqual((self.streams, self.downloads), (1, 0))
+
+    async def test_tail_mp4_and_cache(self):
+        self.source = self.mp4
+        self.movie.video.file_size = self.source.stat().st_size
+        for _ in range(2):
+            async with self.preview() as (_, _, tracks):
+                self.assertEqual(tracks[0]["index"], 2)
+                self.assertEqual(tracks[0]["tags"]["language"], "eng")
+        self.assertEqual(self.offsets, [0, (self.movie.video.file_size - 1) // CHUNK_SIZE])
+        self.assertFalse(self.downloads)
+
+    async def test_partial_sample_positions(self):
+        for position in ("beginning", "middle", 45000):
+            with self.subTest(position=position):
+                self.movie.id += 1
+                self.offsets.clear()
+                async with self.preview(position) as (sample, start, tracks):
+                    self.assertEqual(tracks[0]["index"], 2)
+                    self.assertEqual(start, {"beginning": "00:00:00,000", "middle": "00:00:47,000", 45000: "00:00:45,000"}[position])
+                    self.assertAlmostEqual(float((await probe_media(sample))["format"]["duration"]), 30, delta=.5)
+                self.assertLess(len(self.offsets) * CHUNK_SIZE, self.movie.video.file_size)
+                self.assertEqual(len(set(self.offsets)), len(self.offsets))
+                self.assertEqual(self.downloads, 0)
+
+    async def test_one_chunk_requires_permission(self):
+        self.movie.video.file_size = CHUNK_SIZE
+        with self.assertRaises(NeedsApproval):
+            async with self.preview():
+                self.fail("small video silently downloaded")
+        self.assertEqual((self.streams, self.downloads), (0, 0))
+
+    async def test_never_fetch_final_missing_chunk(self):
+        self.movie.video.file_size = 2 * CHUNK_SIZE
+        def reader():
+            return PartialVideo(self, self.movie, manual.fallback_path(42, self.movie), lambda: True)
+        await reader().chunk(0)
+        with self.assertRaises(NeedsApproval):
+            await reader().chunk(1)
+        self.assertEqual(self.offsets, [0])
+
+    async def get_messages(self, chat_id, ids):
+        return [self.sub] if isinstance(ids, list) else self.movie
+
+    async def click(self, action, mid, uid=42):
+        chat = SimpleNamespace(id=42)
+        msg = SimpleNamespace(id=mid, chat=chat, edit=AsyncMock(),
+                              reply_text=AsyncMock(return_value=SimpleNamespace(id=mid+1, chat=chat)))
+        cb = SimpleNamespace(data=action, message=msg, from_user=SimpleNamespace(id=uid), answer=AsyncMock())
+        await callbacks.callback_handler(self, cb)
+        return cb
+
+    async def prompt(self):
+        callbacks.queueDB = {42: {"videos": [7], "subtitles": [8]}}
+        callbacks.pending_subtitle_previews.clear()
+        callbacks.full_download_choices.clear()
+        callbacks.subtitle_preview_choices[(42, 10, 42)] = callbacks.subtitle_queue(42)
+        self.failures = 100
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            cb = await self.click("preview_skip", 10)
+        self.assertIn("Download the full video", cb.message.reply_text.await_args.args[0])
+        self.assertEqual(self.downloads, 0)
+
+    async def test_approval_is_single_use_and_scoped(self):
+        await self.prompt()
+        await self.click("partial_full", 11, uid=43)
+        await self.click("partial_full", 12)
+        self.assertEqual(self.downloads, 0)
+        await self.click("partial_full", 11)
+        await self.click("partial_full", 11)
+        self.assertEqual(self.downloads, 1)
+        self.assertIn((42, 12, 42), callbacks.pending_subtitle_previews)
+
+    async def test_retry_cancel_and_expired_choices(self):
+        await self.prompt()
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            await self.click("partial_retry", 11)
+        await self.click("partial_cancel", 12)
+        await self.click("partial_full", 12)
+        await self.prompt()
+        callbacks.queueDB[42]["subtitles"].append(9)
+        await self.click("partial_full", 11)
+        await self.prompt()
+        callbacks.full_download_choices[42] = (*callbacks.full_download_choices[42][:4], 0)
+        await self.click("partial_full", 11)
+        await self.prompt()
+        self.movie.video.file_unique_id = "changed"
+        await self.click("partial_full", 11)
+        self.assertEqual(self.downloads, 0)
+
+    async def test_mp4_seek_and_complete_after_review(self):
+        self.source = self.mp4
+        self.movie.video.file_size = self.source.stat().st_size
+        async with self.preview(45000) as (sample, _, existing):
+            self.assertTrue(sample.exists())
+            self.assertEqual(existing[0]["index"], 2)
+        self.assertLess(len(self.offsets)*CHUNK_SIZE, self.movie.video.file_size)
+        async with self.preview(approved=True):
+            pass
+        self.assertEqual(len(set(self.offsets)), len(self.offsets))
+        self.assertEqual(Path(manual.cached_video(42, self.movie)).read_bytes(), self.source.read_bytes())
+
+    async def test_no_tracks_is_a_valid_result(self):
+        path = Path("silent.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.source), "-map", "0:v",
+                        "-c", "copy", str(path)], check=True)
+        self.source = path
+        self.movie.video.file_size = path.stat().st_size
+        async with self.preview() as (_, _, tracks):
+            self.assertEqual(tracks, [])
+        self.assertEqual(self.offsets, [0])
+
+    async def test_final_mux_uses_cached_prefix(self):
+        async with self.preview():
+            pass
+        subtitle = SimpleNamespace(id=8, video=None, document=SimpleNamespace(
+            file_name="test.srt", file_size=self.sub.stat().st_size))
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=42), message=SimpleNamespace(
+            id=9, chat=SimpleNamespace(id=42), reply_to_message=None))
+        prog = SimpleNamespace(is_cancelled=False, progress_for_pyrogram=AsyncMock())
+        # Stop at the upload boundary after verifying the actual muxed file.
+        class Finished(Exception):
+            pass
+        async def mux(**kwargs):
+            output = await MergeSubNew(**kwargs, output_path="result.mkv")
+            result = (await probe_media(output))["streams"]
+            self.assertEqual([s["tags"]["language"] for s in result if s["codec_type"] == "subtitle"],
+                             ["mal", "eng"])
+            raise Finished
+        with patch.multiple(merger, queueDB={42: {"videos": [7], "subtitles": [8]}}, gDict={42: []},
+                            SUBTITLE_VIDEO_EXTENSIONS={"mkv"}, SUBTITLE_EXTENSIONS={"srt"},
+                            Progress=lambda *a: prog, MergeSubNew=mux), \
+             patch.object(self, "get_messages", AsyncMock(return_value=[self.movie, subtitle])), \
+             patch.dict(sys.modules, {"helpers.subtitle_preview": preview_module}), \
+             patch.object(asyncio, "sleep", AsyncMock()), self.assertRaises(Finished):
+            await merger.mergeSub(self, cb, "out.mkv")
+        self.assertEqual(self.offsets, list(range((self.movie.video.file_size + CHUNK_SIZE - 1) // CHUNK_SIZE)))
+        self.assertEqual(self.downloads, 0)
+
+    async def test_metadata_and_preview_limits(self):
+        self.movie.video.file_size = 100 * CHUNK_SIZE
+        partial = PartialVideo(self, self.movie, manual.fallback_path(42, self.movie), lambda: True)
+        self.assertEqual(partial.limit, 64)
+        with patch.object(PartialVideo, "_probe", AsyncMock(side_effect=NeedsApproval)):
+            with self.assertRaises(NeedsApproval):
+                await partial.inspect()
+        self.assertEqual(self.offsets, list(range(8)))
+        partial.limit = 8
+        with self.assertRaises(NeedsApproval):
+            await partial.chunk(8)
+        self.assertFalse(self.downloads)

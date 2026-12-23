@@ -1,9 +1,8 @@
 """Manual track selection and preview with a verified local fallback."""
 import asyncio
 import errno
-import logging
 import re
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from pyrogram.errors import FloodWait, RPCError
@@ -11,9 +10,8 @@ from pyrogram.errors import FloodWait, RPCError
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.media_cleanup import run_manual_mux
 from helpers.mux_integrity import verified_download
-from helpers.subtitle_preview import PreviewStreamError, preview_subtitle_tracks, subtitle_preview
-
-logger = logging.getLogger(__name__)
+from helpers.partial_video import PartialVideo
+from helpers.subtitle_preview import preview_subtitle_tracks, subtitle_preview
 
 
 def fallback_path(user_id, movie):
@@ -34,7 +32,7 @@ def cached_video(user_id, movie):
 
 
 async def download_source(client, movie, user_id, status, current):
-    label = "Stream unavailable. Downloading and verifying the full video…"
+    label = "Downloading and verifying the approved video…"
     await edit_mux_progress(status, label)
     progress = stage_progress(status, label, unit="bytes", transfer_details=True)
 
@@ -45,7 +43,8 @@ async def download_source(client, movie, user_id, status, current):
 
     try:
         return await verified_download(
-            client, movie, file_name=fallback_path(user_id, movie), verify_video=True,
+            PartialVideo(client, movie, fallback_path(user_id, movie), current), movie,
+            file_name=fallback_path(user_id, movie), verify_video=True,
             progress=update,
         )
     except FloodWait as exc:
@@ -59,31 +58,24 @@ async def download_source(client, movie, user_id, status, current):
 
 
 @asynccontextmanager
-async def manual_preview(client, movie, user_id, status, tracks, position, current):
-    # Retry only source failures. Never replay an upload or a user action after yield.
+async def manual_preview(client, movie, user_id, status, tracks, position, current, *, approved=False):
+    if not current():
+        raise ValueError("Queue changed.")
     local = cached_video(user_id, movie)
-    async with AsyncExitStack() as stack:
-        for attempt in range(3):
-            if not current():
-                raise ValueError("Queue changed.")
-            if not local and attempt == 2:
-                local = await run_manual_mux(download_source(client, movie, user_id, status, current))
-                if isinstance(local, asyncio.CancelledError) or not local or not current():
-                    raise ValueError("Video download cancelled.")
-            try:
-                if position == "skip":
-                    existing = await preview_subtitle_tracks(client, movie, local=local)
-                    result = None, None, existing
-                else:
-                    result = await stack.enter_async_context(
-                        subtitle_preview(client, movie, tracks, status=status, position=position, local=local)
-                    )
-                break
-            except PreviewStreamError as exc:
-                if local:
-                    raise
-                logger.warning("Video stream attempt %s failed: %s", attempt + 1, exc)
-                if attempt == 0 and current():
-                    await edit_mux_progress(status, "Could not read the video stream. Retrying once…")
-                    await asyncio.sleep(1)
-        yield result
+    if not local and approved:
+        local = await run_manual_mux(download_source(client, movie, user_id, status, current))
+        if isinstance(local, asyncio.CancelledError) or not local or not current():
+            raise ValueError("Video download cancelled.")
+    partial = info = None
+    if not local:
+        partial = PartialVideo(client, movie, fallback_path(user_id, movie), current)
+        info = await partial.inspect()
+    if not current():
+        raise ValueError("Queue changed.")
+    if position == "skip":
+        existing = info["streams"] if info else await preview_subtitle_tracks(client, movie, local=local)
+        yield None, None, existing
+    else:
+        async with subtitle_preview(client, movie, tracks, status=status, position=position,
+                                    local=local, partial=partial, info=info) as result:
+            yield result

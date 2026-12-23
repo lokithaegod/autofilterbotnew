@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 from pyrogram import enums, filters
 from pyrogram.errors import MessageNotModified
 from pyrogram.types import (
@@ -16,7 +17,8 @@ from helpers import database
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.media_cleanup import media_job, run_manual_mux
 from helpers.output_name import output_name, suggested_name
-from helpers.subtitle_preview import parse_preview_time
+from helpers.subtitle_preview import PreviewStreamError, parse_preview_time
+from helpers.partial_video import NeedsApproval
 from helpers.manual_preview import manual_preview
 from helpers.utils import UserSettings
 from bot import (
@@ -40,6 +42,7 @@ from plugins.usettings import userSettings
 
 pending_subtitle_previews = {}
 subtitle_preview_choices = {}
+full_download_choices = {}
 active_subtitle_muxes = set()
 
 
@@ -82,7 +85,7 @@ def preview_prompt(filename, tracks, sampled):
     prompt = "Watch the sample above to check subtitle sync." if sampled else "Preview skipped. Review the filename before approving."
     if tracks:
         prompt += " Tap any existing track to keep or remove it."
-    return f"{prompt}\n\nProposed filename\n{os.path.basename(filename)}"
+    return f"{prompt}\nMux approval downloads any remaining video data.\n\nProposed filename\n{os.path.basename(filename)}"
 
 
 async def proposed_name(c, cb):
@@ -134,6 +137,7 @@ async def request_subtitle_approval(c, cb):
     key = (cb.message.chat.id, cb.message.id, user_id)
     if key in pending_subtitle_previews:
         return
+    full_download_choices.pop(user_id, None)
     prompt = await cb.message.reply_text(
         "Would you like a 30-second subtitle preview?", reply_markup=preview_choice_buttons(),
     )
@@ -141,13 +145,26 @@ async def request_subtitle_approval(c, cb):
 
 
 async def prepare_subtitle_approval(c, cb, position):
-    sampled = position != "skip"
     user_id = cb.from_user.id
     key = (cb.message.chat.id, cb.message.id, user_id)
-    queue = subtitle_preview_choices.pop(key, None)
+    approved = cb.data == "partial_full"
+    if cb.data in ("partial_full", "partial_retry", "partial_cancel"):
+        choice = full_download_choices.get(user_id)
+        if not choice or choice[0] != key or time.monotonic() >= choice[4]:
+            await cb.answer("This download choice expired. Tap Merge Now again.", show_alert=True)
+            return
+        _, queue, position, identity, _ = full_download_choices.pop(user_id)
+        if cb.data == "partial_cancel":
+            await cb.answer("No full download started.")
+            await cb.message.edit("Full download declined. Your queue is unchanged.")
+            return
+    else:
+        queue = subtitle_preview_choices.pop(key, None)
+    sampled = position != "skip"
     if queue is None or queue != subtitle_queue(user_id) or key in pending_subtitle_previews:
         await cb.answer("This choice expired or the queue changed. Tap Merge Now again.", show_alert=True)
         return
+    full_download_choices.pop(user_id, None)
     pending_subtitle_previews[key] = None
     try:
         await cb.answer()
@@ -163,19 +180,26 @@ async def prepare_subtitle_approval(c, cb, position):
             position = parse_preview_time(reply.text if reply else "")
             if key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
                 return
-        await edit_mux_progress(cb.message, "Preparing your 30-second subtitle sample…" if sampled else "Reading existing subtitle tracks…")
+        if not approved:
+            await edit_mux_progress(cb.message, "Preparing your 30-second subtitle sample…" if sampled
+                                    else "Reading subtitle tracks from part of the video…")
         videos, subtitles = queue
         movie = await c.get_messages(cb.message.chat.id, videos[0])
         media = movie.video or movie.document
         if not media or not media.file_name:
             raise ValueError("The queued video is unavailable.")
+        video_identity = (movie.id, media.file_unique_id, media.file_size)
+        if approved and video_identity != identity:
+            raise ValueError("The video changed. Please review the new file first.")
         filename = f"downloads/{user_id}/{suggested_name(media.file_name)}"
         tracks = await c.get_messages(cb.message.chat.id, list(subtitles)) if sampled else []
 
         def current():
             return key in pending_subtitle_previews and subtitle_queue(user_id) == queue
 
-        async with manual_preview(c, movie, user_id, cb.message, tracks, position, current) as (sample, start, existing):
+        async with manual_preview(
+            c, movie, user_id, cb.message, tracks, position, current, approved=approved,
+        ) as (sample, start, existing):
             if not current():
                 return
             if sampled:
@@ -193,6 +217,25 @@ async def prepare_subtitle_approval(c, cb, position):
         )
         if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
             pending_subtitle_previews[(prompt.chat.id, prompt.id, user_id)] = (filename, queue, existing, set(), sampled)
+    except (NeedsApproval, PreviewStreamError) as exc:
+        if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
+            if approved:
+                await cb.message.reply_text("The downloaded video could not be read. Check the source file.")
+                return
+            buttons = InlineKeyboardMarkup([
+                [InlineKeyboardButton("Download full video", callback_data="partial_full")],
+                [InlineKeyboardButton("Retry partial read", callback_data="partial_retry"),
+                 InlineKeyboardButton("Cancel", callback_data="partial_cancel")],
+            ])
+            prompt = await cb.message.reply_text(
+                f"{exc}\n{media.file_name[:160]} · {media.file_size / 1_000_000:.1f} MB\n"
+                "Download the full video to continue? This choice expires in 10 minutes.",
+                parse_mode=enums.ParseMode.DISABLED, reply_markup=buttons,
+            )
+            if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
+                full_download_choices[user_id] = (
+                    (prompt.chat.id, prompt.id, user_id), queue, position, video_identity, time.monotonic() + 600,
+                )
     except (ValueError, OSError, TimeoutError) as exc:
         if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
             stage = "create the sample" if sampled else "read the subtitle tracks"
@@ -220,6 +263,9 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             await cb.answer("You need access to the bot.", show_alert=True)
             return
         await batch_callback(c, cb, user)
+        return
+    if cb.data in ("partial_full", "partial_retry", "partial_cancel"):
+        await prepare_subtitle_approval(c, cb, None)
         return
     if cb.data == "preview_generate":
         key = (cb.message.chat.id, cb.message.id, cb.from_user.id)
@@ -461,6 +507,7 @@ async def callback_handler(c: Client, cb: CallbackQuery):
                 await request_subtitle_approval(c, cb)
 
     elif cb.data == "cancel":
+        full_download_choices.pop(cb.from_user.id, None)
         subtitle_preview_choices.pop((cb.message.chat.id, cb.message.id, cb.from_user.id), None)
         pending_subtitle_previews.pop((cb.message.chat.id, cb.message.id, cb.from_user.id), None)
         await delete_all(root=f"downloads/{cb.from_user.id}/")
