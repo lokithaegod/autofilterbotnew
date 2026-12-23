@@ -9,13 +9,14 @@ from weakref import WeakValueDictionary
 
 from pyrogram.errors import FloodWait, RPCError
 
-from helpers.subtitle_preview import CHUNK_SIZE, PREVIEW_BUDGET, media_command
+from helpers.subtitle_preview import CHUNK_SIZE, PREVIEW_BUDGET, PreviewStreamError, media_command
+from helpers.local_preview import LocalPreview
 
 logger = logging.getLogger(__name__)
 _locks = WeakValueDictionary()
 
 
-class NeedsApproval(ValueError):
+class NeedsApproval(PreviewStreamError):
     """The requested operation cannot be completed within the partial budget."""
 
 
@@ -73,10 +74,8 @@ class PartialVideo:
             Path(part.name).replace(path)
             return data
 
-    async def stream_media(self, message, *, offset, limit):
-        # The loopback range server calls this for FFmpeg seeks.
-        for index in range(offset, offset + limit):
-            yield await self.chunk(index)
+    async def stage_preview(self, path, start, duration):
+        return await LocalPreview(self, path).prepare(start, duration)
 
     async def inspect(self):
         """Probe a prefix, or skip MP4 media atoms and read the actual moov range."""
@@ -85,7 +84,7 @@ class PartialVideo:
             first = await self.chunk(0)
             path.write_bytes(first)
             if first[4:8] == b"ftyp":
-                await self._mp4_header(path)
+                self.header_chunks = await self._mp4_header(path)
                 return await self._probe(path)
             for index in range(min(8, self.limit)):
                 if index:
@@ -95,6 +94,7 @@ class PartialVideo:
                 # A truncated Tracks element can look like a valid but incomplete stream list.
                 if first.startswith(b"\x1aE\xdf\xa3") and b"\x1fC\xb6u" not in path.read_bytes():
                     continue
+                self.header_chunks = range(index + 1)
                 try:
                     return await self._probe(path)
                 except NeedsApproval:
@@ -131,7 +131,7 @@ class PartialVideo:
                 break
             if header[4:8] == b"moov":
                 await fetch(offset, offset + length)
-                return
+                return sorted(loaded)
             offset += length
         raise NeedsApproval("Could not locate the MP4 track table.")
 

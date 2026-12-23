@@ -234,6 +234,20 @@ async def preview_subtitle_tracks(client, movie, *, local=None):
         return (await probe_preview_source(url)).get("streams", [])
 
 
+async def verify_preview_video(sample, expected):
+    # A subtitle or audio packet can make a truncated video appear 30 seconds long.
+    try:
+        raw = await media_command(
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+            "packet=pts_time", "-of", "json", str(sample), timeout=15,
+        )
+        times = [float(p["pts_time"]) for p in json.loads(raw).get("packets", []) if "pts_time" in p]
+    except (ValueError, TimeoutError) as exc:
+        raise PreviewStreamError("Could not verify the local preview.") from exc
+    if not times or min(times) > 0.5 or max(times) < expected - 0.5:
+        raise PreviewStreamError("The local preview has incomplete video.")
+
+
 @asynccontextmanager
 async def subtitle_preview(client, movie, subtitles, status=None, position="beginning", *, local=None, partial=None, info=None):
     with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
@@ -247,7 +261,7 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             tracks.append(list(srt_cues(data.decode("utf-8-sig"))))
         if status is not None:
             await edit_mux_progress(status, "Reading video duration and existing subtitle tracks…")
-        source = nullcontext(local) if local else preview_video_source(partial or client, movie)
+        source = nullcontext(local) if local or partial else preview_video_source(client, movie)
         async with source as url:
             info = info or await probe_preview_source(url)
             existing = info.get("streams", [])
@@ -259,7 +273,13 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             if not any(end > begin for begin, end in cues):
                 raise ValueError("No timed subtitle cues were found.")
             start = preview_start(cues, duration, position)
+            if partial:
+                if status is not None:
+                    await edit_mux_progress(status, "Preparing the video segment from cached and requested chunks…")
+                url = await partial.stage_preview(folder / "input.video", start, duration)
             args = ["ffmpeg", "-nostdin", "-v", "error"]
+            if partial:
+                args.extend(["-protocol_whitelist", "file"])
             maps = ["-map", "0:v:0", "-map", "0:a:0?"]
             inputs = []
             for track in tracks:
@@ -276,17 +296,20 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
                              f"-metadata:s:s:{index}", "language=mal"]
             if inputs:
                 metadata += ["-disposition:s:0", "default"]
-            await preview_command(
-                url, *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
-                "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
-                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
-                "-c:s", "srt", *metadata, str(sample),
-                progress=stage_progress(status, "Creating the sync sample…") if status else None,
-                duration=PREVIEW_SECONDS,
-            )
+            try:
+                await preview_command(
+                    url, *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
+                    "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
+                    "-c:s", "srt", *metadata, str(sample),
+                    progress=stage_progress(status, "Creating the sync sample…") if status else None,
+                    duration=PREVIEW_SECONDS,
+                )
+            except (TimeoutError, ValueError) as exc:
+                if not partial:
+                    raise
+                raise PreviewStreamError("FFmpeg could not decode the local video segment.") from exc
         if partial:
             expected = min(PREVIEW_SECONDS, (duration - start) / 1000) if duration else PREVIEW_SECONDS
-            actual = await media_duration(sample)
-            if not actual or actual + 0.5 < expected:
-                raise PreviewStreamError("The partial sample ended early.")
+            await verify_preview_video(sample, expected)
         yield sample, timestamp(start), existing

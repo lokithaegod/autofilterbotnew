@@ -1,4 +1,4 @@
-"""Offline Telegram doubles, real HTTP range reader, FFprobe, FFmpeg and mux validation."""
+"""Offline Telegram doubles, real local range staging, FFprobe, FFmpeg and mux validation."""
 import asyncio
 import os
 import shutil
@@ -333,3 +333,88 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NeedsApproval):
             await partial.chunk(8)
         self.assertFalse(self.downloads)
+
+    async def test_local_seek_matches_reference_and_skips_gap(self):
+        # Remux the generated fixture into a longer one, larger than the 64 MiB budget.
+        original = self.source
+        self.source = Path("long.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-stream_loop", "3", "-i", str(original),
+                        "-map", "0", "-c", "copy", str(self.source)], check=True)
+        self.movie.video.file_size = self.source.stat().st_size
+        self.assertGreater(self.movie.video.file_size, 64 * CHUNK_SIZE)
+        self.sub = Path("long.srt")
+        self.sub.write_text("1\n00:04:02,000 --> 00:04:06,000\nമലയാളം\n", encoding="utf-8")
+
+        async def payload(path, stream):
+            return await preview_module.media_command(
+                "ffmpeg", "-v", "error", "-i", str(path), "-map", stream, "-c", "copy", "-f", "data", "-"
+            )
+
+        with patch.object(preview_module, "preview_video_source", side_effect=AssertionError("HTTP used")):
+            async with self.preview(240000) as (sample, stamp, _):
+                self.assertEqual(stamp, "00:04:00,000")
+                folder = sample.parent
+                self.assertTrue((folder / "input.video").is_file())
+                async with preview_module.subtitle_preview(
+                    self, self.movie, [self.sub], position=240000, local=str(self.source),
+                ) as (reference, _, _):
+                    for selector in ("0:v:0", "0:a:0", "0:s:0"):
+                        expected = await payload(reference, selector)
+                        self.assertTrue(expected)
+                        self.assertTrue(await payload(sample, selector) == expected, selector)
+                srt = await preview_module.media_command(
+                    "ffmpeg", "-v", "error", "-i", str(sample), "-map", "0:s:0", "-f", "srt", "-"
+                )
+                cue = next(preview_module.srt_cues(srt.decode()))
+                self.assertAlmostEqual(cue[0], 2000, delta=100)
+                self.assertEqual(cue[2], "മലയാളം")
+        self.assertFalse(folder.exists())
+        self.assertNotIn(5, self.offsets)
+        self.assertLess(len(self.offsets), 20)
+        self.assertEqual(self.downloads, 0)
+
+    async def test_exhausted_preview_budget_asks_before_download(self):
+        callbacks.queueDB = {42: {"videos": [7], "subtitles": [8]}}
+        callbacks.pending_subtitle_previews.clear()
+        callbacks.full_download_choices.clear()
+        callbacks.subtitle_preview_choices[(42, 10, 42)] = callbacks.subtitle_queue(42)
+        original = PartialVideo.inspect
+
+        async def inspect(video):
+            info = await original(video)
+            video.limit = 2
+            return info
+
+        with patch.object(PartialVideo, "inspect", inspect):
+            cb = await self.click("preview_beginning", 10)
+        self.assertIn("Download the full video", cb.message.reply_text.await_args.args[0])
+        self.assertEqual(self.offsets, [0, 1])
+        self.assertEqual(self.downloads, 0)
+        await self.click("partial_cancel", 11)
+        await self.click("partial_full", 11)
+        self.assertEqual(self.downloads, 0)
+
+    async def test_subtitle_duration_does_not_mask_missing_video(self):
+        # The second subtitle ends at 51s while the mapped video ends at 2s.
+        sample = Path("truncated.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-t", "2", "-i", str(self.source),
+                        "-i", str(self.sub), "-map", "0:v:0", "-map", "1:s:0",
+                        "-c", "copy", str(sample)], check=True)
+        self.assertGreater(await preview_module.media_duration(sample), 30)
+        with self.assertRaisesRegex(PreviewStreamError, "incomplete video"):
+            await preview_module.verify_preview_video(sample, 30)
+
+    async def test_cancel_while_staging_no_fallback(self):
+        original = self.stream_media
+
+        async def cancel(movie, **kwargs):
+            async for data in original(movie, **kwargs):
+                if kwargs["offset"] > 0:
+                    self.active = False
+                yield data
+
+        with patch.object(self, "stream_media", cancel), self.assertRaisesRegex(ValueError, "Queue changed"):
+            async with self.preview("beginning"):
+                self.fail("Cancelled preview was sent")
+        self.assertEqual(self.downloads, 0)
+        self.assertEqual(self.offsets, [0, 1])
