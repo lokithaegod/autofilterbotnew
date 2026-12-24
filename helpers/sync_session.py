@@ -154,8 +154,17 @@ class Check(ReferenceFlow):
             row(("Send adjusted SRT", "send"), ("‹ Results", "results"))
             lines.append("Positive delay shows subtitles later. The original file stays unchanged.")
         row(("Close", "close"))
-        await self.control.edit("\n\n".join(lines), reply_markup=InlineKeyboardMarkup(rows),
-                                parse_mode=enums.ParseMode.DISABLED)
+        text = "\n\n".join(lines)
+        markup = InlineKeyboardMarkup(rows)
+        try:
+            await self.control.edit(text, reply_markup=markup, parse_mode=enums.ParseMode.DISABLED)
+        except (RPCError, OSError) as exc:
+            # A progress edit may already have removed the previous keyboard.
+            if not self.current():
+                return
+            logger.warning("Replacing subtitle menu after %s", type(exc).__name__)
+            self.control = await self.control.reply_text(
+                text, quote=False, reply_markup=markup, parse_mode=enums.ParseMode.DISABLED)
         self.token, self.actions = token, actions
 
     async def inspect(self, client):
@@ -201,10 +210,15 @@ class Check(ReferenceFlow):
                                             partial=None if self.local else self.partial, info=self.info,
                                             sync_cues=cues, seconds=SECONDS) as (path, stamp, _):
                     caption = f"{i+1}/{len(starts)} · {stamp} · {self.selected.name[:100]}\nOpen the MKV with subtitles enabled."
-                    sent = await paced_send(self.uid, client.send_document, self.uid, str(path), media=True,
-                                            caption=caption, parse_mode=enums.ParseMode.DISABLED)
+                    try:
+                        sent = await paced_send(self.uid, client.send_document, self.uid, str(path), media=True,
+                                                caption=caption, parse_mode=enums.ParseMode.DISABLED)
+                    except (RPCError, OSError) as exc:
+                        logger.warning("Sync preview upload %s failed (%s)", i+1, type(exc).__name__)
+                        sent = None
                     if not sent:
-                        raise ValueError("Sample upload interrupted.")
+                        return (f"Preview {i+1}/{len(starts)} upload could not be confirmed. "
+                                "Check the chat before retrying the preview.")
             except (PreviewStreamError, TimeoutError):
                 if self.local:
                     raise
@@ -403,15 +417,22 @@ async def sync_callback(client, cb):
     uid = cb.from_user.id
     session = sessions.get(uid)
     token, _, action = cb.data[3:].partition(":")
-    if (not session or session.busy or session.lock.locked() or cb.message.chat.id != uid
+    if session and (session.busy or session.lock.locked()):
+        await cb.answer("Still working. Wait for the menu to update.")
+        return
+    if (not session or not cb.message or cb.message.chat.id != uid
             or cb.message.id != session.control.id or session.token != token or action not in session.actions
             or asyncio.get_running_loop().time() >= session.expires):
         await cb.answer("Use the latest subtitle check.", show_alert=True)
         return
     session.busy = True
     try:
-        await cb.answer()
-        if session.current():
+        try:
+            await cb.answer()
+        except (RPCError, OSError) as exc:
+            # Acknowledging the spinner is separate from executing a validated action.
+            logger.warning("Sync callback acknowledgement failed (%s)", type(exc).__name__)
+        if session.current() and asyncio.get_running_loop().time() < session.expires:
             await run(session, client, action)
     finally:
         session.busy = False

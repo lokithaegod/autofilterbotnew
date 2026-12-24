@@ -184,6 +184,42 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ui.sessions)
         self.assertEqual(self.downloads, 0)
 
+    async def test_button_ack_timeout_and_stale_menu(self):
+        await ui.sync_command(self, self.cmd)
+        session = ui.sessions[42]
+        cb = NS(data=f"sc:{session.token}:reference", message=self.control,
+                from_user=self.user, answer=AsyncMock(side_effect=TimeoutError()))
+        await ui.sync_callback(self, cb)
+        self.assertTrue(session.reference_mode)
+        self.assertFalse(session.busy)
+        cb.answer = AsyncMock()
+        await ui.sync_callback(self, cb)
+        self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+
+    async def test_restore_menu_when_edit_fails(self):
+        await ui.sync_command(self, self.cmd)
+        session = ui.sessions[42]
+        old = session.token
+        replacement = NS(id=17, chat=self.control.chat, edit=AsyncMock())
+        self.control.reply_text = AsyncMock(return_value=replacement)
+        self.control.edit.side_effect = ui.RPCError("edit unavailable")
+        await ui.collect(self.sub)
+        self.assertIs(session.control, replacement)
+        self.assertNotEqual(session.token, old)
+        self.assertIn("close", session.actions)
+        self.assertEqual(len(session.files), 1)
+
+    async def test_preview_upload_timeout_does_not_request_full_download(self):
+        session = await self.start()
+        await self.click("pick1")
+        with patch.object(ui, "paced_send", AsyncMock(side_effect=TimeoutError())):
+            text = await self.click("p3")
+        self.assertIn("upload", text)
+        self.assertIsNone(session.pending)
+        self.assertNotIn("approve", session.actions)
+        self.assertIn("p3", session.actions)
+        self.assertEqual(self.downloads, 0)
+
     async def test_previews(self):
         for source, count in ((type(self).source, 3), (self.mp4, 6)):
             self.source = source
