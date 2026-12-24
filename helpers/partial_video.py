@@ -9,7 +9,7 @@ from weakref import WeakValueDictionary
 
 from pyrogram.errors import FloodWait, RPCError
 
-from helpers.subtitle_preview import CHUNK_SIZE, PREVIEW_BUDGET, PreviewStreamError, media_command
+from helpers.subtitle_preview import CHUNK_SIZE, PREVIEW_BUDGET, PREVIEW_SECONDS, PreviewStreamError, media_command
 from helpers.local_preview import LocalPreview
 
 logger = logging.getLogger(__name__)
@@ -74,8 +74,8 @@ class PartialVideo:
             Path(part.name).replace(path)
             return data
 
-    async def stage_preview(self, path, start, duration, audio_index=None):
-        return await LocalPreview(self, path).prepare(start, duration, audio_index)
+    async def stage_preview(self, path, start, duration, audio_index=None, seconds=PREVIEW_SECONDS):
+        return await LocalPreview(self, path).prepare(start, duration, audio_index, seconds)
 
     async def inspect(self):
         """Probe a prefix, or skip MP4 media atoms and read the actual moov range."""
@@ -140,7 +140,7 @@ class PartialVideo:
         try:
             raw = await media_command(
                 "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_entries",
-                "stream=index,codec_type,codec_name,channels,channel_layout,bit_rate,width,height:"
+                "stream=index,codec_type,codec_name,channels,channel_layout,bit_rate,width,height,avg_frame_rate,r_frame_rate:"
                 "stream_tags=title,language,BPS:stream_disposition=default:format=duration",
                 "-of", "json", str(path), timeout=12,
             )

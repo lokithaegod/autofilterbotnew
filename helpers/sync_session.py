@@ -1,0 +1,390 @@
+"""Opt-in private subtitle checks, separate from all mux and batch queues."""
+import asyncio
+import logging
+import secrets
+import tempfile
+from pathlib import Path
+
+from pyrogram import enums
+from pyrogram.errors import RPCError
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from helpers.display_progress import stage_progress
+from helpers.manual_preview import cached_video
+from helpers.media_cleanup import run_manual_mux
+from helpers.mux_integrity import probe_media, verified_download
+from helpers.output_name import output_name
+from helpers.partial_video import PartialVideo
+from helpers.subtitle_preview import PreviewStreamError, media_command, srt_cues, subtitle_preview, timestamp
+from helpers.sync_check import Candidate, RATES, SECONDS, Video, fps_label, sample_starts
+from helpers.telegram_flood import paced_send
+
+logger = logging.getLogger(__name__)
+sessions = {}
+VIDEO = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".webm", ".ts"}
+SUBS = {".srt", ".ass", ".ssa", ".vtt"}
+HELP = ("Use /subtitle check, send one video and up to 10 SRT, ASS, SSA or VTT files, then tap Compare. "
+        "Use /subtitle stop to exit. Reply to a video with /fps for FPS alone.")
+
+
+def video_media(message):
+    if not message:
+        return None
+    if message.video:
+        return message.video
+    doc = message.document
+    if doc and Path(doc.file_name or "").suffix.lower() in VIDEO:
+        return doc
+
+
+async def read_sub(client, message, folder):
+    doc = message.document
+    path = folder / ("sub-" + str(message.id) + Path(doc.file_name).suffix.lower())
+    await verified_download(client, message, file_name=path)
+    data = await media_command("ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                               "-f", {".srt": "srt", ".vtt": "webvtt"}.get(path.suffix, "ass"),
+                               "-i", str(path), "-map", "0:s:0", "-f", "srt", "-", timeout=25)
+    cues = [(a, b, text) for a, b, text in srt_cues(data.decode("utf-8-sig")) if b > a]
+    if not cues or len(cues) > 30000:
+        raise ValueError("No readable cues.")
+    return Candidate(doc.file_name, cues)
+
+
+class Check:
+    def __init__(self, uid, control, movie=None):
+        self.uid, self.control, self.movie = uid, control, movie
+        self.only_fps = movie is not None
+        self.screen = "scan" if self.only_fps else "collect"
+        self.files, self.candidates = [], []
+        self.info = self.video = self.partial = self.local = self.selected = None
+        self.pending = self.timer = None
+        self.busy = False
+        self.token, self.actions = "", set()
+        self.expires = 0
+        self.lock = asyncio.Lock()
+        base = Path("downloads") / str(uid)
+        base.mkdir(parents=True, exist_ok=True)
+        self.work = tempfile.TemporaryDirectory(prefix="sync-", dir=base)
+        self.folder = Path(self.work.name)
+
+    def current(self):
+        return sessions.get(self.uid) is self
+
+    def close(self):
+        if self.timer:
+            self.timer.cancel()
+        if self.current():
+            sessions.pop(self.uid)
+        self.work.cleanup()
+
+    def arm(self):
+        if self.timer:
+            self.timer.cancel()
+        loop = asyncio.get_running_loop()
+        self.expires = loop.time() + 600
+        self.timer = loop.call_at(self.expires, self.close)
+
+    async def show(self, note=""):
+        lines, rows, actions = ["🎯 Subtitle sync check"], [], set()
+        token = secrets.token_hex(5)
+
+        def row(*items):
+            rows.append([InlineKeyboardButton(label, callback_data=f"sc:{token}:{key}") for label, key in items])
+            actions.update(key for _, key in items)
+
+        if self.video:
+            lines.append(self.video.summary())
+        if note:
+            lines.append(note[:400])
+        if self.pending:
+            media = video_media(self.movie)
+            lines.append(f"Partial read incomplete. Download the full {media.file_size/1e6:.1f} MB video "
+                         "and continue? Approval expires in 10 minutes.")
+            row(("Download full video", "approve"), ("Retry partial", "retry"))
+            if self.selected:
+                row(("‹ Back", "back"))
+        elif self.screen == "collect":
+            lines.append("Send one video and up to 10 subtitles in any order. SRT, ASS, SSA and VTT supported.")
+            if self.movie:
+                lines.append("Video · " + (video_media(self.movie).file_name or "received")[:120])
+            lines += [f"{i}. {m.document.file_name[:90]}" for i, m in enumerate(self.files, 1)]
+            if self.movie and self.files:
+                row(("Compare subtitles", "scan"))
+            lines.append("Only this session collects files. It expires after 10 minutes of inactivity.")
+        elif self.screen == "scan":
+            row(("Retry scan", "scan"))
+        elif self.screen == "results":
+            lines.append("🟢 Likely match · 🟡 Check · 🔴 Conflict\nTiming clues cannot prove dialogue sync.")
+            for n, sub in enumerate(self.candidates, 1):
+                flag, evidence = sub.evidence(self.video)
+                lines.append(f"{flag} {n}. {sub.name[:84]}\n{evidence[:125]}")
+                row((f"{flag} {n} · {sub.name[:40]}", f"pick{n}"))
+        elif self.screen == "rates":
+            lines.append("Choose the FPS the subtitle was timed for. SRT has no reliable FPS field. "
+                         "Only convert when you know the source rate.")
+            keys = list(RATES)
+            for i in range(0, len(keys), 2):
+                row(*[(key, "rate" + key) for key in keys[i:i+2]])
+            row(("‹ Back", "back"))
+        else:
+            sub = self.selected
+            cues = sub.adjusted(self.video)
+            flag, evidence = sub.evidence(self.video)
+            lines.extend([sub.name[:150], f"{flag} {evidence}",
+                          f"{len(cues)} cues · {timestamp(cues[0][0])} – {timestamp(max(b for _, b, _ in cues))}",
+                          (f"{fps_label(sub.source)} → {fps_label(self.video.fps)} fps" if sub.source else "Original speed")
+                          + f" · delay {sub.delay:+d} ms"])
+            if self.video.fps:
+                row(("Convert FPS", "rates"), ("Reset timing", "reset"))
+            else:
+                row(("Reset timing", "reset"))
+            row(("−500 ms", "minus"), ("−100", "earlier"), ("+100", "later"), ("+500 ms", "plus"))
+            row(("3-point preview", "p3"), ("6-point preview", "p6"))
+            row(("Send adjusted SRT", "send"), ("‹ Results", "results"))
+            lines.append("Positive delay shows subtitles later. The original file stays unchanged.")
+        row(("Close", "close"))
+        await self.control.edit("\n\n".join(lines), reply_markup=InlineKeyboardMarkup(rows),
+                                parse_mode=enums.ParseMode.DISABLED)
+        self.token, self.actions = token, actions
+
+    async def inspect(self, client):
+        media = video_media(self.movie)
+        self.local = self.local or cached_video(self.uid, self.movie)
+        if not self.partial:
+            self.partial = PartialVideo(client, self.movie, self.folder / "source.video", self.current)
+        self.info = await probe_media(self.local) if self.local else await self.partial.inspect()
+        self.video = Video.read(media.file_name or "Video", self.info)
+        if not self.video.fps and not self.local:
+            raise PreviewStreamError("Partial FPS unavailable.")
+
+    async def download(self, client):
+        fresh = await client.get_messages(self.uid, self.movie.id)
+        media, old = video_media(fresh), video_media(self.movie)
+        if not media or (media.file_unique_id, media.file_size) != (old.file_unique_id, old.file_size):
+            self.close()
+            await self.control.edit("Video changed. Start a new check.")
+            return
+        self.partial.movie = fresh
+        await self.control.edit("Downloading and verifying the approved video…")
+        path = await run_manual_mux(verified_download(
+            self.partial, fresh, file_name=self.folder / "source.video", verify_video=True,
+            progress=stage_progress(self.control, "Downloading…", unit="bytes", transfer_details=True)))
+        if isinstance(path, asyncio.CancelledError):
+            self.close()
+            await self.control.edit("Download cancelled.")
+            return
+        self.local = path
+        await self.inspect(client)
+
+    async def samples(self, client, count, done):
+        cues = self.selected.adjusted(self.video)
+        starts = sample_starts(cues, self.video.duration, count)
+        if not starts:
+            return "No cues overlap this video. Check the timing."
+        await self.control.edit(f"Preparing {len(starts)} sync samples…")
+        for i, start in enumerate(starts):
+            if i < done:
+                continue
+            try:
+                async with subtitle_preview(client, self.movie, [], position=start, local=self.local,
+                                            partial=None if self.local else self.partial, info=self.info,
+                                            sync_cues=cues, seconds=SECONDS) as (path, stamp, _):
+                    caption = f"{i+1}/{len(starts)} · {stamp} · {self.selected.name[:100]}\nOpen the MKV with subtitles enabled."
+                    sent = await paced_send(self.uid, client.send_document, self.uid, str(path), media=True,
+                                            caption=caption, parse_mode=enums.ParseMode.DISABLED)
+                    if not sent:
+                        raise ValueError("Sample upload interrupted.")
+            except (PreviewStreamError, TimeoutError):
+                if self.local:
+                    raise
+                self.pending = (f"p{count}", i)
+                return f"Sent {i} of {len(starts)} previews."
+        return f"Sent {len(starts)} of {count} requested points. Empty or repeated sections are skipped."
+
+    async def act(self, client, action):
+        done = 0
+        if action == "close":
+            self.close()
+            await self.control.edit("Subtitle check closed.")
+            return
+        if action == "back":
+            self.pending, self.screen = None, "track"
+        if action in ("retry", "approve"):
+            approved = action == "approve"
+            action, done = self.pending
+            if approved:
+                if not self.local:
+                    await self.download(client)
+                if not self.current():
+                    return
+            self.pending = None
+        if action == "scan":
+            self.screen = "scan"
+            await self.control.edit("Checking video metadata…")
+            try:
+                if not self.video or not self.video.fps:
+                    await self.inspect(client)
+            except (PreviewStreamError, TimeoutError):
+                if self.local:
+                    raise
+                self.pending = ("scan", 0)
+                return
+            if self.only_fps:
+                self.close()
+                await self.control.edit(self.video.summary(), parse_mode=enums.ParseMode.DISABLED)
+                return
+            failed = []
+            self.candidates = []
+            for message in self.files:
+                try:
+                    self.candidates.append(await read_sub(client, message, self.folder))
+                except (ValueError, OSError, TimeoutError, RPCError):
+                    failed.append(message.document.file_name[:50])
+            self.candidates.sort(key=lambda sub: sub.rank(self.video))
+            self.screen = "results" if self.candidates else "collect"
+            if not self.candidates:
+                self.files.clear()
+            if failed:
+                return "Unreadable subtitles · " + ", ".join(failed)
+        elif action.startswith("pick"):
+            self.selected = self.candidates[int(action[4:])-1]
+            self.screen = "track"
+        elif action in ("results", "rates"):
+            self.screen = action
+        elif action in ("p3", "p6"):
+            return await self.samples(client, int(action[-1]), done)
+        elif action == "send":
+            sub = self.selected
+            name = output_name(Path(sub.name).stem + ".sync", "srt")
+            target = self.folder / name
+            sub.write(self.video, target)
+            sent = await paced_send(self.uid, client.send_document, self.uid, str(target), media=True,
+                                    caption="Sync check · UTF-8 SRT")
+            if not sent:
+                raise ValueError("SRT upload interrupted.")
+            return "SRT sent. Close this check and use /addsubs to mux it."
+        elif action in ("plus", "minus", "earlier", "later", "reset") or action.startswith("rate"):
+            sub = self.selected
+            before = sub.source, sub.delay
+            if action == "reset":
+                sub.source, sub.delay = None, 0
+            elif action.startswith("rate"):
+                sub.source = RATES[action[4:]]
+            else:
+                sub.delay += {"plus": 500, "minus": -500, "earlier": -100, "later": 100}[action]
+            try:
+                sub.adjusted(self.video)
+            except ValueError:
+                sub.source, sub.delay = before
+                raise
+            self.screen = "track"
+
+
+async def run(session, client, action):
+    session.busy = True
+    if session.timer:
+        session.timer.cancel()
+    try:
+        try:
+            note = await session.act(client, action)
+        except (ValueError, OSError, TimeoutError, RPCError) as exc:
+            logger.warning("Sync action %s failed (%s)", action, type(exc).__name__)
+            note = "Could not complete this action. Check the file or timing and retry."
+            if session.local:
+                session.pending = None
+        if session.current():
+            await session.show(note)
+    finally:
+        session.busy = False
+        if session.current():
+            session.arm()
+
+
+async def sync_command(client, message):
+    uid = message.from_user.id
+    cmd = [arg.lower() for arg in message.command]
+    previous = sessions.get(uid)
+    if cmd not in (["subtitle", "check"], ["subtitle", "stop"], ["fps"]):
+        await message.reply_text(HELP)
+        return
+    if previous and (previous.busy or previous.lock.locked()):
+        await message.reply_text("A check is running. Wait for it to finish.")
+        return
+    if cmd == ["subtitle", "stop"]:
+        if previous:
+            previous.close()
+        await message.reply_text("Subtitle check closed.")
+        return
+    movie = None
+    if cmd == ["fps"]:
+        movie = message.reply_to_message
+        if not video_media(movie):
+            await message.reply_text("Reply to a video with /fps.")
+            return
+        if previous:
+            await message.reply_text("Close your current check with /subtitle stop first.")
+            return
+    if previous:
+        previous.close()
+    control = await message.reply_text("Opening subtitle check…")
+    if uid in sessions:
+        await control.edit("Use your latest check.")
+        return
+    session = sessions[uid] = Check(uid, control, movie)
+    if movie:
+        await run(session, client, "scan")
+    else:
+        session.arm()
+        await session.show()
+
+
+def stop_collecting(uid):
+    session = sessions.get(uid)
+    if session and session.screen == "collect" and not session.busy:
+        session.close()
+
+
+async def collect(message):
+    uid = message.from_user.id
+    session = sessions.get(uid)
+    if not session or session.screen != "collect" or session.only_fps or message.outgoing:
+        return False
+    async with session.lock:
+        if not session.current() or session.screen != "collect":
+            return False
+        doc = message.document
+        if video_media(message):
+            if session.movie:
+                await message.reply_text("One video per check. Restart with /subtitle check to change it.")
+                return True
+            session.movie = message
+        elif doc and Path(doc.file_name or "").suffix.lower() in SUBS:
+            if not doc.file_size or doc.file_size > 4_000_000 or len(session.files) >= 10:
+                await message.reply_text("Maximum 10 subtitle files, up to 4 MB each.")
+                return True
+            if all(m.id != message.id for m in session.files):
+                session.files.append(message)
+        else:
+            await message.reply_text(HELP)
+            return True
+        session.arm()
+        await session.show()
+        return True
+
+
+async def sync_callback(client, cb):
+    uid = cb.from_user.id
+    session = sessions.get(uid)
+    token, _, action = cb.data[3:].partition(":")
+    if (not session or session.busy or session.lock.locked() or cb.message.chat.id != uid
+            or cb.message.id != session.control.id or session.token != token or action not in session.actions
+            or asyncio.get_running_loop().time() >= session.expires):
+        await cb.answer("Use the latest subtitle check.", show_alert=True)
+        return
+    session.busy = True
+    try:
+        await cb.answer()
+        if session.current():
+            await run(session, client, action)
+    finally:
+        session.busy = False

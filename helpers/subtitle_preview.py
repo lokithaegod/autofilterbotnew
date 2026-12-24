@@ -43,11 +43,11 @@ def srt_cues(text):
             yield milliseconds(timing[1]), milliseconds(timing[2]), "\n".join(lines[2:])
 
 
-def clip_cues(cues, start):
+def clip_cues(cues, start, seconds=PREVIEW_SECONDS):
     result = []
     for begin, end, body in cues:
         begin = max(0, begin - start)
-        end = min(PREVIEW_SECONDS * 1000, end - start)
+        end = min(seconds * 1000, end - start)
         if end > begin:
             result.append(f"{len(result) + 1}\n{timestamp(begin)} --> {timestamp(end)}\n{body}")
     return "\n\n".join(result) + "\n" if result else ""
@@ -250,10 +250,10 @@ async def verify_preview_video(sample, expected):
 
 @asynccontextmanager
 async def subtitle_preview(client, movie, subtitles, status=None, position="beginning", *, local=None, partial=None, info=None,
-                           catalog=None, audio_index=None):
+                           catalog=None, audio_index=None, sync_cues=None, seconds=PREVIEW_SECONDS):
     with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
         folder = Path(directory)
-        tracks = []
+        tracks = [sync_cues] if sync_cues is not None else []
         for index, message in enumerate(subtitles):
             file = await client.download_media(message, file_name=str(folder / f"track-{index}"))
             if not file:
@@ -280,14 +280,14 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             if partial:
                 if status is not None:
                     await edit_mux_progress(status, "Preparing the video segment from cached and requested chunks…")
-                url = await partial.stage_preview(folder / "input.video", start, duration, audio_index)
+                url = await partial.stage_preview(folder / "input.video", start, duration, audio_index, seconds)
             args = ["ffmpeg", "-nostdin", "-v", "error"]
             if partial:
                 args.extend(["-protocol_whitelist", "file"])
             maps = ["-map", "0:v:0", "-map", "0:a:0?" if audio_index is None else f"0:{audio_index}"]
             inputs = []
             for track in tracks:
-                text = clip_cues(track, start)
+                text = clip_cues(track, start, seconds)
                 if text:
                     path = folder / f"preview-{len(inputs)}.srt"
                     path.write_text(text, encoding="utf-8")
@@ -295,25 +295,26 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
                     maps.extend(("-map", f"{len(inputs) // 2}:s:0"))
             sample = folder / "subtitle-preview.mkv"
             metadata = []
+            title, language = ("Sync check", "und") if sync_cues is not None else (SUBTITLE_TITLE, "mal")
             for index in range(len(inputs) // 2):
-                metadata += [f"-metadata:s:s:{index}", f"title={SUBTITLE_TITLE}",
-                             f"-metadata:s:s:{index}", "language=mal"]
+                metadata += [f"-metadata:s:s:{index}", f"title={title}",
+                             f"-metadata:s:s:{index}", f"language={language}"]
             if inputs:
                 metadata += ["-disposition:s:0", "default"]
             try:
                 await preview_command(
                     url, *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
-                    "-t", str(PREVIEW_SECONDS), "-vf", "scale=-2:min(480\\,ih)",
+                    "-t", str(seconds), "-vf", "scale=-2:min(480\\,ih)",
                     "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
                     "-c:s", "srt", *metadata, str(sample),
                     progress=stage_progress(status, "Creating the sync sample…") if status else None,
-                    duration=PREVIEW_SECONDS,
+                    duration=seconds,
                 )
             except (TimeoutError, ValueError) as exc:
                 if not partial:
                     raise
                 raise PreviewStreamError("FFmpeg could not decode the local video segment.") from exc
         if partial:
-            expected = min(PREVIEW_SECONDS, (duration - start) / 1000) if duration else PREVIEW_SECONDS
+            expected = min(seconds, (duration - start) / 1000) if duration else seconds
             await verify_preview_video(sample, expected)
         yield sample, timestamp(start), existing

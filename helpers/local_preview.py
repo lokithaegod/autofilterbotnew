@@ -171,8 +171,8 @@ class LocalPreview:
             step = min(4 * CHUNK_SIZE, step * 2)
         raise PreviewStreamError("The video segment is incomplete.")
 
-    async def prepare(self, start_ms, duration, audio_index=None):
-        end = (start_ms + PREVIEW_SECONDS * 1000) / 1000
+    async def prepare(self, start_ms, duration, audio_index=None, seconds=PREVIEW_SECONDS):
+        end = (start_ms + seconds * 1000) / 1000
         if duration:
             end = min(end, duration / 1000)
         with self.path.open("wb") as out:

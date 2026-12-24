@@ -379,6 +379,16 @@ async def prepare_subtitle_approval(c, cb, position):
 async def callback_handler(c: Client, cb: CallbackQuery):
     #     await cb_handler.cb_handler(c, cb)
     # async def cb_handler(c: Client, cb: CallbackQuery):
+    if cb.data.startswith("sc:"):
+        from config import Config
+        from helpers.sync_session import sync_callback
+
+        user = UserSettings(cb.from_user.id, cb.from_user.first_name)
+        if user.banned or (cb.from_user.id != int(Config.OWNER) and not user.allowed):
+            await cb.answer("You need access to the bot.", show_alert=True)
+            return
+        await sync_callback(c, cb)
+        return
     if cb.data.startswith(("sx:", "extract_subtitle_")):
         from helpers.extract_session import subtitle_callback
 

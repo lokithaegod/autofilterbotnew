@@ -69,6 +69,8 @@ MEDIA_COMMANDS = {
 }
 BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
+    BotCommand("subtitle", "Use /subtitle check to compare subtitles and retime SRT"),
+    BotCommand("fps", "Reply to a video to check its frame rate"),
     BotCommand("batchsubs", "Mux movies or episodes with matching subtitles"),
     BotCommand("removesubs", "Reply to a video to remove embedded subtitles"),
     BotCommand("removeaudio", "Reply to a video to remove embedded audio"),
@@ -265,6 +267,18 @@ async def start_handler(c: Client, m: Message):
     del user
 
 
+@mergeApp.on_message(filters.command(["fps", "subtitle"]) & filters.private)
+@media_job
+async def check_subtitle_sync(c: Client, m: Message):
+    from helpers.sync_session import sync_command
+
+    user = UserSettings(m.from_user.id, m.from_user.first_name)
+    if user.banned or (m.from_user.id != int(Config.OWNER) and not user.allowed):
+        await m.reply_text("Use /login first.")
+        return
+    await sync_command(c, m)
+
+
 @mergeApp.on_message(filters.command(list(MEDIA_COMMANDS)) & filters.private)
 async def select_media_mode(c: Client, m: Message):
     user_id = m.from_user.id
@@ -279,6 +293,8 @@ async def select_media_mode(c: Client, m: Message):
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Clear queue", callback_data="cancel")]]),
         )
         return
+    from helpers.sync_session import stop_collecting
+    stop_collecting(user_id)
     user.merge_mode = mode
     user.set()
     await m.reply(instructions)
@@ -292,6 +308,8 @@ async def batch_subtitles_handler(c: Client, m: Message):
     if user.banned or (user.user_id != int(Config.OWNER) and not user.allowed):
         await m.reply_text("Use /login with the bot password first.")
         return
+    from helpers.sync_session import stop_collecting
+    stop_collecting(m.from_user.id)
     await start_batch(m)
 
 
@@ -307,6 +325,8 @@ async def direct_mux_handler(c: Client, m: Message):
     elif args in (["review"], ["approve"]):
         await direct_batch_action(c, m, UserSettings(m.from_user.id, m.from_user.first_name), args[0])
     elif not args:
+        from helpers.sync_session import stop_collecting
+        stop_collecting(m.from_user.id)
         await start_batch(m, direct=True)
     else:
         await m.reply_text("Use /dmmux, /dmmux review, /dmmux approve, or /dmmuxcancel.")
@@ -342,6 +362,9 @@ async def files_handler(c: Client, m: Message):
                 quote=True,
             )
             return
+    from helpers.sync_session import collect
+    if not user.banned and await collect(m):
+        return
     from plugins.batch_subtitles import collect_batch_file
 
     if not user.banned and await collect_batch_file(m):

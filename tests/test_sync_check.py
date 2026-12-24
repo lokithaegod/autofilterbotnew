@@ -1,0 +1,288 @@
+"""Offline sync menus with Telegram doubles and real FFmpeg range reads."""
+import asyncio
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from fractions import Fraction
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, MagicMock, patch
+
+with patch.dict(sys.modules, {
+    "pyrogram.errors": NS(FloodWait=type("Flood", (Exception,), {}), RPCError=RuntimeError,
+                          InternalServerError=ConnectionError),
+    "helpers.display_progress": NS(stage_progress=lambda *args, **kw: AsyncMock(), edit_mux_progress=AsyncMock()),
+    **{name: MagicMock() for name in ("pyrogram", "pyrogram.types", "helpers.telegram_flood", "PIL",
+                                      "config", "helpers.database")},
+}):
+    from helpers import sync_session as ui
+    from helpers.sync_check import Video, Candidate, RATES, sample_starts
+    from helpers.subtitle_preview import CHUNK_SIZE, timestamp, srt_cues, media_command
+    from helpers.mux_integrity import probe_media
+
+
+class Timing(unittest.TestCase):
+    def setUp(self):
+        self.video = Video("Movie.2001.720p.mkv", RATES["23.976"], None, 120000, "1280×720")
+        self.sub = Candidate("Movie.2001.25fps.srt", [(25000, 26000, "മലയാളം")])
+
+    def test_exact_conversion_and_reset(self):
+        self.sub.source = RATES["25"]
+        self.assertEqual(self.sub.adjusted(self.video)[0][0], 26068)
+        self.sub.delay = -500
+        self.assertEqual(self.sub.adjusted(self.video)[0][0], 25568)
+        self.assertEqual(self.sub.cues[0][0], 25000)
+        self.sub.source = self.video.fps
+        self.video.fps = RATES["25"]
+        self.sub.delay = 0
+        self.assertEqual(self.sub.adjusted(self.video)[0][0], 23976)
+        self.sub.delay = -50000
+        with self.assertRaises(ValueError):
+            self.sub.adjusted(self.video)
+
+    def test_conflicts_and_hints(self):
+        self.assertIn("fps in name differs", self.sub.evidence(self.video)[1])
+        self.sub.name = "Movie.2002.srt"
+        self.assertEqual(self.sub.evidence(self.video)[0], "🔴")
+        self.video.name = "Show.S01E01.720p.mkv"
+        self.sub.name = "Show.S01E02.srt"
+        self.assertIn("episode/year differs", self.sub.evidence(self.video)[1])
+        self.sub.name = "Show.S01E01.Extended.srt"
+        self.assertIn("edition", self.sub.evidence(self.video)[1])
+        self.sub.name = "Show.S01E01.Malayalam.srt"
+        self.sub.cues = [(100000, 119000, "OK")]
+        self.assertEqual(self.sub.evidence(self.video)[0], "🟢")
+        self.sub.cues = [(100000, 135000, "Late")]
+        self.assertEqual(self.sub.evidence(self.video)[0], "🔴")
+
+    def test_unknown_and_variable_rate(self):
+        stream = {"codec_type": "video", "avg_frame_rate": "0/0", "r_frame_rate": "0/0"}
+        self.assertIsNone(Video.read("a", {"streams": [stream]}).fps)
+        stream.update(avg_frame_rate="24000/1001", r_frame_rate="30/1")
+        v = Video.read("a", {"streams": [stream]})
+        self.assertEqual(v.fps, Fraction(24000, 1001))
+        self.assertTrue(v.uncertain)
+
+    def test_sparse_sections(self):
+        self.assertEqual(sample_starts([(3000, 4000, "x")], 60000, 6), [1000])
+        self.assertEqual(sample_starts([(90000, 91000, "x")], 60000, 3), [])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+class SyncFlow(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.source = Path(temp.name) / "Movie.2001.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=480x270:rate=24000/1001:duration=180",
+                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=180",
+                        "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-g", "48",
+                        "-c:a", "aac", str(cls.source)], check=True)
+        cls.mp4 = cls.source.with_suffix(".mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(cls.source), "-c", "copy", str(cls.mp4)], check=True)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name)
+        self.addCleanup(lambda: [s.close() for s in list(ui.sessions.values())])
+        self.user = NS(id=42)
+        self.movie = NS(id=100, video=NS(file_name=self.source.name, file_unique_id="ABC7",
+                                          file_size=self.source.stat().st_size), document=None,
+                        from_user=self.user, outgoing=False)
+        self.control = NS(id=3, chat=NS(id=42), edit=AsyncMock())
+        self.cmd = NS(from_user=self.user, command=["subtitle", "check"], reply_to_message=None,
+                      reply_text=AsyncMock(return_value=self.control))
+        self.srt = Path("Movie.2001.srt")
+        self.srt.write_text("".join(f"{i}\n{timestamp(t)} --> {timestamp(t+2000)}\nമലയാളം {i}\n\n"
+                                    for i, t in enumerate(range(15000, 180000, 30000), 1)))
+        self.sub = NS(id=101, document=NS(file_name=self.srt.name, file_size=self.srt.stat().st_size),
+                      video=None, from_user=self.user, outgoing=False)
+        self.downloads, self.offsets, self.sent = 0, [], []
+        self.send_document = AsyncMock()
+        self.enterContext(patch.object(ui, "paced_send", self.send))
+
+    async def send(self, uid, op, chat, path, **kwargs):
+        copy = Path(f"sent-{len(self.sent)}" + Path(path).suffix)
+        shutil.copy(path, copy)
+        self.sent.append(copy)
+        return True
+
+    async def get_messages(self, uid, mid):
+        return self.movie
+
+    async def stream_media(self, movie, offset, limit):
+        with self.source.open("rb") as inp:
+            inp.seek(offset * CHUNK_SIZE)
+            for i in range(offset, offset + limit):
+                self.offsets.append(i)
+                yield inp.read(CHUNK_SIZE)
+
+    async def download_media(self, message, file_name, **kwargs):
+        if message is self.movie:
+            self.downloads += 1
+            shutil.copy(self.source, file_name)
+        else:
+            shutil.copy(self.srt, file_name)
+        return file_name
+
+    async def click(self, key, uid=42, token=None):
+        session = ui.sessions[42]
+        if not token:
+            self.assertIn(key, session.actions)
+        cb = NS(data=f"sc:{token or session.token}:{key}", message=self.control,
+                from_user=NS(id=uid), answer=AsyncMock())
+        await ui.sync_callback(self, cb)
+        return self.control.edit.await_args.args[0]
+
+    async def start(self):
+        await ui.sync_command(self, self.cmd)
+        self.assertTrue(await ui.collect(self.sub))
+        self.assertTrue(await ui.collect(self.movie))
+        await self.click("scan")
+        return ui.sessions[42]
+
+    async def test_opt_in_and_conversion(self):
+        self.assertFalse(await ui.collect(self.movie))
+        self.cmd.command = ["subtitle"]
+        await ui.sync_command(self, self.cmd)
+        self.assertFalse(await ui.collect(self.movie))
+        self.cmd.command.append("check")
+        session = await self.start()
+        self.assertFalse(await ui.collect(self.movie))
+        self.assertEqual(session.video.fps, RATES["23.976"])
+        await self.click("pick1")
+        await self.click("rates")
+        await self.click("rate25")
+        await self.click("plus")
+        await self.click("send")
+        cues = list(srt_cues(self.sent[0].read_text()))
+        self.assertEqual(cues[0], (16141, 18226, "മലയാളം 1"))
+        await self.click("reset")
+        await self.click("send")
+        self.assertEqual(self.srt.read_text(), self.sent[1].read_text())
+        await self.click("close")
+        self.assertFalse(ui.sessions)
+        self.assertEqual(self.downloads, 0)
+        self.assertLess(len(set(self.offsets)), session.partial.count)
+
+    async def test_reply_fps(self):
+        self.cmd.command = ["fps"]
+        await ui.sync_command(self, self.cmd)
+        self.assertFalse(ui.sessions)
+        self.cmd.reply_to_message = self.movie
+        await ui.sync_command(self, self.cmd)
+        self.assertIn("23.976 fps", self.control.edit.await_args.args[0])
+        self.assertFalse(ui.sessions)
+        self.assertEqual(self.downloads, 0)
+
+    async def test_previews(self):
+        for source, count in ((type(self).source, 3), (self.mp4, 6)):
+            self.source = source
+            self.movie.video.file_name = source.name
+            self.movie.video.file_size = source.stat().st_size
+            self.offsets.clear()
+            self.sent.clear()
+            session = await self.start()
+            await self.click("pick1")
+            result = await self.click(f"p{count}")
+            self.assertEqual(len(self.sent), count, result)
+            self.assertLess(len(set(self.offsets)), session.partial.count)
+            self.assertEqual(self.downloads, 0)
+            for path in self.sent:
+                data = await probe_media(path)
+                self.assertEqual([s["codec_type"] for s in data["streams"]], ["video", "audio", "subtitle"])
+                self.assertAlmostEqual(float(data["format"]["duration"]), 10, delta=0.3)
+                sub = await media_command("ffmpeg", "-v", "error", "-i", str(path), "-map", "0:s:0", "-f", "srt", "-")
+                self.assertIn("മലയാളം", sub.decode())
+            await self.click("close")
+
+    async def test_partial_budget_and_consent(self):
+        session = await self.start()
+        session.partial.limit = 1
+        await self.click("pick1")
+        self.assertIn("Download the full", await self.click("p3"))
+        token = session.token
+        await self.click("approve", uid=99)
+        await self.click("back")
+        await self.click("approve", token=token)
+        self.assertFalse(session.local)
+        self.assertEqual(self.downloads, 0)
+        self.assertEqual(set(self.offsets), {0})
+        await self.click("p3")
+        await self.click("approve")
+        self.assertEqual(len(self.sent), 3)
+        self.assertTrue(Path(session.local).exists())
+        await self.click("close")
+        self.assertFalse(Path(session.local).exists())
+
+    async def test_small_file_and_expiry(self):
+        self.movie.video.file_size = 100
+        session = await self.start()
+        self.assertIn("approve", session.actions)
+        session.expires = 0
+        await self.click("approve")
+        self.assertFalse(self.offsets)
+        self.assertEqual(self.downloads, 0)
+        self.cmd.command = ["subtitle", "stop"]
+        await ui.sync_command(self, self.cmd)
+        self.assertFalse(ui.sessions)
+
+    async def test_multiple_subtitles_rank_and_language(self):
+        await ui.sync_command(self, self.cmd)
+        wrong = NS(id=104, document=NS(file_name="Movie.2002.srt", file_size=self.srt.stat().st_size),
+                   video=None, from_user=self.user, outgoing=False)
+        self.assertTrue(await ui.collect(wrong))
+        self.assertTrue(await ui.collect(self.movie))
+        self.assertTrue(await ui.collect(self.sub))
+        result = await self.click("scan")
+        self.assertIn("🟢 1. Movie.2001.srt", result)
+        self.assertIn("🔴 2. Movie.2002.srt", result)
+        await self.click("pick1")
+        await self.click("earlier")
+        await self.click("send")
+        self.assertEqual(list(srt_cues(self.sent[0].read_text()))[0], (14900, 16900, "മലയാളം 1"))
+        await self.click("results")
+        await self.click("pick2")
+        self.assertEqual(ui.sessions[42].selected.delay, 0)
+
+    async def test_switch_mode_restores_normal_intake(self):
+        await ui.sync_command(self, self.cmd)
+        self.movie.outgoing = True
+        self.assertFalse(await ui.collect(self.movie))
+        self.movie.outgoing = False
+        self.assertTrue(await ui.collect(self.movie))
+        ui.stop_collecting(42)
+        self.assertFalse(await ui.collect(self.sub))
+        self.assertFalse(ui.sessions)
+
+    async def test_bot_routing_preserves_existing_batch(self):
+        # Load just the two real handlers, avoiding bot startup and credentials.
+        import ast
+        code = ast.parse((Path(__file__).resolve().parents[1] / "bot.py").read_text())
+        env = dict(UserSettings=lambda *a: NS(allowed=True, banned=False), Config=NS(OWNER=42),
+                   Client=object, Message=object)
+        for node in code.body:
+            if isinstance(node, ast.AsyncFunctionDef) and node.name in ("files_handler", "check_subtitle_sync"):
+                node.decorator_list = []
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "bot.py", "exec"), env)
+        self.user.first_name = "User"
+        batch = AsyncMock(return_value=True)
+        with patch.dict(sys.modules, {"helpers.sync_session": ui,
+                                      "plugins.batch_subtitles": NS(collect_batch_file=batch)}):
+            await env["files_handler"](self, self.movie)
+            batch.assert_awaited_once()
+            await env["check_subtitle_sync"](self, self.cmd)
+            await env["files_handler"](self, self.movie)
+            batch.assert_awaited_once()
+            self.assertIs(ui.sessions[42].movie, self.movie)
+            self.cmd.command = ["subtitle", "stop"]
+            await env["check_subtitle_sync"](self, self.cmd)
+            await env["files_handler"](self, self.movie)
+            self.assertEqual(batch.await_count, 2)
