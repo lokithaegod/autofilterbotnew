@@ -357,13 +357,43 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([c[:2] for c in output], [c[:2] for c in sync.parse_srt(self.eng.read_bytes())])
             self.assertEqual([c[2] for c in output], [c[2] for c in sync.parse_srt(self.srt.read_bytes())])
             if mode == "ai":
-                self.assertIn("മലയാളം", await self.click("review"))
-                await self.click("summary")
+                session = ui.sessions[42]
+                self.assertTrue(session.result.model)
+                self.assertEqual("review" in session.actions, bool(session.result.review))
+                if session.result.review:
+                    self.assertIn("മലയാളം", await self.click("review"))
+                    await self.click("summary")
             await self.click("methods")
         self.assertEqual(self.downloads, 0)
         self.assertFalse(self.offsets)
         await self.click("close")
         self.assertFalse(await ui.collect(self.movie))
+
+    async def test_review_button_follows_dialogue_confidence(self):
+        english = self.external_reference()
+        self.cmd.command = ["subtitle", "sync"]
+        await ui.sync_command(self, self.cmd)
+        await ui.collect(english)
+        await ui.collect(self.sub)
+        await self.click("external")
+        session = ui.sessions[42]
+        for confident in (True, False):
+            def scores(i, js):
+                return {j: .97 if confident and i == j else .71 for j in js}
+
+            model = NS(label="Controlled", scores=scores)
+            with patch.object(sync, "dialogue_model", return_value=model):
+                await self.click("ai")
+            if confident:
+                self.assertEqual(session.result.review, [])
+                self.assertNotIn("review", session.actions)
+            else:
+                self.assertEqual(session.result.review, list(range(len(session.malayalam))))
+                self.assertIn("മലയാളം", await self.click("review"))
+                await self.click("summary")
+            self.assertIn("sendref", session.actions)
+            await self.click("methods")
+        await self.click("close")
 
     async def test_reference_embedded_approval_and_mux(self):
         import test_manual_preview as manual_tests
