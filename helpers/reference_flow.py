@@ -97,19 +97,19 @@ class ReferenceFlow:
         if nav:
             row(*nav)
 
-    async def read_track(self, client, message):
+    async def read_track(self, client, message, *, reference=False):
         path = self.folder / f"input-{message.id}.srt"
         await verified_download(client, message, file_name=path)
-        return parse_srt(path.read_bytes())
+        return parse_srt(path.read_bytes(), reference=reference)
 
     async def load_pair(self, client, track=None):
         label = f"English track #{track.index}" if track else "English SRT"
         try:
             if track:
                 path = await export(self.local, self.folder, track)
-                english = parse_srt(path.read_bytes())
+                english = parse_srt(path.read_bytes(), reference=True)
             else:
-                english = await self.read_track(client, self.files[0])
+                english = await self.read_track(client, self.files[0], reference=True)
             label = "Malayalam SRT"
             malayalam = await self.read_track(client, self.files[-1])
         except SubtitleInputError as exc:

@@ -530,6 +530,18 @@ class ReferenceTiming(unittest.TestCase):
         with self.assertRaisesRegex(sync.SubtitleInputError, "missing subtitle text"):
             sync.parse_srt(b"1\n00:00:01,000 --> 00:00:02,000\n\n")
 
+    def test_timed_blank_in_english_reference_only(self):
+        first = b"373\n00:24:11,116 --> 00:24:12,950\nOne\n\n"
+        blank = b"374\n00:24:13,994 --> 00:24:16,537\n\n\n"
+        last = b"375\n00:24:16,705 --> 00:24:18,998\nThree"
+        self.assertEqual(sync.parse_srt(first+blank+last, reference=True), sync.parse_srt(first+last))
+        with self.assertRaises(sync.SubtitleInputError):
+            sync.parse_srt(first+blank+last)
+        with self.assertRaises(sync.SubtitleInputError):
+            sync.parse_srt(blank, reference=True)
+        with self.assertRaises(sync.SubtitleInputError):
+            sync.parse_srt(first+blank+b"missing timestamp", reference=True)
+
     def test_ml_srt_text_preserved_and_bad_block_rejected(self):
         raw = "1\r\n00:00:02,000 --> 00:00:04,000\r\n<i>മലയാളം</i>\r\nരണ്ടാം വരി\r\n"
         for codec in ("utf-8-sig", "utf-16"):

@@ -22,7 +22,7 @@ def _time(stamp):
     return milliseconds(clock + "," + fraction.ljust(3, "0"))
 
 
-def parse_srt(data):
+def parse_srt(data, *, reference=False):
     """Read complete cues without silently dropping dialogue or styling."""
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
     try:
@@ -31,15 +31,16 @@ def parse_srt(data):
         raise SubtitleInputError(f"Cannot decode byte {exc.start}. Save as UTF-8 or UTF-16 with BOM.") from exc
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     result = []
-    i = 0
+    i = number = 0
     while i < len(lines):
         if not lines[i].strip():
             i += 1
             continue
-        number = len(result) + 1
+        number += 1
         if number > 6000:
             raise SubtitleInputError("More than 6,000 cues. Use a shorter track.")
-        if lines[i].strip().isdigit():
+        numbered = lines[i].strip().isdigit()
+        if numbered:
             i += 1
         timing = _RANGE.fullmatch(lines[i].strip()) if i < len(lines) else None
         if not timing:
@@ -60,6 +61,15 @@ def parse_srt(data):
                 raise SubtitleInputError(f"Cue {number}, line {i+1}: missing text or cue separator.")
             i += 1
         if i == start:
+            # An embedded English track can contain timed blank screen clears.
+            # Ignore only separated, numbered blanks. Never drop a Malayalam cue
+            # or treat the next numeric index as dialogue for a broken block.
+            if reference and numbered:
+                while i < len(lines) and not lines[i].strip():
+                    i += 1
+                if i == len(lines) or (i+1 < len(lines) and lines[i].strip().isdigit()
+                                       and _RANGE.fullmatch(lines[i+1].strip())):
+                    continue
             raise SubtitleInputError(f"Cue {number}: missing subtitle text.")
         result.append((a, b, "\n".join(lines[start:i])))
     if not result:
