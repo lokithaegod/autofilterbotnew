@@ -19,6 +19,8 @@ with patch.dict(sys.modules, {
                                       "config", "helpers.database")},
 }):
     from helpers import sync_session as ui
+    from helpers import reference_flow as flow
+    from helpers import reference_sync as sync
     from helpers.sync_check import Video, Candidate, RATES, sample_starts
     from helpers.subtitle_preview import CHUNK_SIZE, timestamp, srt_cues, media_command
     from helpers.mux_integrity import probe_media
@@ -286,3 +288,161 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
             await env["check_subtitle_sync"](self, self.cmd)
             await env["files_handler"](self, self.movie)
             self.assertEqual(batch.await_count, 2)
+
+    def external_reference(self):
+        self.eng = Path("Movie.eng.srt")
+        self.eng.write_text("".join(f"{n}\n{timestamp(t)} --> {timestamp(t+2000)}\nLine {n}\n\n"
+                                    for n, t in enumerate(range(14000, 180000, 30000), 1)))
+        english = NS(id=110, document=NS(file_name=self.eng.name, file_size=self.eng.stat().st_size),
+                     video=None, from_user=self.user, outgoing=False)
+        original = self.download_media
+
+        async def download(message, file_name, **kwargs):
+            if message is english:
+                return shutil.copy(self.eng, file_name)
+            return await original(message, file_name, **kwargs)
+
+        self.download_media = download
+        self.enterContext(patch.object(flow, "paced_send", self.send))
+        return english
+
+    async def test_reference_external_methods_and_reset(self):
+        english = self.external_reference()
+        await ui.sync_command(self, self.cmd)
+        await self.click("reference")
+        await ui.collect(english)
+        await ui.collect(self.sub)
+        await self.click("external")
+        for mode in ("basic", "advanced", "ai"):
+            await self.click(mode)
+            self.assertNotIn("mux", ui.sessions[42].actions)
+            await self.click("sendref")
+            output = sync.parse_srt(self.sent[-1].read_bytes())
+            self.assertEqual([c[:2] for c in output], [c[:2] for c in sync.parse_srt(self.eng.read_bytes())])
+            self.assertEqual([c[2] for c in output], [c[2] for c in sync.parse_srt(self.srt.read_bytes())])
+            if mode == "ai":
+                self.assertIn("മലയാളം", await self.click("review"))
+                await self.click("summary")
+            await self.click("methods")
+        self.assertEqual(self.downloads, 0)
+        self.assertFalse(self.offsets)
+        await self.click("close")
+        self.assertFalse(await ui.collect(self.movie))
+
+    async def test_reference_embedded_approval_and_mux(self):
+        import test_manual_preview as manual_tests
+        self.enterContext(patch.dict(sys.modules, {
+            "helpers.ffmpeg_helper": NS(MergeSubNew=manual_tests.MergeSubNew),
+            "helpers.subtitle_preview": manual_tests.preview_module,
+        }))
+        self.enterContext(patch.object(flow, "paced_send", self.send))
+        self.external_reference()
+        self.source = Path("Movie.withsubs.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(type(self).source), "-i", str(self.eng),
+                        "-map", "0", "-map", "1:s", "-c", "copy", "-metadata:s:s:0", "language=eng",
+                        str(self.source)], check=True)
+        self.movie.video.file_size = self.source.stat().st_size
+        self.cmd.command = ["subtitle", "sync"]
+        await ui.sync_command(self, self.cmd)
+        await ui.collect(self.movie)
+        await ui.collect(self.sub)
+        await self.click("scanref")
+        self.assertIn("Download the full", await self.click("eng2"))
+        session = ui.sessions[42]
+        token = session.token
+        await self.click("approve", uid=123)
+        await self.click("back")
+        await self.click("approve", token=token)
+        self.assertEqual(self.downloads, 0)
+        self.assertLess(len(set(self.offsets)), session.partial.count)
+        self.assertFalse(session.local)
+        await self.click("eng2")
+        await self.click("approve")
+        self.assertEqual(session.screen, "methods")
+        await self.click("advanced")
+        self.assertEqual([c[:2] for c in session.selected.cues], [c[:2] for c in session.english])
+        await self.click("mux")
+        streams = (await probe_media(self.sent[-1]))["streams"]
+        self.assertEqual([s["tags"]["language"] for s in streams if s["codec_type"] == "subtitle"],
+                         ["mal", "eng"])
+        self.assertEqual(streams[0]["codec_name"], "h264")
+        await self.click("close")
+        self.assertFalse(session.folder.exists())
+
+    async def test_reference_external_optional_video_and_expiry(self):
+        english = self.external_reference()
+        self.cmd.command = ["subtitle", "sync"]
+        await ui.sync_command(self, self.cmd)
+        for m in (self.movie, self.sub, english):
+            await ui.collect(m)
+        self.assertIn("reversed", await self.click("external"))
+        await self.click("swap")
+        await self.click("external")
+        await self.click("advanced")
+        await self.click("p3")
+        self.assertEqual(len(self.sent), 3)
+        self.assertIn("Download the full", await self.click("mux"))
+        session = ui.sessions[42]
+        session.expires = 0
+        await self.click("approve")
+        self.assertEqual(self.downloads, 0)
+        self.assertFalse(session.local)
+        self.assertLess(len(set(self.offsets)), session.partial.count)
+
+
+class ReferenceTiming(unittest.TestCase):
+    def test_basic_shift_and_advanced_drift(self):
+        ref = [(a, a+1800, "English") for a in (10000, 32000, 58000, 94000, 480000, 2510000)]
+        src = [(a+9900, b+9900, "സുഖമാണോ?") for a, b, _ in ref]
+        basic = sync.align(ref, src, "basic")
+        self.assertEqual(basic.shift, -9900)
+        self.assertEqual([t[:2] for t in basic.cues], [t[:2] for t in ref])
+        drift = [(round(a*24/25)+3200, round(b*24/25)+3200, "അതെ") for a, b, _ in ref]
+        advanced = sync.align(ref, drift, "advanced")
+        self.assertAlmostEqual(advanced.scale, 25/24, places=4)
+        self.assertEqual([t[:2] for t in advanced.cues], [t[:2] for t in ref])
+
+    def test_missing_split_merged_and_overlapping(self):
+        ref = [(0, 1500, "Hello"), (5000, 8500, "How are you?"), (15000, 16500, "Wait"),
+               (16700, 18000, "Please"), (28000, 29500, "Yes"), (35500, 36200, "End")]
+        src = [(0, 1500, "ഹലോ"), (5000, 6500, "എന്താ"), (6600, 8500, "സുഖമാണോ?"),
+               (15000, 18000, "കാത്തിരിക്കൂ"), (21000, 22500, "കൂടുതൽ"), (28000, 29500, "അതെ"),
+               (35500, 36200, "അവസാനം")]
+        out = sync.align(ref, src, "advanced")
+        self.assertEqual(out.links[1], out.links[2])
+        self.assertEqual(out.links[3], (2, 3))
+        self.assertIn(4, out.review)
+        self.assertEqual([c[2] for c in out.cues], [c[2] for c in src])
+        out = sync.align([(10, 1100, "A"), (1000, 2500, "B")],
+                         [(10, 1100, "അ"), (1000, 2500, "ആ")], "advanced")
+        self.assertLessEqual(out.cues[0][1], out.cues[1][0])
+        self.assertIn(0, out.review)
+
+    def test_local_model_learns_repeated_translations(self):
+        english = ["water", "fire", "door"] * 5
+        mal = ["വെള്ളം", "തീ", "വാതിൽ"] * 5
+        ref = [(i*3000, i*3000+1500, w) for i, w in enumerate(english)]
+        src = [(i*3000+1000, i*3000+2500, w) for i, w in enumerate(mal)]
+        model = sync.dialogue_model(ref, src, [(i, i) for i in range(12)])
+        scores = model.scores(13, [0, 1, 2])
+        self.assertEqual(max(scores, key=scores.get), 1)
+
+    def test_ml_srt_text_preserved_and_bad_block_rejected(self):
+        raw = "1\r\n00:00:02,000 --> 00:00:04,000\r\n<i>മലയാളം</i>\r\nരണ്ടാം വരി\r\n"
+        for codec in ("utf-8-sig", "utf-16"):
+            self.assertEqual(sync.parse_srt(raw.encode(codec))[0][2], "<i>മലയാളം</i>\nരണ്ടാം വരി")
+        with self.assertRaises(ValueError):
+            sync.parse_srt((raw+"\n2\nbad time\nText").encode())
+
+    def test_duplicate_anchor_review_and_model_guided_alignment(self):
+        ref = [(1000, 2300, "Go"), (4000, 5500, "Help"), (7000, 8000, "Stay"),
+               (10000, 11500, "Water"), (14000, 15000, "Food")]
+        src = [(1000, 2300, "പോകൂ"), (4000, 5500, "സഹായിക്കൂ"),
+               (7000, 8000, "വെള്ളം"), (14000, 15000, "ഭക്ഷണം")]
+        # A controlled embedding score tests the sequence solver separately from model quality.
+        model = NS(label="Test", scores=lambda i, js: {j: .97 if j == [0, 1, 3, 4][i] else .71 for j in js})
+        with patch.object(sync, "dialogue_model", return_value=model):
+            result = sync.align(ref, src, "ai")
+        self.assertEqual(result.cues[2][:2], (10000, 11500))
+        self.assertEqual(result.semantic, 4)
+        self.assertEqual(len(result.cues), len(src))

@@ -69,7 +69,7 @@ MEDIA_COMMANDS = {
 }
 BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
-    BotCommand("subtitle", "Use /subtitle check to compare subtitles and retime SRT"),
+    BotCommand("subtitle", "/subtitle sync for English reference or /subtitle check for FPS"),
     BotCommand("fps", "Reply to a video to check its frame rate"),
     BotCommand("batchsubs", "Mux movies or episodes with matching subtitles"),
     BotCommand("removesubs", "Reply to a video to remove embedded subtitles"),

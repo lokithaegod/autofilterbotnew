@@ -15,6 +15,7 @@ from helpers.media_cleanup import run_manual_mux
 from helpers.mux_integrity import probe_media, verified_download
 from helpers.output_name import output_name
 from helpers.partial_video import PartialVideo
+from helpers.reference_flow import ReferenceFlow
 from helpers.subtitle_preview import PreviewStreamError, media_command, srt_cues, subtitle_preview, timestamp
 from helpers.sync_check import Candidate, RATES, SECONDS, Video, fps_label, sample_starts
 from helpers.telegram_flood import paced_send
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 sessions = {}
 VIDEO = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".webm", ".ts"}
 SUBS = {".srt", ".ass", ".ssa", ".vtt"}
-HELP = ("Use /subtitle check, send one video and up to 10 SRT, ASS, SSA or VTT files, then tap Compare. "
+HELP = ("Use /subtitle sync to time Malayalam to English. Use /subtitle check, send one video and up to 10 SRT, ASS, SSA or VTT files, then tap Compare. "
         "Use /subtitle stop to exit. Reply to a video with /fps for FPS alone.")
 
 
@@ -50,7 +51,7 @@ async def read_sub(client, message, folder):
     return Candidate(doc.file_name, cues)
 
 
-class Check:
+class Check(ReferenceFlow):
     def __init__(self, uid, control, movie=None):
         self.uid, self.control, self.movie = uid, control, movie
         self.only_fps = movie is not None
@@ -92,17 +93,25 @@ class Check:
             rows.append([InlineKeyboardButton(label, callback_data=f"sc:{token}:{key}") for label, key in items])
             actions.update(key for _, key in items)
 
+        if self.reference_mode:
+            lines = ["🎯 English → Malayalam sync"]
         if self.video:
             lines.append(self.video.summary())
         if note:
             lines.append(note[:400])
         if self.pending:
             media = video_media(self.movie)
-            lines.append(f"Partial read incomplete. Download the full {media.file_size/1e6:.1f} MB video "
+            reason = "" if self.reference_mode else "Partial read incomplete. "
+            lines.append(f"{reason}Download the full {media.file_size/1e6:.1f} MB video "
                          "and continue? Approval expires in 10 minutes.")
-            row(("Download full video", "approve"), ("Retry partial", "retry"))
-            if self.selected:
+            if self.reference_mode and self.pending[0].startswith(("eng", "mux")):
+                row(("Download full video", "approve"))
+            else:
+                row(("Download full video", "approve"), ("Retry partial", "retry"))
+            if self.selected or self.reference_mode:
                 row(("‹ Back", "back"))
+        elif self.reference_mode:
+            self.reference_menu(lines, row)
         elif self.screen == "collect":
             lines.append("Send one video and up to 10 subtitles in any order. SRT, ASS, SSA and VTT supported.")
             if self.movie:
@@ -110,6 +119,8 @@ class Check:
             lines += [f"{i}. {m.document.file_name[:90]}" for i, m in enumerate(self.files, 1)]
             if self.movie and self.files:
                 row(("Compare subtitles", "scan"))
+            if len(self.files) <= 2 and all(m.document.file_name.lower().endswith(".srt") for m in self.files):
+                row(("English → Malayalam sync", "reference"))
             lines.append("Only this session collects files. It expires after 10 minutes of inactivity.")
         elif self.screen == "scan":
             row(("Retry scan", "scan"))
@@ -154,7 +165,7 @@ class Check:
             self.partial = PartialVideo(client, self.movie, self.folder / "source.video", self.current)
         self.info = await probe_media(self.local) if self.local else await self.partial.inspect()
         self.video = Video.read(media.file_name or "Video", self.info)
-        if not self.video.fps and not self.local:
+        if not self.video.fps and not self.local and not self.reference_mode:
             raise PreviewStreamError("Partial FPS unavailable.")
 
     async def download(self, client):
@@ -203,12 +214,17 @@ class Check:
 
     async def act(self, client, action):
         done = 0
+        if action == "reference":
+            self.reference_mode = True
+            return
         if action == "close":
             self.close()
             await self.control.edit("Subtitle check closed.")
             return
         if action == "back":
-            self.pending, self.screen = None, "track"
+            self.pending = None
+            if not self.reference_mode:
+                self.screen = "track"
         if action in ("retry", "approve"):
             approved = action == "approve"
             action, done = self.pending
@@ -218,6 +234,8 @@ class Check:
                 if not self.current():
                     return
             self.pending = None
+        if self.reference_mode:
+            return await self.reference_action(client, action, done)
         if action == "scan":
             self.screen = "scan"
             await self.control.edit("Checking video metadata…")
@@ -304,7 +322,7 @@ async def sync_command(client, message):
     uid = message.from_user.id
     cmd = [arg.lower() for arg in message.command]
     previous = sessions.get(uid)
-    if cmd not in (["subtitle", "check"], ["subtitle", "stop"], ["fps"]):
+    if cmd not in (["subtitle", "sync"], ["subtitle", "check"], ["subtitle", "stop"], ["fps"]):
         await message.reply_text(HELP)
         return
     if previous and (previous.busy or previous.lock.locked()):
@@ -331,6 +349,7 @@ async def sync_command(client, message):
         await control.edit("Use your latest check.")
         return
     session = sessions[uid] = Check(uid, control, movie)
+    session.reference_mode = cmd == ["subtitle", "sync"]
     if movie:
         await run(session, client, "scan")
     else:
@@ -352,13 +371,21 @@ async def collect(message):
     async with session.lock:
         if not session.current() or session.screen != "collect":
             return False
+        if session.busy or session.pending:
+            await message.reply_text("Finish the current check or go back before sending another file.")
+            return True
         doc = message.document
         if video_media(message):
             if session.movie:
-                await message.reply_text("One video per check. Restart with /subtitle check to change it.")
+                await message.reply_text("One video per session. Restart to change it.")
                 return True
             session.movie = message
         elif doc and Path(doc.file_name or "").suffix.lower() in SUBS:
+            if session.reference_mode and (len(session.files) >= 2 or
+                                           Path(doc.file_name).suffix.lower() != ".srt" or
+                                           not doc.file_size or doc.file_size > 4_000_000):
+                await message.reply_text("Send up to two SRTs of 4 MB each. Restart with /subtitle sync to replace files.")
+                return True
             if not doc.file_size or doc.file_size > 4_000_000 or len(session.files) >= 10:
                 await message.reply_text("Maximum 10 subtitle files, up to 4 MB each.")
                 return True
