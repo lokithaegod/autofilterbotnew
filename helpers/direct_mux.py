@@ -43,7 +43,6 @@ def normalize_title(title):
 
 def media_key(name, subtitle=False, *, allow_yearless=False):
     stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
-    stem = re.sub(r"(?i)^@(?:cine_budd_y|cc_links|cc)(?:[. _-]+|$)", "", stem)
     stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
     stem = strip_release_prefix(stem)
     episodes = list(EPISODE.finditer(stem))

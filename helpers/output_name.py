@@ -23,18 +23,53 @@ def output_name(name, extension="mkv"):
     return f"{stem}.{extension}"
 
 
+# Recognize multi-part channel names before the generic @handle rule.
+# Underscores can separate a known handle from the movie title.
+_GROUP = (
+    r"(?:team|ടീം)[. _-]*goat|movie[. _-]*mirror|ricky[. _-]*channel|"
+    r"cinema[. _-]*company|(?:cinema|movie|cc)[. _-]*links?|wmr|cc"
+)
+_HANDLE = re.compile(
+    rf"(?i)(?:\[|\()?(?:@(?:cine_budd_y|{_GROUP}|cinema|m)(?=$|[. _\-\])])"
+    r"|@[a-z0-9]+(?:_(?!(?:19|20)\d{2}(?=$|[. _-])|s\d+e\d+|\d{3,4}p)[a-z0-9]+)*)"
+    r"(?:\]|\))?"
+)
+_PREFIX = re.compile(rf"(?i)^(?:{_GROUP})[. _-]+")
+_SCOPE = re.compile(r"(?i)^(?:(?:19|20)\d{2}|s\d+e\d+)(?:[. _-]|$)")
+_SUFFIX = re.compile(rf"(?i)[. _-]+(?:{_GROUP})$")
+
+
+def _keep_possible_title(match):
+    handle = match.group()
+    if handle.startswith("@") and handle.casefold() != CHANNEL.casefold():
+        return "." + handle.partition("_")[2]
+    return "."
+
+
 def strip_release_prefix(stem):
-    """Remove the release group only before a title, preserving the language and year."""
-    rest = re.sub(r"(?i)^@?team[. _-]*goat[. _-]+", "", stem)
-    if not rest or re.match(r"(?i)^(?:(?:19|20)\d{2}|s\d+e\d+)(?:[. _-]|$)", rest) or RELEASE_DETAILS.match(rest):
-        return stem
-    return rest
+    """Normalize channel tags identically for naming, pairing and duplicate checks."""
+    original = stem
+    stem = _HANDLE.sub(".", stem).strip(" ._-")
+    # An unknown handle and title may share a single underscore-delimited
+    # token. Never discard the entire title before a year or episode.
+    if not stem or _SCOPE.match(stem) or RELEASE_DETAILS.match(stem):
+        stem = _HANDLE.sub(_keep_possible_title, original).strip(" ._-")
+    stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
+    while stem:
+        rest = _PREFIX.sub("", stem)
+        if rest == stem or not rest or _SCOPE.match(rest) or RELEASE_DETAILS.match(rest):
+            break
+        stem = rest
+    # Only treat unmarked trailing words as tags after a year or episode.
+    if re.search(r"(?i)[. _-](?:19\d\d|20\d\d|s\d+e\d+)[. _-]", stem):
+        while match := _SUFFIX.search(stem):
+            stem = stem[:match.start()]
+    return stem
 
 
 def suggested_name(source_name, extension="mkv"):
     stem = MEDIA_SUFFIXES.sub("", source_name.strip())
     stem = re.sub(r"(?i)^(?:\s*\[[^\]]+\][. _-]*)+", "", stem)
-    stem = re.sub(r"(?i)^(?:@cine_budd_y[. _-]*)+", "", stem)
     stem = strip_release_prefix(stem)
     detail = RELEASE_DETAILS.search(stem)
     title = stem[:detail.start()] if detail else stem
