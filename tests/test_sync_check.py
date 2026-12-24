@@ -1,6 +1,7 @@
 """Offline sync menus with Telegram doubles and real FFmpeg range reads."""
 import asyncio
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -342,6 +343,25 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(flow, "paced_send", self.send))
         return english
 
+    async def test_multisection_summary_and_export(self):
+        english = self.external_reference()
+        self.cmd.command = ["subtitle", "sync"]
+        await ui.sync_command(self, self.cmd)
+        await ui.collect(english)
+        await ui.collect(self.sub)
+        await self.click("external")
+        session = ui.sessions[42]
+        session.english, session.malayalam = section_tracks([2000, 3400, 5600])
+        summary = await self.click("advanced")
+        self.assertIn("3 timing sections", summary)
+        self.assertIn("+3.400s", summary)
+        self.assertIn("review", session.actions)
+        await self.click("sendref")
+        self.assertEqual(sync.parse_srt(self.sent[-1].read_bytes()), session.result.cues)
+        await self.click("methods")
+        self.assertNotIn("timing sections", await self.click("basic"))
+        await self.click("close")
+
     async def test_reference_external_methods_and_reset(self):
         english = self.external_reference()
         await ui.sync_command(self, self.cmd)
@@ -476,6 +496,75 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.downloads, 0)
         self.assertFalse(session.local)
         self.assertLess(len(set(self.offsets)), session.partial.count)
+
+
+def section_tracks(shifts, scale=1, noise=0, seed=8):
+    """Irregular dialogue times and silences, independent of any real subtitles."""
+    rng = random.Random(seed)
+    src, ref = [], []
+    t = 0
+    for shift in shifts:
+        t += 10000
+        for _ in range(45):
+            t += rng.randint(1800, 6500)
+            a = round(t*scale) + shift + rng.randint(-noise, noise)
+            src.append((t, t+1300, f"മലയാളം {len(src)}"))
+            ref.append((a, a+round(1300*scale), f"English {len(ref)}"))
+    return ref, src
+
+
+class SectionTiming(unittest.TestCase):
+    def test_multiple_cuts_in_both_directions(self):
+        shifts = [5000, -1000, 7000]
+        ref, src = section_tracks(shifts, seed=9)
+        for method in ("advanced", "ai"):
+            model = NS(label="Controlled", scores=lambda i, js: {j: .95 if i == j else .3 for j in js})
+            with patch.object(sync, "dialogue_model", return_value=model):
+                result = sync.align(ref, src, method)
+            self.assertEqual(result.sections, [(0, 5000), (45, -1000), (90, 7000)])
+            self.assertEqual(result.cues, [(a, b, c[2]) for (a, b, _), c in zip(ref, src)])
+            self.assertTrue({44, 45, 89, 90}.issubset(result.review))
+        basic = sync.align(ref, src, "basic")
+        self.assertEqual(len(basic.sections), 1)
+        self.assertEqual({a-x for (a, _, _), (x, _, _) in zip(basic.cues, src)}, {basic.shift})
+
+    def test_speed_and_sections_with_timing_noise(self):
+        ref, src = section_tracks([2000, 3400, 5600, 3200], 25/24, 70)
+        result = sync.align(ref, src, "advanced")
+        self.assertAlmostEqual(result.scale, 25/24, places=3)
+        self.assertEqual([i for i, _ in result.sections], [0, 45, 90, 135])
+        self.assertEqual([c[:2] for c in result.cues], [c[:2] for c in ref])
+
+    def test_distant_dialogue_cannot_override_section(self):
+        ref, src = section_tracks([2000, 4000, 1000])
+        model = NS(label="Wrong scene", scores=lambda i, js: {j: .99 if j == i+4 else .3 for j in js})
+        with patch.object(sync, "dialogue_model", return_value=model):
+            result = sync.align(ref, src, "ai")
+        self.assertEqual(result.semantic, 0)
+        self.assertEqual([c[:2] for c in result.cues], [c[:2] for c in ref])
+        self.assertEqual(len(result.review), len(src))
+
+    def test_constant_shift_drift_and_outlier(self):
+        for speed in (1, 1.001, 1.003):
+            ref, src = section_tracks([2000]*4, speed, 80)
+            a, b, text = ref[25]
+            ref[25] = a+700, b+700, text
+            self.assertEqual(len(sync.align(ref, src, "advanced").sections), 1)
+
+    def test_sparse_and_ambiguous_sections_fall_back(self):
+        ref, src = section_tracks([2000, 4000])
+        self.assertEqual(len(sync.align(ref[::3], src[::3], "advanced").sections), 1)
+        repeated = [(i*3000, i*3000+1500, "Yes") for i in range(150)]
+        self.assertEqual(sync.align(repeated, repeated, "advanced").sections, [(0, 0)])
+
+    def test_missing_dialogue_keeps_all_source_lines(self):
+        ref, src = section_tracks([1000, 4000, 2000])
+        del ref[47:51]
+        result = sync.align(ref, src, "advanced")
+        self.assertEqual([c[2] for c in result.cues], [c[2] for c in src])
+        self.assertEqual(len(result.sections), 3)
+        self.assertTrue(all(a < b <= c for (a, b, _), (c, _, _) in zip(result.cues, result.cues[1:])))
+        self.assertTrue(set(range(47, 51)).issubset(result.review))
 
 
 class ReferenceTiming(unittest.TestCase):

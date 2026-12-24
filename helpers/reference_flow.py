@@ -48,8 +48,8 @@ class ReferenceFlow:
             row(("‹ Files", "files"))
         elif self.screen == "methods":
             lines.append(f"English · {len(self.english)} cues\nMalayalam · {len(self.malayalam)} cues")
-            lines.append("Basic applies a constant shift. Advanced corrects speed and aligns cue times. "
-                         "AI adds local bilingual dialogue matching. Review uncertain lines before muxing.")
+            lines.append("Basic applies a constant shift. Advanced detects timing changes by section and corrects speed. "
+                         "AI also checks bilingual dialogue locally. Review uncertain lines before muxing.")
             row(("Basic", "basic"), ("Advanced", "advanced"))
             row(("AI dialogue sync", "ai"))
             row(("‹ Files", "files"))
@@ -69,7 +69,16 @@ class ReferenceFlow:
                          f"Matched by alignment · {len(result.links)}\n"
                          f"Unmatched · {len(result.cues)-len(result.links)}\n"
                          f"Review · {len(result.review)}\n"
-                         f"Estimated shift {result.shift/1000:+.3f}s · speed factor {result.scale:.6f}")
+                         f"Speed factor {result.scale:.6f}")
+            if len(result.sections) == 1:
+                lines.append(f"Estimated shift {result.shift/1000:+.3f}s")
+            else:
+                lines.append(f"{len(result.sections)} timing sections · original time → offset after speed correction")
+                for index, shift in result.sections[:8]:
+                    lines.append(f"{timestamp(self.malayalam[index][0])} → {shift/1000:+.3f}s")
+                if len(result.sections) > 8:
+                    lines.append(f"… and {len(result.sections)-8} more sections")
+                lines.append("Review the lines around each timing change before muxing.")
             en_name = self.video.name if len(self.files) == 1 else self.files[0].document.file_name
             ml_name = self.files[-1].document.file_name
             en_key = media_key(en_name, subtitle=len(self.files) == 2, allow_yearless=True)
