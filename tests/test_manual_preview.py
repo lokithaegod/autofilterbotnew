@@ -37,7 +37,14 @@ with patch.dict(sys.modules, {
     )})
     sys.modules["helpers.display_progress"].Progress = MagicMock()
     from plugins import mergeVideoSub as merger
+    for name in ("ListenerStopped", "ListenerTimeout"):
+        setattr(sys.modules["pyromod.exceptions"], name, type(name, (Exception,), {}))
     from plugins import cb_handler as callbacks
+    from helpers import track_presets as storage
+    sys.modules.update({name: MagicMock() for name in (
+        "helpers.destination", "helpers.direct_mux", "helpers.mux_caption", "helpers.telegram_flood",
+    )})
+    from plugins import batch_subtitles as batch_module
     from helpers.ffmpeg_helper import MergeSubNew
     from helpers.mux_integrity import MuxIntegrityError, probe_media
     from helpers.subtitle_preview import PreviewStreamError
@@ -224,7 +231,9 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.offsets, [0])
 
     async def get_messages(self, chat_id, ids):
-        return [self.sub] if isinstance(ids, list) else self.movie
+        sub = SimpleNamespace(id=8, video=None, document=SimpleNamespace(
+            file_name="new.srt", file_unique_id="new_srt", file_size=self.sub.stat().st_size))
+        return [sub] if isinstance(ids, list) else self.movie
 
     async def click(self, action, mid, uid=42):
         chat = SimpleNamespace(id=42)
@@ -418,3 +427,174 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
                 self.fail("Cancelled preview was sent")
         self.assertEqual(self.downloads, 0)
         self.assertEqual(self.offsets, [0, 1])
+
+    async def dual_audio(self, mp4=False):
+        dual = Path("dual.mp4" if mp4 else "dual.mkv")
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-i", str(self.source), "-map", "0:v", "-map", "0:a",
+            "-map", "0:a", "-map", "0:s", "-c", "copy", "-c:a:1", "aac", "-filter:a:1", "volume=0",
+            "-ac:a:1", "2", "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=Join @channel",
+            "-metadata:s:a:1", "language=tam", "-disposition:a:0", "default", "-disposition:a:1", "0",
+            "-c:s", "mov_text" if mp4 else "copy", str(dual),
+        ], check=True)
+        self.source = dual
+        self.movie.video.file_name = dual.name
+        self.movie.video.file_size = dual.stat().st_size
+        catalog = {}
+        async with manual.manual_preview(self, self.movie, 42, object(), [self.sub], "skip",
+                                         lambda: True, catalog=catalog):
+            pass
+        self.assertEqual(self.downloads, 0)
+        return callbacks.Editor.create(((7,), (8,)), [(7, "source_A-1", dual.stat().st_size)],
+                                       "downloads/42/dual.mkv", catalog, {})
+
+    async def edited_mux(self, editor):
+        with patch.dict(sys.modules, {"helpers.subtitle_preview": preview_module}):
+            return await MergeSubNew(str(self.source), str(self.sub), 42, [str(self.source), str(self.sub)],
+                                     output_path="edited.mkv", track_preset=editor.plan.preset())
+
+    async def test_editor_reorder_titles_language_and_default(self):
+        editor = await self.dual_audio()
+        self.assertEqual(editor.plan.group("audio")[1].title, "Tamil AAC 2.0 | @Cine_budd_y")
+        for action in ("audio", "pick-0:2", "up", "default"):
+            editor.change(action)
+        editor.change("rename", "My Tamil track")
+        editor.change("language", "mal")
+        editor.change("home")
+        editor.change("subtitle")
+        editor.change("strip")
+        output = await self.edited_mux(editor)
+        info = await probe_media(output)
+        audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
+        self.assertEqual([s["tags"]["language"] for s in audio], ["mal", "eng"])
+        self.assertEqual([s["disposition"]["default"] for s in audio], [1, 0])
+        self.assertEqual(audio[0]["tags"]["title"], "My Tamil track")
+        self.assertNotIn("Join @channel", str(info))
+        self.assertEqual(info["streams"][-1]["tags"]["title"], "Malayalam SRT | @Cine_budd_y")
+        for before, after in ((0, 0), (1, 2), (2, 1)):
+            async def packets(path, index):
+                return await preview_module.media_command("ffmpeg", "-v", "error", "-i", str(path),
+                    "-map", f"0:{index}", "-c", "copy", "-f", "data", "-")
+            self.assertTrue(await packets(self.source, before) == await packets(output, after))
+
+    async def test_remove_audio_preset_and_layout_guard(self):
+        editor = await self.dual_audio()
+        plan = editor.plan
+        plan.toggle(plan.group("audio")[0])
+        with self.assertRaisesRegex(ValueError, "Keep at least"):
+            plan.toggle(plan.group("audio")[1])
+        saved = plan.preset()
+        output = await self.edited_mux(editor)
+        info = await probe_media(output)
+        self.assertEqual([s["tags"]["language"] for s in info["streams"] if s["codec_type"] == "audio"], ["tam"])
+        saved["tracks"][0]["match"][3] = "fra"
+        with self.assertRaisesRegex(ValueError, "layout changed"):
+            plan.apply(saved)
+
+    async def test_individual_audio_and_selected_video_mp4(self):
+        editor = await self.dual_audio(mp4=True)
+        for listen in (True, False):
+            async with manual.manual_preview(self, self.movie, 42, object(), [self.sub], 45000,
+                                             lambda: True, audio_index=2, audio_only=listen) as (path, _, _):
+                info = await probe_media(path)
+                self.assertAlmostEqual(float(info["format"]["duration"]), 30, delta=0.5)
+                self.assertEqual(any(s["codec_type"] == "video" for s in info["streams"]), not listen)
+                # The second fixture track is silent. Selecting the first would produce nonzero samples.
+                pcm = await preview_module.media_command("ffmpeg", "-v", "error", "-i", str(path),
+                                                          "-map", "0:a:0", "-f", "s16le", "-")
+                self.assertGreater(len(pcm), 100000)
+                self.assertFalse(any(pcm))
+        self.assertEqual(self.downloads, 0)
+        self.assertEqual(len(self.offsets), len(set(self.offsets)))
+        result = await self.edited_mux(editor)
+        self.assertEqual((await probe_media(result))["streams"][-1]["codec_name"], "subrip")
+
+    async def test_editor_clicks_stale_and_cross_user(self):
+        callbacks.queueDB = {42: {"videos": [7], "subtitles": [8]}}
+        callbacks.pending_subtitle_previews.clear()
+        callbacks.subtitle_preview_choices[(42, 10, 42)] = callbacks.subtitle_queue(42)
+        await self.click("preview_skip", 10)
+        editor = callbacks.pending_subtitle_previews[(42, 11, 42)]
+        await self.click("tm:1:audio", 11, uid=43)
+        self.assertEqual(editor.screen, "home")
+        await self.click("tm:1:audio", 11)
+        self.assertEqual(editor.screen, "list")
+        await self.click("tm:1:mux", 11)
+        self.assertEqual(editor.revision, 2)
+        await self.click("tm:2:pick-0:1", 11)
+        self.assertEqual(editor.screen, "track")
+        with patch.object(self, "listen", AsyncMock(return_value=SimpleNamespace(text="Updated")), create=True):
+            await self.click("tm:3:rename", 11)
+        self.assertEqual(editor.track().title, "Updated")
+        self.assertEqual(self.downloads, 0)
+
+    async def test_audio_budget_and_expired_consent(self):
+        callbacks.queueDB = {42: {"videos": [7], "subtitles": [8]}}
+        callbacks.pending_subtitle_previews.clear()
+        callbacks.subtitle_preview_choices[(42, 10, 42)] = callbacks.subtitle_queue(42)
+        await self.click("preview_skip", 10)
+        editor = callbacks.pending_subtitle_previews[(42, 11, 42)]
+        for revision, action in enumerate(("audio", "pick-0:1", "listen"), 1):
+            await self.click(f"tm:{revision}:{action}", 11)
+        original = PartialVideo.inspect
+
+        async def limited(video):
+            info = await original(video)
+            video.limit = 2
+            return info
+
+        with patch.object(PartialVideo, "inspect", limited):
+            await self.click("tm:4:beginning", 11)
+        self.assertEqual(editor.screen, "full")
+        self.assertIn("full", editor.actions)
+        editor.expires = 0
+        await self.click("tm:5:full", 11)
+        self.assertIn("expired", editor.note)
+        self.assertEqual(self.downloads, 0)
+
+    async def test_presets_private_and_delete_auto(self):
+        docs = {}
+        collection = MagicMock()
+
+        def update(key, changes, **kwargs):
+            doc = docs.setdefault(key["_id"], {"slots": {}})
+            if "auto" in key and doc.get("auto") != key["auto"]:
+                return
+            for op, values in changes.items():
+                for path, value in values.items():
+                    target = doc["slots"] if path.startswith("slots.") else doc
+                    field = path.split(".")[-1]
+                    if op == "$set":
+                        target[field] = value
+                    else:
+                        target.pop(field, None)
+
+        collection.update_one.side_effect = update
+        collection.find_one.side_effect = lambda key: docs.get(key["_id"])
+        db = SimpleNamespace(mergebot=SimpleNamespace(track_presets=collection))
+        editor = await self.dual_audio()
+        editor.plan.tracks[0].custom = "Series audio"
+        saved = editor.plan.preset()
+        with patch.object(storage, "Database", db):
+            await storage.presets(42, "save", "1", saved)
+            await storage.presets(42, "auto", "1", True)
+            self.assertEqual(await storage.presets(43), {})
+            store = await storage.presets(42)
+            editor.plan.tracks[0].custom = ""
+            editor.plan.apply(store["slots"][store["auto"]])
+            self.assertEqual(editor.plan.tracks[0].title, "Series audio")
+            self.assertEqual(await storage.presets(42, "delete", "1"), {"slots": {}})
+
+    async def test_batch_setting_preserves_pairs(self):
+        saved = (await self.dual_audio()).plan.preset()
+        for direct in (True, False):
+            batch = batch_module.Batch(control=21, stage="approve", direct=direct, pairs=[1, 2, 3])
+            cb = SimpleNamespace(data="batch:use:1", from_user=SimpleNamespace(id=42), answer=AsyncMock(),
+                                 message=SimpleNamespace(id=21, chat=SimpleNamespace(id=42)))
+            with patch.dict(batch_module.batches, {42: batch}), patch.object(
+                batch_module, "presets", AsyncMock(return_value={"slots": {"1": saved}})
+            ), patch.object(batch_module, "send_batch_reply", AsyncMock(return_value=SimpleNamespace(id=22))):
+                await batch_module.batch_callback(self, cb, None)
+            self.assertEqual(batch.track_preset, saved)
+            self.assertEqual(batch.pairs, [1, 2, 3])
+            self.assertEqual((batch.control, batch.stage), (22, "approve"))

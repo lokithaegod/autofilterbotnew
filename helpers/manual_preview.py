@@ -2,6 +2,7 @@
 import asyncio
 import errno
 import re
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,9 +10,10 @@ from pyrogram.errors import FloodWait, RPCError
 
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.media_cleanup import run_manual_mux
-from helpers.mux_integrity import verified_download
+from helpers.mux_integrity import verified_download, probe_media
 from helpers.partial_video import PartialVideo
-from helpers.subtitle_preview import preview_subtitle_tracks, subtitle_preview
+from helpers.subtitle_preview import (PREVIEW_SECONDS, PreviewStreamError, media_command, media_duration,
+                                      preview_start, preview_subtitle_tracks, subtitle_preview, timestamp)
 
 
 def fallback_path(user_id, movie):
@@ -58,7 +60,7 @@ async def download_source(client, movie, user_id, status, current):
 
 
 @asynccontextmanager
-async def manual_preview(client, movie, user_id, status, tracks, position, current, *, approved=False):
+async def manual_preview(client, movie, user_id, status, tracks, position, current, *, approved=False, catalog=None, audio_index=None, audio_only=False):
     if not current():
         raise ValueError("Queue changed.")
     local = cached_video(user_id, movie)
@@ -72,10 +74,49 @@ async def manual_preview(client, movie, user_id, status, tracks, position, curre
         info = await partial.inspect()
     if not current():
         raise ValueError("Queue changed.")
-    if position == "skip":
+    if local and (catalog is not None or audio_index is not None):
+        info = await probe_media(local)
+        info["source_streams"] = info["streams"]
+        info["streams"] = [s for s in info["streams"] if s["codec_type"] == "subtitle"]
+    if catalog is not None:
+        catalog["original"] = {"streams": info["source_streams"]}
+        catalog["uploads"] = []
+    if audio_index is not None and not any(
+        s["codec_type"] == "audio" and s["index"] == audio_index for s in info["source_streams"]
+    ):
+        raise ValueError("The selected audio track is missing.")
+    if audio_only:
+        if audio_index is None:
+            raise ValueError("Select an audio track first.")
+        with tempfile.TemporaryDirectory(prefix="cb-audio-") as folder:
+            duration = round(float(info.get("format", {}).get("duration") or 0) * 1000)
+            start = preview_start([], duration, position)
+            source = local or await partial.stage_preview(Path(folder) / "input.video", start, duration, audio_index)
+            sample = Path(folder) / "audio-preview.m4a"
+            try:
+                await media_command("ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                                    "-ss", str(start / 1000), "-i", source, "-map", f"0:{audio_index}",
+                                    "-t", str(PREVIEW_SECONDS), "-c:a", "aac", "-ac", "2", "-b:a", "128k",
+                                    str(sample))
+                length = await media_duration(sample)
+                expected = min(PREVIEW_SECONDS, (duration-start)/1000) if duration else PREVIEW_SECONDS
+                if not length or length + 0.5 < expected:
+                    raise ValueError("Incomplete audio.")
+            except (ValueError, TimeoutError) as exc:
+                raise PreviewStreamError("Unable to decode the selected audio segment.") from exc
+            yield sample, timestamp(start), info["streams"]
+    elif position == "skip":
+        if catalog is not None:
+            with tempfile.TemporaryDirectory(prefix="cb-subtitles-") as folder:
+                for index, track in enumerate(tracks):
+                    if not current():
+                        raise ValueError("Queue changed.")
+                    path = await verified_download(client, track, file_name=Path(folder) / str(index))
+                    catalog["uploads"].append(await probe_media(path))
         existing = info["streams"] if info else await preview_subtitle_tracks(client, movie, local=local)
         yield None, None, existing
     else:
         async with subtitle_preview(client, movie, tracks, status=status, position=position,
-                                    local=local, partial=partial, info=info) as result:
+                                    local=local, partial=partial, info=info, catalog=catalog,
+                                    audio_index=audio_index) as result:
             yield result

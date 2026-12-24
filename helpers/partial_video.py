@@ -74,8 +74,8 @@ class PartialVideo:
             Path(part.name).replace(path)
             return data
 
-    async def stage_preview(self, path, start, duration):
-        return await LocalPreview(self, path).prepare(start, duration)
+    async def stage_preview(self, path, start, duration, audio_index=None):
+        return await LocalPreview(self, path).prepare(start, duration, audio_index)
 
     async def inspect(self):
         """Probe a prefix, or skip MP4 media atoms and read the actual moov range."""
@@ -140,12 +140,14 @@ class PartialVideo:
         try:
             raw = await media_command(
                 "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_entries",
-                "stream=index,codec_type:stream_tags=title,language:format=duration",
+                "stream=index,codec_type,codec_name,channels,channel_layout,bit_rate,width,height:"
+                "stream_tags=title,language,BPS:stream_disposition=default:format=duration",
                 "-of", "json", str(path), timeout=12,
             )
             info = json.loads(raw)
             streams = info.get("streams", [])
             if any(s.get("codec_type") == "video" for s in streams):
+                info["source_streams"] = streams
                 info["streams"] = [{"index": s["index"], "tags": s.get("tags", {})}
                                    for s in streams if s.get("codec_type") == "subtitle"]
                 return info

@@ -26,6 +26,7 @@ from helpers.output_name import suggested_name
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, subtitle_preview
 from helpers.telegram_flood import paced_send, retry_flood_wait
 from helpers.utils import UserSettings
+from helpers.track_presets import presets
 
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,8 @@ class Batch:
     sample_index: int = 0
     warned_unsupported: bool = False
     review: Review | None = None
+    track_preset: dict | str | None = None
+    track_label: str = "Original settings"
 
 
 def controls(*options):
@@ -219,7 +222,7 @@ async def send_sample(client, status, pair, position):
             await edit_mux_progress(status, "The video stream ended early. Retrying the batch sample…")
 
 
-async def mux_batch(client, status, pairs, user, *, direct=False):
+async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=None):
     failures = []
     skipped = []
     edit_interval = 15
@@ -256,7 +259,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
                     await progress_status.edit(f"{label} · Muxing…")
                     result = await MergeSubNew(
                         video_path, subtitle_path, user.user_id, [video_path, subtitle_path],
-                        status=progress_status, output_path=output,
+                        status=progress_status, output_path=output, track_preset=track_preset,
                     )
                     if not result:
                         raise ValueError("Mux failed.")
@@ -303,6 +306,8 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
         except Exception as exc:
             logger.exception("Batch episode failed (%s)", episode)
             reason = f" · {exc}" if isinstance(exc, MuxIntegrityError) else ""
+            if track_preset and isinstance(exc, ValueError) and not reason:
+                reason = " · Check preset compatibility and track layout."
             failures.append(video[1][:180] + reason)
     unit = "files"
     await edit_mux_progress(status, f"Batch finished. Sent {len(pairs) - len(failures) - len(skipped)} of {len(pairs)} {unit}. Duplicates skipped: {len(skipped)}.", final=True)
@@ -314,7 +319,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False):
 
 async def run_direct_batch(client, status, batch, user):
     try:
-        await mux_batch(client, status, batch.pairs, user, direct=True)
+        await mux_batch(client, status, batch.pairs, user, direct=True, track_preset=batch.track_preset)
     except FloodWait as exc:
         logger.warning("Direct mux batch stopped after Telegram requested a wait of %s seconds.", exc.value)
     except Exception:
@@ -345,8 +350,8 @@ async def confirm_inferred_seasons(batch, message):
 
 async def direct_approval_prompt(batch, message):
     await batch_prompt(batch, message, "approve",
-                       f"Approve to mux {len(batch.pairs)} file(s), or send /dmmux approve.",
-                       [("Approve batch", "approve"), ("Cancel All", "cancel")])
+                       f"Tracks · {batch.track_label}\nApprove to mux {len(batch.pairs)} file(s), or send /dmmux approve.",
+                       [("Approve batch", "approve"), ("🎛 Track presets", "tracks"), ("Cancel All", "cancel")])
 
 
 async def direct_batch_action(client, message, user, action):
@@ -404,8 +409,8 @@ async def batch_sample_prompt(batch, message):
 
 async def batch_approval_prompt(batch, message, note):
     await batch_prompt(batch, message, "approve",
-                       f"{note}\nApprove to mux {len(batch.pairs)} matched file(s).",
-                       [("Approve batch", "approve"), ("Generate another sample", "sample"),
+                       f"{note}\nTracks · {batch.track_label}\nApprove to mux {len(batch.pairs)} matched file(s).",
+                       [("Approve batch", "approve"), ("🎛 Track presets", "tracks"), ("Generate another sample", "sample"),
                         ("Cancel batch", "cancel")])
 
 
@@ -528,6 +533,40 @@ async def batch_callback(client, callback, user):
         await callback.answer("This batch has expired.", show_alert=True)
         return
     action, _, argument = callback.data.split(":", 1)[1].partition(":")
+    if action in ("tracks", "use") and batch.stage == "approve":
+        batch.stage = "selecting_tracks"
+        try:
+            await callback.answer()
+            if action == "tracks":
+                buttons = [("Use original settings", "use:original"), ("Option C · keep all", "use:c")]
+                buttons.extend((f"Saved preset {i}", f"use:{i}") for i in "123")
+                buttons.append(("Back", "use:back"))
+                await batch_prompt(batch, status, "approve",
+                                   "Select settings for this batch. Presets may remove tracks. "
+                                   "Files with different layouts will fail safely.", buttons)
+                return
+            if argument in ("1", "2", "3"):
+                settings = (await presets(user_id)).get("slots", {}).get(argument)
+                if not settings:
+                    raise ValueError("Empty preset. Save settings in the single-file editor first.")
+                removed = sum(not row["keep"] for row in settings["tracks"])
+                batch.track_preset = settings
+                batch.track_label = f"Preset {argument} · {removed} removed per file · matching layouts only"
+            elif argument == "c":
+                batch.track_preset, batch.track_label = "option_c", "Option C · keep all"
+            elif argument == "original":
+                batch.track_preset, batch.track_label = None, "Original settings"
+            if batches.get(user_id) is batch:
+                if batch.direct:
+                    await direct_approval_prompt(batch, status)
+                else:
+                    await batch_approval_prompt(batch, status, "Review the selected settings.")
+        except ValueError as exc:
+            await send_batch_reply(status, str(exc))
+        finally:
+            if batch.stage == "selecting_tracks":
+                batch.stage = "approve"
+        return
     if batch.direct:
         if action == "cancel":
             result = await cancel_direct_batch(user_id)
@@ -603,7 +642,7 @@ async def batch_callback(client, callback, user):
         try:
             await callback.answer("Starting batch mux.")
             if batches.get(user_id) is batch and batch.stage == "running":
-                batch.task = asyncio.create_task(mux_batch(client, status, batch.pairs, user))
+                batch.task = asyncio.create_task(mux_batch(client, status, batch.pairs, user, track_preset=batch.track_preset))
                 result, = await asyncio.gather(batch.task, return_exceptions=True)
                 if isinstance(result, Exception):
                     raise result

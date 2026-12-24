@@ -31,7 +31,7 @@ from pyrogram.errors.rpc_error import UnknownError
 from pyrogram.types import CallbackQuery, Message
 
 
-async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_tracks=()):
+async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_tracks=(), *, track_preset=None, identities=None):
     omess = cb.message.reply_to_message
     vid_list = list()
     await edit_mux_progress(cb.message, "⭕ Processing...")
@@ -48,6 +48,12 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         chat_id=cb.from_user.id, message_ids=list_message_ids
     )
     messages = {message.id: message for message in msgs}
+    if identities is not None:
+        current = [(m.id, (m.video or m.document).file_unique_id, (m.video or m.document).file_size)
+                   for mid in list_message_ids if (m := messages.get(mid)) and (m.video or m.document)]
+        if current != identities:
+            await edit_mux_progress(cb.message, "Media changed. Open the track editor again.", final=True)
+            return
     all = len(msgs)
     n=1
     for message_id in list_message_ids:
@@ -100,11 +106,15 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             subPath=vid_list[1],
             user_id=cb.from_user.id,
             file_list=vid_list,
-            remove_tracks=remove_tracks,
+            remove_tracks=remove_tracks, track_preset=track_preset,
             status=cb.message,
         )
     except (ValueError, OSError, TimeoutError) as error:
         LOGGER.warning("Manual subtitle mux failed: %s", error)
+        if track_preset is not None:
+            await edit_mux_progress(cb.message, "Could not verify the selected tracks. Review the file and retry.",
+                                    final=True)
+            return
         subbed_video = None
     _cache = list()
     if subbed_video is None:

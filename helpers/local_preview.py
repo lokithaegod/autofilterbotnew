@@ -124,10 +124,10 @@ class LocalPreview:
         )
         return json.loads(raw).get("packets", [])
 
-    async def mp4(self, start, end):
+    async def mp4(self, start, end, audio_index):
         # MP4 sample tables give exact byte ranges even with an empty mdat.
         # Disable bitstream parsing until the corresponding packets are present.
-        for stream in ("v:0", "a:0"):
+        for stream in ("v:0", "a:0" if audio_index is None else str(audio_index)):
             packets = await self.packets(stream, f"{start}%{end + 0.5}", "pos,size",
                                          "-fflags", "+noparse+nofillin")
             if not packets and stream == "v:0":
@@ -171,7 +171,7 @@ class LocalPreview:
             step = min(4 * CHUNK_SIZE, step * 2)
         raise PreviewStreamError("The video segment is incomplete.")
 
-    async def prepare(self, start_ms, duration):
+    async def prepare(self, start_ms, duration, audio_index=None):
         end = (start_ms + PREVIEW_SECONDS * 1000) / 1000
         if duration:
             end = min(end, duration / 1000)
@@ -183,7 +183,7 @@ class LocalPreview:
             header = inp.read(len(self.video.header_chunks) * CHUNK_SIZE)
         try:
             if header[4:8] == b"ftyp":
-                await self.mp4(start_ms / 1000, end)
+                await self.mp4(start_ms / 1000, end, audio_index)
             else:
                 await self.contiguous(header, start_ms, end, duration)
         except PreviewStreamError:

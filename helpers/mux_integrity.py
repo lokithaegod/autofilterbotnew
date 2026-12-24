@@ -79,7 +79,21 @@ def video_duration(metadata, video):
     return duration
 
 
-async def validate_mux(source, output, original, *, preserve_audio=True, minimum_ratio=0.75, expected_subtitles=None):
+async def validate_mux(source, output, original, *, preserve_audio=True, minimum_ratio=0.75, expected_subtitles=None, expected_audio=None):
+    if expected_audio is not None and len(expected_audio) < sum(
+        s["codec_type"] == "audio" for s in original["streams"]
+    ):
+        # A large intentionally removed soundtrack can exceed the normal size allowance.
+        # Check the retained packet payloads below instead of assuming a size ratio.
+        minimum_ratio = 0
+        inputs = ["-map", "0:v:0"]
+        for stream in expected_audio:
+            inputs += ["-map", f"0:{stream['index']}"]
+        async def payload(path, mapping):
+            return await media_command("ffmpeg", "-v", "error", "-i", str(path), *mapping,
+                                       "-c", "copy", "-f", "streamhash", "-", timeout=600)
+        if await payload(source, inputs) != await payload(output, ["-map", "0:v:0", "-map", "0:a?"]):
+            raise MuxIntegrityError("Retained media packets changed.")
     if Path(output).stat().st_size < Path(source).stat().st_size * minimum_ratio:
         raise MuxIntegrityError("Muxed output is unexpectedly smaller than the source.")
     finished = await probe_media(output)
@@ -105,7 +119,7 @@ async def validate_mux(source, output, original, *, preserve_audio=True, minimum
                 (s.get("codec_name"), s.get("channels"), s.get("sample_rate"))
                 for s in metadata["streams"] if s["codec_type"] == "audio"
             ]
-        if audio_signature(original) != audio_signature(finished):
+        if audio_signature(original if expected_audio is None else {"streams": expected_audio}) != audio_signature(finished):
             raise MuxIntegrityError("Audio tracks changed unexpectedly.")
     duration = video_duration(original, source_video)
     output_duration = video_duration(finished, output_video)
@@ -120,3 +134,4 @@ async def validate_mux(source, output, original, *, preserve_audio=True, minimum
         if not any(line.startswith(b"frame=") and line[6:].strip().isdigit() and int(line[6:]) > 0
                    for line in progress.splitlines()):
             raise MuxIntegrityError("Muxed video could not be played at a seek point.")
+    return finished

@@ -249,7 +249,8 @@ async def verify_preview_video(sample, expected):
 
 
 @asynccontextmanager
-async def subtitle_preview(client, movie, subtitles, status=None, position="beginning", *, local=None, partial=None, info=None):
+async def subtitle_preview(client, movie, subtitles, status=None, position="beginning", *, local=None, partial=None, info=None,
+                           catalog=None, audio_index=None):
     with tempfile.TemporaryDirectory(prefix="merge-preview-") as directory:
         folder = Path(directory)
         tracks = []
@@ -257,6 +258,9 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             file = await client.download_media(message, file_name=str(folder / f"track-{index}"))
             if not file:
                 raise ValueError("Could not download a subtitle file.")
+            if catalog is not None:
+                details = await media_command("ffprobe", "-v", "error", "-show_streams", "-of", "json", file)
+                catalog["uploads"].append(json.loads(details))
             data = await media_command("ffmpeg", "-v", "error", "-i", file, "-map", "0:s:0", "-f", "srt", "-")
             tracks.append(list(srt_cues(data.decode("utf-8-sig"))))
         if status is not None:
@@ -276,11 +280,11 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             if partial:
                 if status is not None:
                     await edit_mux_progress(status, "Preparing the video segment from cached and requested chunks…")
-                url = await partial.stage_preview(folder / "input.video", start, duration)
+                url = await partial.stage_preview(folder / "input.video", start, duration, audio_index)
             args = ["ffmpeg", "-nostdin", "-v", "error"]
             if partial:
                 args.extend(["-protocol_whitelist", "file"])
-            maps = ["-map", "0:v:0", "-map", "0:a:0?"]
+            maps = ["-map", "0:v:0", "-map", "0:a:0?" if audio_index is None else f"0:{audio_index}"]
             inputs = []
             for track in tracks:
                 text = clip_cues(track, start)

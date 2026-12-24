@@ -13,6 +13,7 @@ from helpers.utils import get_path_size
 from helpers.display_progress import stage_progress
 from helpers.subtitle_preview import media_command, media_duration
 from helpers.mux_integrity import MuxIntegrityError, probe_media, validate_mux
+from helpers.track_manager import TrackPlan
 
 
 async def MergeVideo(input_file: str, user_id: int, message: Message, format_: str, duration=None):
@@ -66,44 +67,57 @@ async def MergeSub(filePath: str, subPath: str, user_id):
     return shutil.move(output, filePath)
 
 
-async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None, live=None):
+async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None, live=None, track_preset=None):
     from helpers.subtitle_preview import SUBTITLE_TITLE
 
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
     inputs = [arg for path in file_list for arg in ("-i", path)]
     muxcmd = ["-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
     original = await probe_media(filePath)
-    existing = [stream["index"] for stream in original["streams"] if stream["codec_type"] == "subtitle"]
-    if not set(remove_tracks).issubset(existing):
-        return None
-    kept = [index for index in existing if index not in remove_tracks]
-    expected_subtitles = []
-    sub_track = 0
-    for input_index, path in enumerate(file_list[1:], 1):
-        for stream in (await probe_media(path))["streams"]:
-            if stream["codec_type"] != "subtitle":
-                continue
-            muxcmd += [
-                "-map", f"{input_index}:{stream['index']}",
-                f"-metadata:s:s:{sub_track}", f"title={SUBTITLE_TITLE}",
-                f"-metadata:s:s:{sub_track}", "language=mal",
-            ]
-            expected_subtitles.append(stream["codec_name"])
-            sub_track += 1
-    if not sub_track:
-        return None
-    codecs = {s["index"]: s["codec_name"] for s in original["streams"] if s["codec_type"] == "subtitle"}
-    for index in kept:
-        expected_subtitles.append(codecs[index])
-        muxcmd += ["-map", f"0:{index}"]
-    for index, codec in enumerate(expected_subtitles):
-        if codec == "mov_text":
-            muxcmd += [f"-c:s:{index}", "srt"]
-            expected_subtitles[index] = "subrip"
     output = os.fspath(output_path) if output_path is not None else f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
-    muxcmd += ["-disposition:s:0", "+default-forced"]
-    for index in range(1, sub_track + len(kept)):
-        muxcmd += [f"-disposition:s:{index}", "-default"]
+    plan = None
+    expected_audio = None
+    if track_preset is not None:
+        uploads = [await probe_media(path) for path in file_list[1:]]
+        plan = TrackPlan.build(original, uploads)
+        if track_preset != "option_c":
+            plan.apply(track_preset)
+        muxcmd = plan.mux_args()
+        streams = {item["index"]: item for item in original["streams"]}
+        expected_audio = [streams[t.index] for t in plan.group("audio", True)]
+        expected_subtitles = ["subrip" if t.codec == "mov_text" else t.codec
+                              for t in plan.group("subtitle", True)]
+    else:
+        existing = [stream["index"] for stream in original["streams"] if stream["codec_type"] == "subtitle"]
+        if not set(remove_tracks).issubset(existing):
+            return None
+        kept = [index for index in existing if index not in remove_tracks]
+        expected_subtitles = []
+        sub_track = 0
+        for input_index, path in enumerate(file_list[1:], 1):
+            for stream in (await probe_media(path))["streams"]:
+                if stream["codec_type"] != "subtitle":
+                    continue
+                muxcmd += [
+                    "-map", f"{input_index}:{stream['index']}",
+                    f"-metadata:s:s:{sub_track}", f"title={SUBTITLE_TITLE}",
+                    f"-metadata:s:s:{sub_track}", "language=mal",
+                ]
+                expected_subtitles.append(stream["codec_name"])
+                sub_track += 1
+        if not sub_track:
+            return None
+        codecs = {s["index"]: s["codec_name"] for s in original["streams"] if s["codec_type"] == "subtitle"}
+        for index in kept:
+            expected_subtitles.append(codecs[index])
+            muxcmd += ["-map", f"0:{index}"]
+        for index, codec in enumerate(expected_subtitles):
+            if codec == "mov_text":
+                muxcmd += [f"-c:s:{index}", "srt"]
+                expected_subtitles[index] = "subrip"
+        muxcmd += ["-disposition:s:0", "+default-forced"]
+        for index in range(1, sub_track + len(kept)):
+            muxcmd += [f"-disposition:s:{index}", "-default"]
     muxcmd.append(output)
     duration = await media_duration(filePath)
     for attempt in range(2):
@@ -122,7 +136,10 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
             )
             if live:
                 live.stage("Checking video, audio and subtitles")
-            await validate_mux(filePath, output, original, expected_subtitles=expected_subtitles)
+            finished = await validate_mux(filePath, output, original, expected_subtitles=expected_subtitles,
+                                          expected_audio=expected_audio)
+            if plan:
+                plan.verify(finished)
             verified = True
             return output
         except (ValueError, OSError, TimeoutError) as exc:

@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 from pyrogram import enums, filters
-from pyrogram.errors import MessageNotModified
+from pyrogram.errors import RPCError
 from pyrogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -20,6 +20,8 @@ from helpers.output_name import output_name, suggested_name
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time
 from helpers.partial_video import NeedsApproval
 from helpers.manual_preview import manual_preview
+from helpers.track_editor import Editor, media_ids
+from helpers.track_presets import presets
 from helpers.utils import UserSettings
 from bot import (
     LOGGER,
@@ -51,41 +53,149 @@ def subtitle_queue(user_id):
     return tuple(queue.get("videos", ())), tuple(queue.get("subtitles", ()))
 
 
-def subtitle_picker(tracks, removed, page=0):
-    start = page * 8
-    rows = []
-    for number, track in enumerate(tracks[start:start + 8], start + 1):
-        index = track["index"]
-        tags = track.get("tags", {})
-        label = " · ".join(filter(None, (tags.get("language"), tags.get("title")))) or "Unlabeled"
-        state = "Remove" if index in removed else "Keep"
-        rows.append([InlineKeyboardButton(f"{state} {number} · {label}"[:60],
-                                          callback_data=f"subs_toggle:{page}:{index}")])
-    navigation = []
-    if page:
-        navigation.append(InlineKeyboardButton("Previous", callback_data=f"subs_page:{page - 1}"))
-    if start + 8 < len(tracks):
-        navigation.append(InlineKeyboardButton("Next", callback_data=f"subs_page:{page + 1}"))
-    if navigation:
-        rows.append(navigation)
-    if tracks:
-        rows.append([
-            InlineKeyboardButton("Keep all", callback_data="subs_keep"),
-            InlineKeyboardButton("Remove all", callback_data="subs_remove"),
-        ])
-    rows.append([
-        InlineKeyboardButton("Use this name & mux", callback_data="approve_subtitle_mux"),
-        InlineKeyboardButton("Rename", callback_data="subs_rename"),
-        InlineKeyboardButton("Cancel", callback_data="cancel"),
+def editor_view(editor):
+    text, rows = editor.render()
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, callback_data=data) for label, data in row] for row in rows
     ])
-    return InlineKeyboardMarkup(rows)
+    return text, markup
 
 
-def preview_prompt(filename, tracks, sampled):
-    prompt = "Watch the sample above to check subtitle sync." if sampled else "Preview skipped. Review the filename before approving."
-    if tracks:
-        prompt += " Tap any existing track to keep or remove it."
-    return f"{prompt}\nMux approval downloads any remaining video data.\n\nProposed filename\n{os.path.basename(filename)}"
+async def queued_subtitles(client, chat, ids):
+    messages = await client.get_messages(chat, list(ids))
+    lookup = {m.id: m for m in messages if m}
+    if any(mid not in lookup for mid in ids):
+        raise ValueError("A subtitle is unavailable. Send it again.")
+    return [lookup[mid] for mid in ids]
+
+
+async def editor_sample(c, cb, editor, current, approved):
+    videos, subtitles = editor.queue
+    movie = await c.get_messages(cb.from_user.id, videos[0])
+    uploads = await queued_subtitles(c, cb.from_user.id, subtitles)
+    if media_ids([movie, *uploads]) != editor.identities:
+        raise ValueError("Files changed. Start a new review.")
+    if not current():
+        return
+    kept = {t.source for t in editor.plan.group("subtitle", True) if t.source}
+    tracks = [m for n, m in enumerate(uploads, 1) if n in kept]
+    if not tracks and not editor.listen:
+        raise ValueError("Keep a new subtitle for the video preview.")
+    await cb.message.edit("Preparing the selected track sample…")
+    try:
+        async with manual_preview(
+            c, movie, cb.from_user.id, cb.message, tracks, editor.position, current,
+            approved=approved, audio_index=editor.preview_index, audio_only=editor.listen,
+        ) as (sample, start, _):
+            if not current():
+                return
+            if editor.listen:
+                await cb.message.reply_audio(str(sample), title=editor.track().title, caption=f"Sample from {start}")
+            else:
+                await cb.message.reply_document(str(sample), caption=f"Subtitle sample from {start}")
+        editor.screen = "track" if editor.selected else "home"
+        editor.note = "Sample sent. Review the selected tracks below."
+    except PreviewStreamError as exc:
+        editor.note = str(exc)
+        editor.screen = "positions" if approved else "full"
+        editor.expires = time.monotonic() + 600
+
+
+async def handle_editor(c, cb):
+    user_id = cb.from_user.id
+    key = (cb.message.chat.id, cb.message.id, user_id)
+    editor = pending_subtitle_previews.get(key)
+    parts = cb.data.split(":", 2)
+    if (key[0] != user_id or not isinstance(editor, Editor) or editor.busy or
+            editor.queue != subtitle_queue(user_id) or user_id in active_subtitle_muxes or
+            len(parts) != 3 or parts[1] != str(editor.revision) or parts[2] not in editor.actions):
+        await cb.answer("Use the latest track editor or reopen Merge Now.", show_alert=True)
+        return
+    action = parts[2]
+    editor.busy = True
+
+    def current():
+        return pending_subtitle_previews.get(key) is editor and subtitle_queue(user_id) == editor.queue
+
+    try:
+        await cb.answer()
+        editor.note = ""
+        if not current():
+            return
+        if action == "cancel":
+            pending_subtitle_previews.pop(key, None)
+            queueDB[user_id] = {"videos": [], "subtitles": [], "audios": []}
+            formatDB[user_id] = None
+            await delete_all(root=f"downloads/{user_id}/")
+            await cb.message.edit("Track review cancelled.")
+            return
+        if action == "mux":
+            settings = editor.plan.preset()
+            pending_subtitle_previews.pop(key, None)
+            active_subtitle_muxes.add(user_id)
+            try:
+                await run_manual_mux(mergeSub(c, cb, editor.filename, track_preset=settings,
+                                              identities=editor.identities))
+            finally:
+                active_subtitle_muxes.discard(user_id)
+            return
+        prompts = {
+            "file": "Send a new filename.",
+            "pattern": "Send a title pattern, e.g. {n} · {language} {format} | @Cine_budd_y.",
+            "rename": "Send the new track title (up to 100 characters).",
+            "language": "Send a language name or three-letter code, e.g. Malayalam, eng, tam or hin. This changes the label only.",
+            "custom": "Send the sample start time, e.g. 00:15:30.",
+        }
+        text = ""
+        if action in prompts:
+            await cb.message.edit(prompts[action] + " You have 2 minutes. Send /back to go back.")
+            reply = await c.listen(chat_id=user_id, user_id=user_id, filters=filters.text,
+                                   listener_type=ListenerTypes.MESSAGE, timeout=120)
+            if not current():
+                return
+            text = (reply.text or "").strip()
+            if text == "/back":
+                raise ValueError("No changes made.")
+        if action in ("save", "delete", "auto"):
+            if action == "save":
+                value = editor.plan.preset()
+            elif action == "auto":
+                value = editor.store.get("auto") != editor.slot
+            else:
+                value = None
+            editor.store = await presets(user_id, action, editor.slot, value)
+            editor.screen = "presets"
+            editor.note = "Preset settings updated."
+        elif action in ("full", "retry", "beginning", "middle", "custom"):
+            if action == "full" and time.monotonic() >= editor.expires:
+                editor.screen = "positions"
+                raise ValueError("Approval expired. Choose the position again.")
+            if action not in ("retry", "full"):
+                editor.position = parse_preview_time(text) if action == "custom" else action
+            else:
+                editor.screen = "positions"
+            await editor_sample(c, cb, editor, current, action == "full")
+        else:
+            editor.change(action, text)
+    except (ListenerStopped, ListenerTimeout, TimeoutError):
+        editor.note = "Timed out. Please try again."
+    except ValueError as exc:
+        editor.note = str(exc)
+    except (OSError, RPCError) as exc:
+        LOGGER.warning("Track editor error: %s", type(exc).__name__)
+        editor.note = "Telegram or the local file was unavailable. Please retry."
+    finally:
+        try:
+            if current():
+                old = editor.revision, editor.actions.copy()
+                text, markup = editor_view(editor)
+                try:
+                    await cb.message.edit(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
+                except RPCError:
+                    editor.revision, editor.actions = old
+                    raise
+        finally:
+            editor.busy = False
 
 
 async def proposed_name(c, cb):
@@ -192,13 +302,18 @@ async def prepare_subtitle_approval(c, cb, position):
         if approved and video_identity != identity:
             raise ValueError("The video changed. Please review the new file first.")
         filename = f"downloads/{user_id}/{suggested_name(media.file_name)}"
-        tracks = await c.get_messages(cb.message.chat.id, list(subtitles)) if sampled else []
+        tracks = await queued_subtitles(c, cb.message.chat.id, subtitles)
+        identities = media_ids([movie, *tracks])
+        if any(m.video or not m.document or (m.document.file_name or "").lower().rsplit(".", 1)[-1]
+               not in ("srt", "mks", "mka", "ass") for m in tracks):
+            raise ValueError("A subtitle file changed. Send the files again.")
+        catalog = {}
 
         def current():
             return key in pending_subtitle_previews and subtitle_queue(user_id) == queue
 
         async with manual_preview(
-            c, movie, user_id, cb.message, tracks, position, current, approved=approved,
+            c, movie, user_id, cb.message, tracks, position, current, approved=approved, catalog=catalog,
         ) as (sample, start, existing):
             if not current():
                 return
@@ -211,12 +326,22 @@ async def prepare_subtitle_approval(c, cb, position):
                 )
         if key not in pending_subtitle_previews or subtitle_queue(user_id) != queue:
             return
-        prompt = await cb.message.reply_text(
-            preview_prompt(filename, existing, sampled), parse_mode=enums.ParseMode.DISABLED,
-            reply_markup=subtitle_picker(existing, set()),
-        )
-        if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
-            pending_subtitle_previews[(prompt.chat.id, prompt.id, user_id)] = (filename, queue, existing, set(), sampled)
+        try:
+            store = await presets(user_id)
+        except ValueError:
+            store = {"unavailable": True}
+        editor = Editor.create(queue, identities, filename, catalog, store)
+        if store.get("unavailable"):
+            editor.note = "Presets unavailable. Review all tracks manually."
+        if not current():
+            return
+        text, markup = editor_view(editor)
+        prompt = await cb.message.reply_text(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
+        if current():
+            for old_key in tuple(pending_subtitle_previews):
+                if old_key[2] == user_id and old_key != key:
+                    pending_subtitle_previews.pop(old_key, None)
+            pending_subtitle_previews[(prompt.chat.id, prompt.id, user_id)] = editor
     except (NeedsApproval, PreviewStreamError) as exc:
         if key in pending_subtitle_previews and subtitle_queue(user_id) == queue:
             if approved:
@@ -322,69 +447,11 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data="cancel")]]),
         )
         return
+    if cb.data.startswith("tm:"):
+        await handle_editor(c, cb)
+        return
     if cb.data == "approve_subtitle_mux" or cb.data.startswith("subs_"):
-        key = (cb.message.chat.id, cb.message.id, cb.from_user.id)
-        request = pending_subtitle_previews.get(key)
-        if request is None or subtitle_queue(cb.from_user.id) != request[1]:
-            if request is not None:
-                pending_subtitle_previews.pop(key, None)
-            await cb.answer("This preview expired or the queue changed. Start the preview again.", show_alert=True)
-            return
-        filename, _, tracks, removed, sampled = request
-        if cb.data == "approve_subtitle_mux":
-            user_id = cb.from_user.id
-            if user_id in active_subtitle_muxes:
-                await cb.answer("The full mux is already running.", show_alert=True)
-                return
-            pending_subtitle_previews.pop(key)
-            active_subtitle_muxes.add(user_id)
-            try:
-                await cb.answer("Starting the full mux.")
-                await run_manual_mux(mergeSub(c, cb, filename, remove_tracks=tuple(sorted(removed))))
-            finally:
-                active_subtitle_muxes.discard(user_id)
-            return
-        if cb.data == "subs_rename":
-            pending_subtitle_previews[key] = None
-            await cb.answer()
-            await cb.message.edit("Send the new filename within 2 minutes.")
-            try:
-                reply = await c.listen(
-                    chat_id=cb.message.chat.id, user_id=cb.from_user.id,
-                    filters=filters.text, listener_type=ListenerTypes.MESSAGE, timeout=120,
-                )
-                name = output_name(reply.text if reply else "")
-                filename = f"downloads/{cb.from_user.id}/{name}"
-            except (TimeoutError, ListenerTimeout, ListenerStopped, ValueError):
-                await cb.message.reply_text("The filename was not changed. You can try Rename again.")
-            if key not in pending_subtitle_previews or subtitle_queue(cb.from_user.id) != request[1]:
-                pending_subtitle_previews.pop(key, None)
-                return
-            pending_subtitle_previews[key] = (filename, request[1], tracks, removed, sampled)
-            await cb.message.edit(
-                preview_prompt(filename, tracks, sampled), parse_mode=enums.ParseMode.DISABLED,
-                reply_markup=subtitle_picker(tracks, removed),
-            )
-            return
-        page = 0
-        indices = {track["index"] for track in tracks}
-        if cb.data.startswith("subs_toggle:"):
-            _, page, index = cb.data.split(":")
-            page, index = int(page), int(index)
-            if index not in indices:
-                return
-            removed.symmetric_difference_update({index})
-        elif cb.data.startswith("subs_page:"):
-            page = int(cb.data.split(":")[1])
-        elif cb.data == "subs_keep":
-            removed.clear()
-        elif cb.data == "subs_remove":
-            removed.update(indices)
-        await cb.answer()
-        try:
-            await cb.message.edit_reply_markup(subtitle_picker(tracks, removed, page))
-        except MessageNotModified:
-            pass
+        await cb.answer("Reopen Merge Now to review your tracks.", show_alert=True)
         return
     if cb.data == "merge":
         await cb.message.edit(
