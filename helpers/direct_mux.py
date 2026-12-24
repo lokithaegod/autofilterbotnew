@@ -9,7 +9,7 @@ from pyrogram.errors import FloodWait, RPCError
 
 from config import Config
 from helpers.database import Database, getUserMergeSettings
-from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS
+from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS, strip_release_prefix
 
 
 DESTINATION_CHANNEL_ID = -1001639304104
@@ -45,6 +45,7 @@ def media_key(name, subtitle=False, *, allow_yearless=False):
     stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
     stem = re.sub(r"(?i)^@(?:cine_budd_y|cc_links|cc)(?:[. _-]+|$)", "", stem)
     stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
+    stem = strip_release_prefix(stem)
     episodes = list(EPISODE.finditer(stem))
     if episodes:
         if len(episodes) != 1:

@@ -23,10 +23,19 @@ def output_name(name, extension="mkv"):
     return f"{stem}.{extension}"
 
 
+def strip_release_prefix(stem):
+    """Remove the release group only before a title, preserving the language and year."""
+    rest = re.sub(r"(?i)^@?team[. _-]*goat[. _-]+", "", stem)
+    if not rest or re.match(r"(?i)^(?:(?:19|20)\d{2}|s\d+e\d+)(?:[. _-]|$)", rest) or RELEASE_DETAILS.match(rest):
+        return stem
+    return rest
+
+
 def suggested_name(source_name, extension="mkv"):
     stem = MEDIA_SUFFIXES.sub("", source_name.strip())
     stem = re.sub(r"(?i)^(?:\s*\[[^\]]+\][. _-]*)+", "", stem)
     stem = re.sub(r"(?i)^(?:@cine_budd_y[. _-]*)+", "", stem)
+    stem = strip_release_prefix(stem)
     detail = RELEASE_DETAILS.search(stem)
     title = stem[:detail.start()] if detail else stem
     title = re.sub(r"[\s_.]+", ".", title).strip(" ._-")
