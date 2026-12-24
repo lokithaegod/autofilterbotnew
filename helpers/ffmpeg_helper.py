@@ -67,7 +67,7 @@ async def MergeSub(filePath: str, subPath: str, user_id):
     return shutil.move(output, filePath)
 
 
-async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None, live=None, track_preset=None):
+async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tracks=(), status=None, *, output_path=None, live=None, track_preset=None, brand_batch=False):
     from helpers.subtitle_preview import SUBTITLE_TITLE
 
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
@@ -77,11 +77,13 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
     output = os.fspath(output_path) if output_path is not None else f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
     plan = None
     expected_audio = None
-    if track_preset is not None:
+    if brand_batch or track_preset is not None:
         uploads = [await probe_media(path) for path in file_list[1:]]
         plan = TrackPlan.build(original, uploads)
-        if track_preset != "option_c":
+        if track_preset is not None and track_preset != "option_c":
             plan.apply(track_preset)
+        if brand_batch:
+            plan.brand_batch()
         muxcmd = plan.mux_args()
         streams = {item["index"]: item for item in original["streams"]}
         expected_audio = [streams[t.index] for t in plan.group("audio", True)]
@@ -355,69 +357,16 @@ async def extractAudios(path_to_file, user_id):
 
 
 async def extractSubtitles(path_to_file, user_id):
-    """
-    docs
-    """
-    dir_name = os.path.dirname(os.path.dirname(path_to_file))
-    if not os.path.exists(path_to_file):
-        return None
-    if not os.path.exists(dir_name + "/extract"):
-        os.makedirs(dir_name + "/extract")
-    videoStreamsData = ffmpeg.probe(path_to_file)
-    # with open("data.json",'w') as f:
-    #     f.write(json.dumps(videoStreamsData))
-    extract_dir = dir_name + "/extract"
-    subtitles = []
-    for stream in videoStreamsData.get("streams"):
+    """Compatibility path for older combined audio + subtitle buttons."""
+    from helpers.subtitle_export import catalog, export
+
+    source = Path(path_to_file)
+    folder = source.parent.parent / "extract"
+    folder.mkdir(parents=True, exist_ok=True)
+    info = await probe_media(source)
+    for track in catalog(info["streams"], source.name):
         try:
-            if stream["codec_type"] == "subtitle":
-                subtitles.append(stream)
-        except Exception as e:
-            LOGGER.warning(e)
-    for subtitle in subtitles:
-        extractcmd = []
-        extractcmd.append("ffmpeg")
-        extractcmd.append("-hide_banner")
-        extractcmd.append("-i")
-        extractcmd.append(path_to_file)
-        extractcmd.append("-map")
-        try:
-            index = subtitle["index"]
-            extractcmd.append(f"0:{index}")
-            try:
-                output_file: str = (
-                    "("
-                    + subtitle["tags"]["language"]
-                    + ") "
-                    + subtitle["tags"]["title"]
-                    + "."
-                    + subtitle["codec_type"]
-                    + ".mka"
-                )
-                output_file = output_file.replace(" ", ".")
-            except:
-                try:
-                    output_file = (
-                        str(subtitle["index"])
-                        + "."
-                        + subtitle["tags"]["language"]
-                        + "."
-                        + subtitle["codec_type"]
-                        + ".mka"
-                    )
-                except:
-                    output_file = (
-                        str(subtitle["index"]) + "." + subtitle["codec_type"] + ".mka"
-                    )
-            extractcmd.append("-c")
-            extractcmd.append("copy")
-            extractcmd.append(f"{extract_dir}/{output_file}")
-            LOGGER.info(extractcmd)
-            subprocess.call(extractcmd)
-        except Exception as e:
-            LOGGER.error(f"Something went wrong: {e}")
-    if get_path_size(extract_dir) > 0:
-        return extract_dir
-    else:
-        LOGGER.warning(f"{extract_dir} is empty")
-        return None
+            await export(source, folder, track)
+        except (ValueError, TimeoutError):
+            LOGGER.warning("Could not export stream %s as SRT", track.index)
+    return str(folder) if any(folder.iterdir()) else None

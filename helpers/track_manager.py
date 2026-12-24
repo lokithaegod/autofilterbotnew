@@ -157,6 +157,23 @@ class TrackPlan:
         updated.validate()
         self.tracks, self.clean = updated.tracks, updated.clean
 
+    def brand_batch(self):
+        """Only subtitle inputs supplied by the mux job get the special title."""
+        for kind, label in (("audio", "Audio"), ("subtitle", "Sub")):
+            embedded = [t for t in self.group(kind, True) if not t.source]
+            for number, t in enumerate(embedded, 1):
+                if t.language in ("und", "mul", "zxx"):
+                    detail = f"Track {number}"
+                else:
+                    detail = t.language_name
+                    if sum(other.language == t.language for other in embedded) > 1:
+                        detail += f" · Track {number}"
+                t.custom = f"CineBuddy {label} · {detail}"
+        for t in self.group("subtitle", True):
+            if t.source:
+                t.language = "mal"
+                t.custom = "CineBuddy Malayalam Subtitle"
+
     def mux_args(self):
         self.validate()
         args = ["-map", "0:v:0", "-c", "copy"]

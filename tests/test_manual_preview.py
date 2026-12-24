@@ -45,6 +45,8 @@ with patch.dict(sys.modules, {
         "helpers.destination", "helpers.direct_mux", "helpers.mux_caption", "helpers.telegram_flood",
     )})
     from plugins import batch_subtitles as batch_module
+    from helpers import extract_session as extractor
+    from helpers import subtitle_export as exports
     from helpers.ffmpeg_helper import MergeSubNew
     from helpers.mux_integrity import MuxIntegrityError, probe_media
     from helpers.subtitle_preview import PreviewStreamError
@@ -598,3 +600,171 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(batch.track_preset, saved)
             self.assertEqual(batch.pairs, [1, 2, 3])
             self.assertEqual((batch.control, batch.stage), (22, "approve"))
+
+    async def test_batch_channel_titles_and_embedded_malayalam(self):
+        editor = await self.dual_audio()
+        editor.plan.tracks[0].custom = "Ignore saved title"
+        with patch.dict(sys.modules, {"helpers.subtitle_preview": preview_module}):
+            output = await MergeSubNew(str(self.source), str(self.sub), 42, [str(self.source), str(self.sub)],
+                                       output_path="batch.mkv", brand_batch=True, track_preset=editor.plan.preset())
+            info = await probe_media(output)
+            self.assertEqual([s["tags"]["title"] for s in info["streams"][1:]],
+                             ["CineBuddy Audio · English", "CineBuddy Audio · Tamil",
+                              "CineBuddy Malayalam Subtitle", "CineBuddy Sub · English"])
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.source), "-map", "0", "-map", "0:s",
+                            "-c", "copy", "-metadata:s:a:0", "language=und", "-metadata:s:s:0", "language=mal",
+                            "-metadata:s:s:1", "language=und", "channel.mkv"], check=True)
+            output = await MergeSubNew("channel.mkv", str(self.sub), 42, ["channel.mkv", str(self.sub)],
+                                       output_path="result.mkv", brand_batch=True)
+            info = await probe_media(output)
+            self.assertEqual([s["tags"]["title"] for s in info["streams"][1:]],
+                             ["CineBuddy Audio · Track 1", "CineBuddy Audio · Tamil",
+                              "CineBuddy Malayalam Subtitle", "CineBuddy Sub · Malayalam", "CineBuddy Sub · Track 2"])
+            self.assertEqual([s.get("tags", {}).get("language", "und") for s in info["streams"][1:]],
+                             ["und", "tam", "mal", "mal", "und"])
+
+    async def test_export_srt_and_original_codecs(self):
+        text = "".join(f"{n}\n00:00:0{n},250 --> 00:00:0{n},750\nമലയാളം {n}\n\n" for n in range(1, 7))
+        Path("in.srt").write_text(text)
+        for codec, ext in (("subrip", "srt"), ("ass", "ass"), ("webvtt", "vtt"), ("mov_text", "mp4")):
+            with self.subTest(codec=codec):
+                source = codec + (".mp4" if codec == "mov_text" else ".mkv")
+                subprocess.run(["ffmpeg", "-v", "error", "-i", "in.srt", "-c:s", codec,
+                                "-metadata:s:s", "language=mal", source], check=True)
+                info = await probe_media(source)
+                track, = exports.catalog(info["streams"], "Film.2026.1080p.WEB-DL.mkv")
+                path = await exports.export(source, ".", track)
+                self.assertEqual(path.name, "Film.2026.Malayalam.srt")
+                self.assertEqual(path.read_text(), text)
+                self.assertEqual(exports.first_lines(path).splitlines(), [f"മലയാളം {n}" for n in range(1, 6)])
+                original = await exports.export(source, ".", track, original=True)
+                self.assertEqual(original.suffix, "." + ext)
+                self.assertEqual((await probe_media(original))["streams"][0]["codec_name"], codec)
+
+    async def test_export_names_and_image_handling(self):
+        rows = [{"index": i, "codec_type": "subtitle", "codec_name": "subrip",
+                 "tags": {"language": "eng", "title": "Join @channel"}} for i in range(1, 3)]
+        rows.append({"index": 3, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle"})
+        tracks = exports.catalog(rows, "The.Mentalist.S01E01.720p.mkv")
+        self.assertEqual(tracks[0].filename(), "The.Mentalist.S01E01.English.srt")
+        self.assertNotEqual(tracks[0].filename(), tracks[1].filename())
+        with self.assertRaises(ValueError):
+            exports.rename(tracks, tracks[0], tracks[1].filename())
+        exports.rename(tracks, tracks[0], "../../മലയാളം.srt")
+        self.assertEqual(tracks[0].filename(), "മലയാളം.srt")
+        self.assertEqual(tracks[2].filename(True).split(".")[-1], "sup")
+        with self.assertRaisesRegex(ValueError, "OCR"):
+            await exports.export(self.source, ".", tracks[2])
+
+    async def extractor_menu(self):
+        self.control = SimpleNamespace(chat=SimpleNamespace(id=42), id=30, edit=AsyncMock())
+        self.sent = []
+
+        async def send(uid, op, chat, path, **kwargs):
+            self.sent.append((Path(path).name, Path(path).read_text()))
+            return True
+
+        self.enterContext(patch.object(extractor, "paced_send", send))
+        self.send_document = AsyncMock()
+        self.listen = AsyncMock(return_value=SimpleNamespace(text="My File.srt"))
+        self.enterContext(patch.dict(sys.modules, {"helpers.extract_session": extractor}))
+        user = SimpleNamespace(allowed=True, banned=False)
+        self.enterContext(patch.object(callbacks, "UserSettings", return_value=user))
+        await self.extract_click("extract_subtitle_7")
+        session = extractor.sessions[42]
+        self.addCleanup(session.close)
+        return session
+
+    async def extract_click(self, action, uid=42):
+        if not action.startswith(("extract_", "sx:")):
+            action = f"sx:{extractor.sessions[42].token}:{action}"
+        cb = SimpleNamespace(data=action, message=self.control, answer=AsyncMock(),
+                             from_user=SimpleNamespace(id=uid, first_name="User"))
+        await callbacks.callback_handler(self, cb)
+        return self.control.edit.await_args.args[0]
+
+    async def test_extractor_partial_preview_rename_approval_and_expiry(self):
+        session = await self.extractor_menu()
+        self.assertFalse(session.original)
+        await self.extract_click("pick2")
+        self.assertIn("Test", await self.extract_click("preview"))
+        self.assertIn("My File.srt", await self.extract_click("rename"))
+        self.assertIn("Download and verify", await self.extract_click("one"))
+        self.assertNotIn(session.partial.count - 1, self.offsets)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.downloads, 0)
+        stale = f"sx:{session.token}:approve"
+        await self.extract_click(stale, uid=43)
+        await self.extract_click("back")
+        await self.extract_click(stale)
+        self.assertFalse(self.sent)
+        self.assertFalse(session.local)
+        await self.extract_click("one")
+        await self.extract_click("approve")
+        self.assertEqual(self.sent[0][0], "My File.srt")
+        self.assertIn("Middle", self.sent[0][1])
+        await self.extract_click("list")
+        await self.extract_click("all")
+        self.assertEqual(len(self.sent), 2)
+        await self.extract_click("cancel")
+        self.assertFalse(session.target.exists())
+        self.assertNotIn(42, extractor.sessions)
+
+    async def test_extractor_small_file_and_changed_source(self):
+        self.movie.video.file_size = 100
+        session = await self.extractor_menu()
+        self.assertEqual(session.pending, "scan tracks")
+        self.assertEqual(self.offsets, [])
+        changed = SimpleNamespace(video=SimpleNamespace(file_unique_id="NEW", file_size=100))
+        with patch.object(self, "get_messages", AsyncMock(return_value=changed)):
+            await self.extract_click("approve")
+        self.assertNotIn(42, extractor.sessions)
+        self.assertEqual(self.downloads, 0)
+
+    async def test_extract_all_multiple_languages_and_same_language(self):
+        self.source = Path("multi.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(type(self).source),
+                        "-map", "0", "-map", "0:s", "-map", "0:s", "-c", "copy",
+                        "-metadata:s:s:1", "language=mal", "-metadata:s:s:2", "language=eng",
+                        str(self.source)], check=True)
+        self.movie.video.file_size = self.source.stat().st_size
+        session = await self.extractor_menu()
+        await self.extract_click("pick3")
+        await self.extract_click("rename")
+        await self.extract_click("list")
+        await self.extract_click("all")
+        self.assertFalse(self.sent)
+        self.assertIn("Sent 3 of 3", await self.extract_click("approve"))
+        self.assertEqual([name for name, data in self.sent],
+                         ["Movie.English.srt", "My File.srt", "Movie.English.4.srt"])
+        self.assertTrue(all("Middle" in data for name, data in self.sent))
+        self.assertTrue(session.local)
+
+    async def test_expired_extractor_approval_and_empty_video(self):
+        session = await self.extractor_menu()
+        await self.extract_click("all")
+        session.expires = 0
+        await self.extract_click("approve")
+        self.assertNotIn(42, extractor.sessions)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.downloads, 0)
+        self.assertNotIn(session.partial.count - 1, self.offsets)
+        self.source = Path("no-subtitles.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(type(self).source), "-sn",
+                        "-c", "copy", str(self.source)], check=True)
+        self.movie.video.file_size = self.source.stat().st_size
+        session = await self.extractor_menu()
+        self.assertEqual(session.pending, "check for subtitles")
+        self.assertIn("No embedded subtitles", await self.extract_click("approve"))
+        self.assertNotIn(42, extractor.sessions)
+        self.assertFalse(self.sent)
+
+    async def test_mp4_extractor_preview_from_partial_data(self):
+        self.source = self.mp4
+        self.movie.video.file_size = self.source.stat().st_size
+        session = await self.extractor_menu()
+        await self.extract_click("pick2")
+        self.assertIn("Test", await self.extract_click("preview"))
+        self.assertFalse(session.local)
+        self.assertEqual(self.downloads, 0)
+        self.assertLess(len(set(self.offsets)), session.partial.count)

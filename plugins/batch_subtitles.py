@@ -48,7 +48,7 @@ class Batch:
     warned_unsupported: bool = False
     review: Review | None = None
     track_preset: dict | str | None = None
-    track_label: str = "Original settings"
+    track_label: str = "CineBuddy · keep all"
 
 
 def controls(*options):
@@ -259,7 +259,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                     await progress_status.edit(f"{label} · Muxing…")
                     result = await MergeSubNew(
                         video_path, subtitle_path, user.user_id, [video_path, subtitle_path],
-                        status=progress_status, output_path=output, track_preset=track_preset,
+                        status=progress_status, output_path=output, track_preset=track_preset, brand_batch=True,
                     )
                     if not result:
                         raise ValueError("Mux failed.")
@@ -538,11 +538,11 @@ async def batch_callback(client, callback, user):
         try:
             await callback.answer()
             if action == "tracks":
-                buttons = [("Use original settings", "use:original"), ("Option C · keep all", "use:c")]
+                buttons = [("CineBuddy · keep all", "use:original")]
                 buttons.extend((f"Saved preset {i}", f"use:{i}") for i in "123")
                 buttons.append(("Back", "use:back"))
                 await batch_prompt(batch, status, "approve",
-                                   "Select settings for this batch. Presets may remove tracks. "
+                                   "CineBuddy assigns all track titles. Presets may remove tracks. "
                                    "Files with different layouts will fail safely.", buttons)
                 return
             if argument in ("1", "2", "3"):
@@ -551,11 +551,11 @@ async def batch_callback(client, callback, user):
                     raise ValueError("Empty preset. Save settings in the single-file editor first.")
                 removed = sum(not row["keep"] for row in settings["tracks"])
                 batch.track_preset = settings
-                batch.track_label = f"Preset {argument} · {removed} removed per file · matching layouts only"
+                batch.track_label = f"CineBuddy · preset {argument} · {removed} removed per file · matching layouts only"
             elif argument == "c":
-                batch.track_preset, batch.track_label = "option_c", "Option C · keep all"
+                batch.track_preset, batch.track_label = "option_c", "CineBuddy · keep all"
             elif argument == "original":
-                batch.track_preset, batch.track_label = None, "Original settings"
+                batch.track_preset, batch.track_label = None, "CineBuddy · keep all"
             if batches.get(user_id) is batch:
                 if batch.direct:
                     await direct_approval_prompt(batch, status)

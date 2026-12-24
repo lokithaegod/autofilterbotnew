@@ -752,7 +752,7 @@ async def process_job(client, video, subtitle):
             subs = await download_post(client, subtitle, folder, "subtitle", live)
             output = folder / suggested_name(video["name"])
             live.stage("Probing media")
-            result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], output_path=output, live=live)
+            result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], output_path=output, live=live, brand_batch=True)
             if not result:
                 raise ValueError("FFmpeg could not mux the channel video.")
             if output.stat().st_size > MAX_FILE_BYTES:

@@ -379,6 +379,16 @@ async def prepare_subtitle_approval(c, cb, position):
 async def callback_handler(c: Client, cb: CallbackQuery):
     #     await cb_handler.cb_handler(c, cb)
     # async def cb_handler(c: Client, cb: CallbackQuery):
+    if cb.data.startswith(("sx:", "extract_subtitle_")):
+        from helpers.extract_session import subtitle_callback
+
+        user = UserSettings(cb.from_user.id, cb.from_user.first_name)
+        if user.banned or not user.allowed:
+            await cb.answer("You need access to the bot.", show_alert=True)
+            return
+        mid = int(cb.data.split("_")[-1]) if cb.data.startswith("extract_") else None
+        await subtitle_callback(c, cb, mid)
+        return
     if cb.data.startswith("batch:"):
         from config import Config
         from plugins.batch_subtitles import batch_callback
@@ -832,8 +842,6 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             if edata == 'audio':
                 LOGGER.info('audio')
                 await streamsExtractor(c, cb, media_mid, exAudios=True)
-            elif edata == 'subtitle':
-                await streamsExtractor(c, cb, media_mid, exSubs=True)
             elif edata == 'all':
                 await streamsExtractor(c, cb, media_mid, exAudios=True, exSubs=True)
         except Exception as e:
