@@ -9,25 +9,61 @@ from helpers.dialogue_model import dialogue_model
 from helpers.subtitle_preview import TIMING, milliseconds
 
 
+class SubtitleInputError(ValueError):
+    """Safe to display without revealing subtitle text or server paths."""
+
+
+_STAMP = r"[0-9]+:[0-5][0-9]:[0-5][0-9][,.][0-9]{1,3}"
+_RANGE = re.compile(rf"({_STAMP})\s*-->\s*({_STAMP})(?:\s+.*)?")
+
+
+def _time(stamp):
+    clock, fraction = stamp.replace(".", ",").split(",")
+    return milliseconds(clock + "," + fraction.ljust(3, "0"))
+
+
 def parse_srt(data):
-    """Reject invalid blocks instead of dropping dialogue or rewriting styling via FFmpeg."""
+    """Read complete cues without silently dropping dialogue or styling."""
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-    text = data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise SubtitleInputError(f"Cannot decode byte {exc.start}. Save as UTF-8 or UTF-16 with BOM.") from exc
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     result = []
-    for block in re.split(r"\n[ \t]*\n+", text.strip("\n")):
-        lines = block.split("\n")
-        if lines[0].strip().isdigit():
-            lines.pop(0)
-        timing = TIMING.match(lines[0].strip()) if lines else None
-        body = "\n".join(lines[1:])
-        if not timing or not body.strip() or any(TIMING.match(line.strip()) for line in lines[1:]):
-            raise ValueError("Invalid SRT block.")
-        a, b = milliseconds(timing[1]), milliseconds(timing[2])
-        if b <= a or (result and a < result[-1][0]):
-            raise ValueError("Invalid cue order or duration.")
-        result.append((a, b, body))
-    if not 1 <= len(result) <= 6000:
-        raise ValueError("Use 1–6000 cues.")
+    i = 0
+    while i < len(lines):
+        if not lines[i].strip():
+            i += 1
+            continue
+        number = len(result) + 1
+        if number > 6000:
+            raise SubtitleInputError("More than 6,000 cues. Use a shorter track.")
+        if lines[i].strip().isdigit():
+            i += 1
+        timing = _RANGE.fullmatch(lines[i].strip()) if i < len(lines) else None
+        if not timing:
+            raise SubtitleInputError(f"Cue {number}, line {i+1}: expected an SRT timestamp.")
+        a, b = map(_time, timing.groups())
+        if b <= a:
+            raise SubtitleInputError(f"Cue {number}, line {i+1}: end must be after start.")
+        if result and a < result[-1][0]:
+            raise SubtitleInputError(f"Cue {number}, line {i+1}: starts before the preceding cue.")
+        i += 1
+        start = i
+        while i < len(lines) and lines[i].strip():
+            # Some exporters omit the blank line before a numbered cue.
+            if (i > start and lines[i].strip().isdigit() and i+1 < len(lines)
+                    and _RANGE.fullmatch(lines[i+1].strip())):
+                break
+            if _RANGE.fullmatch(lines[i].strip()) or TIMING.match(lines[i].strip()):
+                raise SubtitleInputError(f"Cue {number}, line {i+1}: missing text or cue separator.")
+            i += 1
+        if i == start:
+            raise SubtitleInputError(f"Cue {number}: missing subtitle text.")
+        result.append((a, b, "\n".join(lines[start:i])))
+    if not result:
+        raise SubtitleInputError("No subtitle cues found.")
     return result
 
 

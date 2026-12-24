@@ -7,9 +7,9 @@ from pyrogram import enums
 
 from helpers.direct_mux import media_key, release_cut
 from helpers.media_cleanup import run_manual_mux
-from helpers.mux_integrity import verified_download
+from helpers.mux_integrity import MuxIntegrityError, verified_download
 from helpers.output_name import output_name, suggested_name
-from helpers.reference_sync import align, parse_srt
+from helpers.reference_sync import SubtitleInputError, align, parse_srt
 from helpers.subtitle_export import IMAGE, catalog, export
 from helpers.subtitle_preview import PreviewStreamError, timestamp
 from helpers.sync_check import Candidate
@@ -102,6 +102,24 @@ class ReferenceFlow:
         await verified_download(client, message, file_name=path)
         return parse_srt(path.read_bytes())
 
+    async def load_pair(self, client, track=None):
+        label = f"English track #{track.index}" if track else "English SRT"
+        try:
+            if track:
+                path = await export(self.local, self.folder, track)
+                english = parse_srt(path.read_bytes())
+            else:
+                english = await self.read_track(client, self.files[0])
+            label = "Malayalam SRT"
+            malayalam = await self.read_track(client, self.files[-1])
+        except SubtitleInputError as exc:
+            return f"{label}: {exc}"
+        except MuxIntegrityError:
+            return f"{label}: download verification failed. Please resend the file."
+        except (OSError, ValueError):
+            return f"{label}: could not read the file. Try another track or a separate SRT."
+        self.english, self.malayalam = english, malayalam
+
     def embedded(self):
         streams = self.info.get("source_streams", self.info["streams"])
         tracks = [track for track in catalog(streams, self.video.name)
@@ -135,11 +153,8 @@ class ReferenceFlow:
                     return "No English or unlabelled text track found. Send an external English SRT and check the file order."
                 self.screen, self.page = "tracks", 0
                 return
-            try:
-                self.english = await self.read_track(client, self.files[0])
-                self.malayalam = await self.read_track(client, self.files[1])
-            except ValueError:
-                return "Unreadable SRT. Check encoding, cue order and timestamps, then restart with /subtitle sync."
+            if error := await self.load_pair(client):
+                return error
             if self.reversed_languages():
                 return "These files appear reversed. Swap them and try again."
             self.screen = "methods"
@@ -153,12 +168,8 @@ class ReferenceFlow:
                 self.screen = "collect"
                 return "Track details changed. Scan the video again."
             await self.control.edit("Extracting English reference…")
-            path = await export(self.local, self.folder, track)
-            try:
-                self.english = parse_srt(path.read_bytes())
-                self.malayalam = await self.read_track(client, self.files[0])
-            except ValueError:
-                return "Invalid reference or Malayalam SRT. Check timing, encoding and cue count."
+            if error := await self.load_pair(client, track):
+                return error
             if self.reversed_languages():
                 return "Check the reference language and send a Malayalam SRT."
             self.screen = "methods"

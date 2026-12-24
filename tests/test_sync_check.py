@@ -395,6 +395,28 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
             await self.click("methods")
         await self.click("close")
 
+    async def test_report_which_reference_input_failed(self):
+        english = self.external_reference()
+        self.cmd.command = ["subtitle", "sync"]
+        await ui.sync_command(self, self.cmd)
+        await ui.collect(english)
+        await ui.collect(self.sub)
+        session = ui.sessions[42]
+        invalid = Path("invalid.srt")
+        invalid.write_text("1\n00:00:02,000 --> 00:00:01,000\nPrivate text")
+        session.local = "local.mkv"
+        with patch.object(flow, "export", AsyncMock(return_value=invalid)):
+            note = await session.load_pair(self, NS(index=2))
+        self.assertIn("English track #2: Cue 1, line 2", note)
+        self.assertNotIn("Private text", note)
+        self.srt.write_bytes(invalid.read_bytes())
+        self.sub.document.file_size = self.srt.stat().st_size
+        with patch.object(flow, "export", AsyncMock(return_value=self.eng)):
+            note = await session.load_pair(self, NS(index=2))
+        self.assertIn("Malayalam SRT: Cue 1, line 2", note)
+        self.assertIn("Malayalam SRT: Cue 1", await self.click("external"))
+        self.assertNotIn("methods", session.actions)
+
     async def test_reference_embedded_approval_and_mux(self):
         import test_manual_preview as manual_tests
         self.enterContext(patch.dict(sys.modules, {
@@ -492,6 +514,21 @@ class ReferenceTiming(unittest.TestCase):
         model = sync.dialogue_model(ref, src, [(i, i) for i in range(12)])
         scores = model.scores(13, [0, 1, 2])
         self.assertEqual(max(scores, key=scores.get), 1)
+
+    def test_srt_spacing_and_decimal_precision(self):
+        raw = ("1\r\n00:00:01.2 --> 00:00:02,34\r\n<i>മലയാളം</i>\r\n"
+               "2\r\n00:00:02,340 --> 00:00:03,456\r\n123\r\n  \r\n \r\n"
+               "3\r\n00:00:04,000 --> 00:00:05,000\r\nഅവസാനം")
+        self.assertEqual(sync.parse_srt(raw.encode()), [
+            (1200, 2340, "<i>മലയാളം</i>"), (2340, 3456, "123"), (4000, 5000, "അവസാനം")])
+
+    def test_srt_errors_identify_cue_without_exposing_dialogue(self):
+        with self.assertRaisesRegex(sync.SubtitleInputError, "Cue 2, line 6"):
+            sync.parse_srt(b"1\n00:00:04,000 --> 00:00:05,000\nA\n\n2\n00:00:01,000 --> 00:00:03,000\nB")
+        with self.assertRaisesRegex(sync.SubtitleInputError, "Cannot decode byte"):
+            sync.parse_srt(b"\xffinvalid")
+        with self.assertRaisesRegex(sync.SubtitleInputError, "missing subtitle text"):
+            sync.parse_srt(b"1\n00:00:01,000 --> 00:00:02,000\n\n")
 
     def test_ml_srt_text_preserved_and_bad_block_rejected(self):
         raw = "1\r\n00:00:02,000 --> 00:00:04,000\r\n<i>മലയാളം</i>\r\nരണ്ടാം വരി\r\n"
