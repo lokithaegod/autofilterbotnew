@@ -15,7 +15,10 @@ from helpers.media_cleanup import run_manual_mux
 from helpers.mux_integrity import probe_media, verified_download
 from helpers.output_name import output_name
 from helpers.partial_video import PartialVideo
-from helpers.reference_flow import ReferenceFlow
+from helpers.reference_flow import ReferenceFlow, worker, align, export
+from helpers.highlights import highlights
+from helpers.repair import repair, confidence
+from helpers.subtitle_preview import parse_preview_time
 from helpers.subtitle_preview import PreviewStreamError, media_command, srt_cues, subtitle_preview, timestamp
 from helpers.sync_check import Candidate, RATES, SECONDS, Video, fps_label, sample_starts
 from helpers.telegram_flood import paced_send
@@ -42,6 +45,9 @@ async def read_sub(client, message, folder):
     doc = message.document
     path = folder / ("sub-" + str(message.id) + Path(doc.file_name).suffix.lower())
     await verified_download(client, message, file_name=path)
+    if path.suffix == ".srt" and path.stat().st_size <= 4_194_304:
+        cues, repairs = repair(path.read_bytes(), limit=30000)
+        return Candidate(doc.file_name, cues, repairs=repairs)
     data = await media_command("ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
                                "-f", {".srt": "srt", ".vtt": "webvtt"}.get(path.suffix, "ass"),
                                "-i", str(path), "-map", "0:s:0", "-f", "srt", "-", timeout=25)
@@ -104,7 +110,7 @@ class Check(ReferenceFlow):
             reason = "" if self.reference_mode else "Partial read incomplete. "
             lines.append(f"{reason}Download the full {media.file_size/1e6:.1f} MB video "
                          "and continue? Approval expires in 10 minutes.")
-            if self.reference_mode and self.pending[0].startswith(("eng", "mux")):
+            if self.pending[0] == "measure" or self.pending[0].startswith(("eng", "mux", "combined", "burn", "original", "at", "boundary", "prevscene", "nextscene")):
                 row(("Download full video", "approve"))
             else:
                 row(("Download full video", "approve"), ("Retry partial", "retry"))
@@ -125,7 +131,7 @@ class Check(ReferenceFlow):
         elif self.screen == "scan":
             row(("Retry scan", "scan"))
         elif self.screen == "results":
-            lines.append("🟢 Likely match · 🟡 Check · 🔴 Conflict\nTiming clues cannot prove dialogue sync.")
+            lines.append("🟢 Filename and timeline compatible · 🟡 Check · 🔴 Conflict\nDialogue offset unverified. Use English sync or preview.")
             for n, sub in enumerate(self.candidates, 1):
                 flag, evidence = sub.evidence(self.video)
                 lines.append(f"{flag} {n}. {sub.name[:84]}\n{evidence[:125]}")
@@ -151,6 +157,12 @@ class Check(ReferenceFlow):
                 row(("Reset timing", "reset"))
             row(("−500 ms", "minus"), ("−100", "earlier"), ("+100", "later"), ("+500 ms", "plus"))
             row(("3-point preview", "p3"), ("6-point preview", "p6"))
+            if sub.repairs:
+                lines.append("Repaired working copy · "+sub.repairs)
+            if len(cues) <= 6000 and self.embedded():
+                row(("Measure English timing", "measure"))
+            lines.append("Filename and duration cannot verify dialogue timing.")
+            self.scene_buttons(lines, row)
             row(("Send adjusted SRT", "send"), ("‹ Results", "results"))
             lines.append("Positive delay shows subtitles later. The original file stays unchanged.")
         row(("Close", "close"))
@@ -226,6 +238,41 @@ class Check(ReferenceFlow):
                 return f"Sent {i} of {len(starts)} previews."
         return f"Sent {len(starts)} of {count} requested points. Empty or repeated sections are skipped."
 
+    def scene_buttons(self, lines, row):
+        row(("Combined 3 × 10s", "combined"), ("Burn preview only", "burn"))
+        row(("Original preview", "original"), ("Earlier 10s", "prevscene"), ("Later 10s", "nextscene"))
+        if self.reference_mode and len(self.result.sections) > 1:
+            row(("Next timing change", "boundary"))
+        lines.append("For a specific scene use /subtitle at 00:12:34. Combined scenes need the full video.")
+
+    async def scene(self, client, action):
+        if not self.local:
+            self.pending = (action, 0)
+            return "Scene comparison needs a local video."
+        cues = self.selected.adjusted(self.video)
+        points = sample_starts(cues, self.video.duration, 3)
+        if not points:
+            return "No visible subtitle cues."
+        point = getattr(self, "cursor", points[0])
+        if action == "boundary":
+            sections = self.result.sections[1:]
+            i = getattr(self, "boundary_index", 0) % len(sections)
+            point = cues[sections[i][0]][0]-5000
+            self.boundary_index = i+1
+        elif action == "original":
+            cues = self.malayalam if self.reference_mode else self.selected.cues
+        elif action == "at":
+            point = self.custom
+        elif action in ("prevscene", "nextscene"):
+            point += 10000 if action == "nextscene" else -10000
+        combined = action in ("combined", "burn")
+        self.cursor = max(0, min(point, self.video.duration-10000)) if self.video.duration else max(0, point)
+        starts = points if combined else [self.cursor]
+        caption = ("Original" if action == "original" else "Adjusted") + " · " + ", ".join(map(timestamp, starts))
+        async with highlights(self.local, cues, self.video.duration, starts=starts, burn=action=="burn") as path:
+            sent = await paced_send(self.uid, client.send_document, self.uid, str(path), media=True, caption=caption)
+        return caption if sent else "Preview delivery unconfirmed."
+
     async def act(self, client, action):
         done = 0
         if action == "reference":
@@ -248,6 +295,28 @@ class Check(ReferenceFlow):
                 if not self.current():
                     return
             self.pending = None
+        if action == "measure":
+            if not self.local:
+                self.pending = (action, 0)
+                return "Reading English dialogue requires the full video."
+            tracks = [t for t in self.embedded() if t.language != "Unknown"]
+            if not tracks:
+                return "No labelled English text track. Select the reference using /subtitle sync."
+            track = tracks[0]
+            path = await export(self.local, self.folder, track)
+            english, _ = repair(path.read_bytes())
+            cues = self.selected.adjusted(self.video)
+            async with worker:
+                result = await asyncio.to_thread(align, english, cues, "advanced")
+            if len(result.links) < .7*max(len(english),len(cues)):
+                return "Weak timing overlap. Check the episode and edition. Try /subtitle sync."
+            offsets = [result.cues[i][0]-cues[i][0] for i in sorted(result.links)]
+            from statistics import median
+            return (f"Track #{track.index} · proposed shift {median(offsets)/1000:+.3f}s "
+                    f"({min(offsets)/1000:+.2f} to {max(offsets)/1000:+.2f}s)\n"
+                    +confidence(result, english)+"\nTiming only. Use /subtitle sync for dialogue review.")
+        if action in ("combined", "burn", "original", "at", "boundary", "prevscene", "nextscene"):
+            return await self.scene(client, action)
         if self.reference_mode:
             return await self.reference_action(client, action, done)
         if action == "scan":
@@ -336,6 +405,20 @@ async def sync_command(client, message):
     uid = message.from_user.id
     cmd = [arg.lower() for arg in message.command]
     previous = sessions.get(uid)
+    if cmd[:2] == ["subtitle", "at"]:
+        if not previous or not previous.movie or previous.busy or previous.pending or previous.screen not in ("summary", "track"):
+            return await message.reply_text("Select a subtitle or sync result first.")
+        try:
+            point = parse_preview_time(cmd[2] if len(cmd) == 3 else "")
+            if previous.video.duration and point >= previous.video.duration:
+                raise ValueError("Timestamp is outside this video.")
+        except ValueError as exc:
+            return await message.reply_text(str(exc))
+        async with previous.lock:
+            if previous.current() and previous.selected:
+                previous.custom = point
+                await run(previous, client, "at")
+        return
     if cmd not in (["subtitle", "sync"], ["subtitle", "check"], ["subtitle", "stop"], ["fps"]):
         await message.reply_text(HELP)
         return

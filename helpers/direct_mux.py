@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import unicodedata
 import re
 from pathlib import Path
 from difflib import SequenceMatcher
@@ -37,7 +38,9 @@ KNOWN_SUBTITLE_YEARS = {
 
 def normalize_title(title):
     title = re.sub(r"['’]", "", title.casefold())
-    title = re.sub(r"[^\w]+|_", " ", title).strip()
+    title = unicodedata.normalize("NFC", title)
+    title = "".join(c if c.isalnum() or unicodedata.category(c).startswith("M") else " " for c in title)
+    title = " ".join(title.split())
     return re.sub(r"\bspider man\b", "spiderman", title)
 
 

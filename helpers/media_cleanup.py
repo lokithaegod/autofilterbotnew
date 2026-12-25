@@ -9,6 +9,7 @@ import time
 
 MAX_AGE = 24 * 60 * 60
 logger = logging.getLogger(__name__)
+active_channel = set()
 active_media_jobs = Counter()
 active_manual_muxes = set()
 DOWNLOADS = Path("downloads")
@@ -79,15 +80,43 @@ def remove_expired_media(folder=DOWNLOADS, now=None):
         except OSError:
             logger.warning("Could not clean an expired media path.", exc_info=True)
             deferred = True
+    channel = folder / "channel-mux"
+    if channel.is_dir() and not channel.is_symlink():
+        for entry in channel.iterdir():
+            if not re.fullmatch(r"-?\d+_\d+", entry.name) or entry.is_symlink() or not entry.is_dir():
+                continue
+            try:
+                if entry.name in active_channel or entry.stat().st_mtime > cutoff:
+                    continue
+                if any(p.lstat().st_mtime > cutoff for p in entry.rglob("*")):
+                    continue
+                if channel_protected(entry.name) or entry.name in active_channel:
+                    deferred = True
+                    continue
+                shutil.rmtree(entry)
+                removed += 1
+            except OSError:
+                deferred = True
     return removed, deferred
+
+
+def channel_protected(name):
+    from helpers.database import Database
+    chat, post = map(int, name.split("_"))
+    try:
+        return Database.mergebot.channel_mux_posts.find_one(
+            {"chat_id":chat, "range_video_message_id":post,
+             "state":{"$in":["processing","pending","sending","failed","held"]}}, {"_id":1})
+    except Exception:
+        return True
 
 
 async def daily_media_cleanup():
     while True:
         try:
-            removed, deferred = remove_expired_media()
+            removed, deferred = await asyncio.to_thread(remove_expired_media)
             if removed:
-                logger.info("Removed %s expired media paths from Render storage.", removed)
+                logger.info("Removed %s expired media paths from temporary storage.", removed)
         except OSError:
             logger.warning("Could not scan temporary media storage.", exc_info=True)
             deferred = True

@@ -21,6 +21,9 @@ from helpers.destination import Duplicate, destination_lock, history
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
+from helpers import operations as ops
+from helpers.job_sync import prepare, ReviewRequired
+from uuid import uuid4
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, subtitle_preview
@@ -48,6 +51,7 @@ class Batch:
     warned_unsupported: bool = False
     review: Review | None = None
     track_preset: dict | str | None = None
+    recovery: str | None = None
     track_label: str = "CineBuddy · keep all"
 
 
@@ -222,7 +226,83 @@ async def send_sample(client, status, pair, position):
             await edit_mux_progress(status, "The video stream ended early. Retrying the batch sample…")
 
 
+def fingerprint(item):
+    msg, name, _ = item
+    media = msg.video or msg.document
+    return [msg.id, name, media.file_unique_id, media.file_size]
+
+
+async def refresh_item(client, uid, stored, subtitle):
+    msg = await client.get_messages(uid, stored[0])
+    if not msg or msg.empty or msg.chat.id != uid or not (msg.video or msg.document):
+        raise ReviewRequired("Source missing.")
+    item = (msg, (msg.video or msg.document).file_name, subtitle)
+    if fingerprint(item) != stored:
+        raise ReviewRequired("Source changed. Review again.")
+    return item
+
+
+async def restore(client, message):
+    uid = message.from_user.id
+    if uid in batches:
+        return "Close the current batch first."
+    doc = await asyncio.to_thread(ops.saved.find_one, {"uid":uid, "jobs.state":"waiting"}, sort=[("_id",1)])
+    if not doc:
+        return "No unfinished private batch. Unconfirmed uploads are excluded."
+    batch = Batch(message.id, recovery=doc["_id"], track_preset=doc.get("preset"),
+                  track_label="Restored settings · check preset before approval")
+    unavailable = 0
+    for index, job in enumerate(doc["jobs"]):
+        if job["state"] != "waiting":
+            continue
+        try:
+            video = await refresh_item(client, uid, job["video"], False)
+            sub = await refresh_item(client, uid, job["sub"], True)
+            batch.pairs.append((job["label"], video, sub))
+        except ReviewRequired:
+            unavailable += 1
+            await asyncio.to_thread(ops.saved.update_one,
+                {"_id":doc["_id"], "uid":uid, f"jobs.{index}.state":"waiting"},
+                {"$set":{f"jobs.{index}.state":"changed"}})
+    if not batch.pairs:
+        return "Saved files changed or disappeared. Send them again in a new batch."
+    if uid in batches:
+        return "A batch is already open."
+    batch.stage = "reviewing"
+    batches[uid] = batch
+    try:
+        await send_summary(message, [f"{v[1][:140]} → {s[1][:140]}" for _,v,s in batch.pairs])
+        await batch_approval_prompt(batch, message, f"Recovered {len(batch.pairs)} waiting pairs. "
+                                     f"Changed or missing · {unavailable}. Check any unconfirmed uploads separately.")
+    except BaseException:
+        if batches.get(uid) is batch:
+            batches.pop(uid)
+        raise
+    return "Restored waiting jobs only. Press Approve to continue."
+
+
 async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=None):
+    uid = user.user_id
+    mode = await ops.mode_for(uid)
+    run = uuid4().hex
+    if not direct:
+        batch = batches.get(uid)
+        jobs = [dict(label=str(label),video=fingerprint(v),sub=fingerprint(s),state="waiting") for label,v,s in pairs]
+        record = dict(uid=uid, jobs=jobs, preset=track_preset, run=run)
+        key = batch.recovery if batch and batch.recovery else run
+        if key == run:
+            await asyncio.to_thread(ops.saved.insert_one, dict(record, _id=key))
+        else:
+            await asyncio.to_thread(ops.saved.update_one, {"_id":key,"uid":uid}, {"$set":record})
+        if batch:
+            batch.recovery = key
+
+    async def checkpoint(index, state):
+        if not direct:
+            change = await asyncio.to_thread(ops.saved.update_one, {"_id":key,"uid":uid,"run":run},
+                                            {"$set":{f"jobs.{index-1}.state":state}})
+            if not change.matched_count:
+                raise RuntimeError("Batch checkpoint unavailable.")
     failures = []
     skipped = []
     edit_interval = 15
@@ -235,6 +315,8 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
     for position, (episode, video, subtitle) in enumerate(pairs, 1):
         label = f"{episode} ({position}/{len(pairs)})"
         try:
+            video = await refresh_item(client, uid, fingerprint(video), False)
+            subtitle = await refresh_item(client, uid, fingerprint(subtitle), True)
             guard = destination_lock(video[1]) if direct else nullcontext()
             async with guard:
                 with tempfile.TemporaryDirectory(prefix="merge-batch-") as temp:
@@ -243,6 +325,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                         media = video[0].video or video[0].document
                         await history.check(client, video[1], media.file_size)
                     folder = Path(temp)
+                    await ops.capacity(client, folder, (video[0].video or video[0].document).file_size)
                     video_path = await retry_flood_wait(
                         "batch-download", verified_download, client, video[0], verify_video=True, file_name=str(folder / f"video{Path(video[1]).suffix.lower()}"),
                         progress=stage_progress(progress_status, f"{label} · Downloading video…", unit="bytes", edit_interval=edit_interval),
@@ -255,6 +338,8 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                         raise ValueError("Download failed.")
                     if direct and any(Path(path).stat().st_size > MAX_FILE_BYTES for path in (video_path, subtitle_path)):
                         raise ValueError("Downloaded file exceeds 2 GB.")
+                    original = subtitle_path
+                    subtitle_path = await prepare(client, uid, mode, video_path, subtitle_path, video[1])
                     output = folder / suggested_name(video[1])
                     await progress_status.edit(f"{label} · Muxing…")
                     result = await MergeSubNew(
@@ -285,6 +370,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                     }
                     if direct:
                         await history.check(client, video[1], output.stat().st_size)
+                    await checkpoint(position, "sending")
                     try:
                         if direct:
                             sent = await paced_send(
@@ -297,18 +383,32 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                             raise ValueError("Telegram did not confirm delivery.")
                         if direct:
                             history.remember(sent)
+                        await checkpoint(position, "sent")
+                        await ops.count(sent=1, synced=int(original != subtitle_path))
+                        cleared = ops.temporary_bytes(folder)
                     except Exception:
+                        await ops.count(failed=1)
+                        await ops.alert(client, "Batch upload unconfirmed. Check delivery before retry.")
                         logger.exception("Batch upload was not confirmed for %s", video[1])
                         failures.append(f"Check the destination before retrying · {video[1][:180]}")
                         continue
+                await ops.count(freed=cleared)
+        except ReviewRequired as exc:
+            failures.append(f"{video[1][:140]} · {exc}")
+            await ops.count(held=1)
         except Duplicate as duplicate:
+            await ops.count(duplicates=1)
             skipped.append(f"Existing post {duplicate} · {video[1][:180]}")
         except Exception as exc:
+            await ops.count(failed=1)
+            await ops.alert(client, f"Batch download or mux failed · {type(exc).__name__}")
             logger.exception("Batch episode failed (%s)", episode)
             reason = f" · {exc}" if isinstance(exc, MuxIntegrityError) else ""
             if track_preset and isinstance(exc, ValueError) and not reason:
                 reason = " · Check preset compatibility and track layout."
             failures.append(video[1][:180] + reason)
+    if not direct:
+        await asyncio.to_thread(ops.saved.delete_one, {"_id":key,"run":run,"jobs.state":{"$nin":["waiting","sending"]}})
     unit = "files"
     await edit_mux_progress(status, f"Batch finished. Sent {len(pairs) - len(failures) - len(skipped)} of {len(pairs)} {unit}. Duplicates skipped: {len(skipped)}.", final=True)
     if skipped:

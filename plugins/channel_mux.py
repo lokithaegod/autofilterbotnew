@@ -26,6 +26,9 @@ from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
 from helpers.telegram_flood import paced_send
 from helpers.utils import UserSettings
+from helpers import operations as ops
+from helpers.job_sync import prepare, ReviewRequired
+from helpers.media_cleanup import active_channel
 
 
 SOURCE = "trymoviesgsllery"
@@ -68,7 +71,7 @@ def channel_media(message):
         "_id": post_id, "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
         "name": name, "subtitle": subtitle, "key": media_key(name, subtitle, allow_yearless=True),
         "state": "oversized" if (media.file_size or 0) > MAX_FILE_BYTES else "pending",
-        "attempts": 0, "file_size": media.file_size,
+        "attempts": 0, "file_size": media.file_size, "file_unique_id": identity,
     }
 
 
@@ -298,7 +301,7 @@ def match_range(candidates, *, manual=False, reasons=None, blocked=None):
         existing = existing_video(video)
         if video["state"] == "oversized":
             reason = "over 2 GB"
-        elif existing and (existing["state"] != "pending" or existing.get("range_subtitle")):
+        elif existing and existing["state"] not in ("changed","removed","skipped") and (existing["state"] != "pending" or existing.get("range_subtitle")):
             reason = f"already {existing['state']}" if existing["state"] != "pending" else "already approved"
         elif manual and len(subtitles) == 1 and video["key"] == subtitles[0][0]:
             pairs.append((video, subtitles[0][2]))
@@ -316,18 +319,27 @@ def match_range(candidates, *, manual=False, reasons=None, blocked=None):
     return pairs, skipped
 
 
-def approve_range(pairs):
+def approve_range(pairs, uid=None, mode="original"):
     queued = 0
     for video, subtitle in pairs:
         existing = existing_video(video)
-        if existing and (existing["state"] != "pending" or existing.get("range_subtitle")):
+        if existing and existing["state"] not in ("changed","removed","skipped") and (existing["state"] != "pending" or existing.get("range_subtitle")):
             continue
+        if existing and existing["state"] in ("changed","removed","skipped"):
+            reset = posts.update_one({"_id":existing["_id"], "state":existing["state"]},
+                                     {"$set": {k:v for k,v in video.items() if k != "_id"},
+                                      "$unset":{"range_subtitle":"", "retry_at":"", "priority":"", "last_error":""}})
+            if not reset.modified_count:
+                continue
         if not existing:
             posts.update_one({"_id": video["_id"]}, {"$setOnInsert": video}, upsert=True)
         result = posts.update_one(
             {"_id": (existing or video)["_id"], "state": "pending", "range_subtitle": {"$exists": False}},
             {"$set": {
-                "range_subtitle": {field: subtitle[field] for field in ("chat_id", "message_id", "name")},
+                "range_subtitle": {k:subtitle.get(k) for k in ("chat_id","message_id","name","file_size","file_unique_id","_id")},
+                "approved_by": uid or int(Config.OWNER), "sync_mode": mode,
+                "file_unique_id": video.get("file_unique_id"), "file_size": video.get("file_size"),
+                "name": video["name"],
                 "range_video_message_id": video["message_id"],
             }},
         )
@@ -395,7 +407,7 @@ async def handle_range_callback(client, query):
             await query.message.edit_text("Range review cancelled.")
             return
         pairs = review.pairs
-        queued = await asyncio.to_thread(approve_range, pairs)
+        queued = await asyncio.to_thread(approve_range, pairs, user_id, await ops.mode_for(user_id))
         del reviews[user_id]
         try:
             await query.message.edit_text(f"Batch approved. Queued {queued} of {len(pairs)} videos.")
@@ -612,6 +624,8 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
         state = job["state"]
         lease = job.get("lease_until")
         expired = lease is not None and lease.replace(tzinfo=UTC) <= now
+        if state in ("skipped", "removed"):
+            continue
         if state == "done":
             delivered += 1
         elif state == "duplicate":
@@ -651,7 +665,7 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
             lines.append(f"+ {len(errors) - 6} more")
     lines.extend(["", "/channelmux all · /channelmux on · /channelmux off · /channelmux cancel"])
     if review and user_id == int(Config.OWNER):
-        lines.append(f"Review post IDs: {', '.join(review[:12])}. Use /channelmux retry POST_ID if the output never arrived.")
+        lines.append(f"Review post IDs: {', '.join(review[:12])}. Check /queue. Retry only after verifying delivery.")
     if not total:
         lines.append("No approved videos in this view.")
     return "\n".join(lines), bool(current or (waiting and queue.get("range_enabled")))
@@ -672,7 +686,7 @@ def claim_job():
             ],
         },
         {"$set": {"state": "processing", "token": uuid4().hex, "lease_until": now + LEASE}},
-        sort=[("range_video_message_id", 1)],
+        sort=[("priority", -1), ("range_video_message_id", 1)],
         return_document=ReturnDocument.AFTER,
     )
     if job:
@@ -690,6 +704,10 @@ async def renew_lease(job):
         )
 
 
+class SourceChanged(ValueError):
+    pass
+
+
 class FileTooLarge(ValueError):
     pass
 
@@ -701,12 +719,16 @@ async def download_post(client, post, folder, role, live):
     # Resolve the public username so a cold session can fetch the channel.
     message = await client.get_messages(SOURCE, post["message_id"])
     if message.empty:
-        raise ValueError("The source post is unavailable.")
-    if message.chat is None or message.chat.id != post["chat_id"]:
+        raise SourceChanged("Source unavailable. Review again.")
+    if message.chat is None or message.chat.id != post["chat_id"] or message.id != post["message_id"]:
         raise ValueError("The source channel does not match the queued post.")
     media = message.video or message.document
     if media is None:
-        raise ValueError("The source post no longer contains a video or document.")
+        raise SourceChanged("Source media missing. Review again.")
+    expected = post.get("file_unique_id") or (post.get("_id") or "").partition(":file:")[2]
+    if (not expected or media.file_name != post["name"] or (expected and media.file_unique_id != expected)
+            or (post.get("file_size") and post["file_size"] != media.file_size)):
+        raise SourceChanged("Source changed. Review this range again.")
     if (media.file_size or 0) > MAX_FILE_BYTES:
         raise FileTooLarge(f"The source {role} exceeds 2 GB.")
     if role == "video":
@@ -742,14 +764,20 @@ async def save_cooldown(error):
 async def process_job(client, video, subtitle):
     key = {"_id": video["_id"], "token": video["token"]}
     folder = Path("downloads/channel-mux") / f"{video['chat_id']}_{video['message_id']}"
+    active_channel.add(folder.name)
     lease = asyncio.create_task(renew_lease(video))
     sending = False
     live = client.channel_progress = ChannelProgress(video["token"])
     try:
         async with destination_lock(video["name"]):
             folder.mkdir(parents=True, exist_ok=True)
+            await ops.capacity(client, folder, video.get("file_size"))
             source = await download_post(client, video, folder, "video", live)
             subs = await download_post(client, subtitle, folder, "subtitle", live)
+            live.stage("Checking subtitle timing")
+            original = subs
+            subs = await prepare(client, video.get("approved_by", int(Config.OWNER)), video.get("sync_mode","original"),
+                                 source, subs, video["name"])
             output = folder / suggested_name(video["name"])
             live.stage("Probing media")
             result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], output_path=output, live=live, brand_batch=True)
@@ -782,11 +810,21 @@ async def process_job(client, video, subtitle):
             }},
         )
         try:
+            size = ops.temporary_bytes(folder)
             await asyncio.to_thread(shutil.rmtree, folder)
+            await ops.count(freed=size)
         except OSError:
             logger.warning("Could not clean the completed channel mux directory.")
+        await ops.count(sent=1, synced=int(original != subs))
         return True
+    except (SourceChanged, ReviewRequired) as exc:
+        state = "changed" if isinstance(exc, SourceChanged) else "held"
+        await asyncio.to_thread(posts.update_one, {**key, "state":"processing"},
+                                {"$set":{"state":state, "last_error":str(exc)[:120]}})
+        await ops.count(held=1)
+        await ops.alert(client, f"Post #{video['message_id']} · {exc}")
     except Duplicate as duplicate:
+        await ops.count(duplicates=1)
         await asyncio.to_thread(
             posts.update_one, {**key, "state": "processing"},
             {"$set": {"state": "duplicate", "delivery_chat_id": DESTINATION_CHANNEL_ID,
@@ -816,6 +854,9 @@ async def process_job(client, video, subtitle):
         if folder.exists():
             await asyncio.to_thread(shutil.rmtree, folder)
     except Exception as exc:
+        await ops.count(failed=1)
+        await ops.alert(client, "Channel upload unconfirmed. Check destination first." if sending else
+                        f"Channel job #{video['message_id']} · {live.label} failed · {type(exc).__name__}")
         logger.exception("Channel mux failed for source message %s", video["message_id"])
         if sending:
             await asyncio.to_thread(
@@ -832,6 +873,7 @@ async def process_job(client, video, subtitle):
                 }},
             )
     finally:
+        active_channel.discard(folder.name)
         if client.channel_progress is live:
             client.channel_progress = None
         lease.cancel()
@@ -843,7 +885,15 @@ async def channel_mux_worker(client):
         try:
             job = await asyncio.to_thread(claim_job)
             if job:
-                if await process_job(client, *job):
+                task = asyncio.create_task(process_job(client, *job))
+                client.current_channel = (job[0], task)
+                try:
+                    completed, = await asyncio.gather(task, return_exceptions=True)
+                    if isinstance(completed, Exception):
+                        raise completed
+                finally:
+                    client.current_channel = None
+                if completed is True:
                     await asyncio.sleep(POST_UPLOAD_PAUSE)
                 continue
         except Exception:

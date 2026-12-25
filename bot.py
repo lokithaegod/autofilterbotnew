@@ -69,6 +69,10 @@ MEDIA_COMMANDS = {
 }
 BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
+    BotCommand("queue", "Manage channel jobs or restore your batch"),
+    BotCommand("syncmode", "Set subtitle synchronization for new approvals"),
+    BotCommand("season", "Check collected episodes and subtitles"),
+    BotCommand("versions", "Reply to a video to compare destination versions"),
     BotCommand("subtitle", "/subtitle sync for English reference or /subtitle check for FPS"),
     BotCommand("fps", "Reply to a video to check its frame rate"),
     BotCommand("batchsubs", "Mux movies or episodes with matching subtitles"),
@@ -82,11 +86,19 @@ BOT_MENU = [
 ]
 
 
+OWNER_MENU = [*BOT_MENU, BotCommand("health","Server health"), BotCommand("report","Daily totals"), BotCommand("dmmux", "Mux private batches to Muxed files"),
+    BotCommand("channelmux", "Control automatic channel muxing"),
+    BotCommand("cancelall", "Stop active muxes"),
+    BotCommand("ffmpeg", "Apply stream-copy metadata options")]
+
+
 class MergeBot(Client):
     def start(self):
         super().start()
         from plugins.channel_mux import channel_mux_worker
 
+        from helpers.operations import monitor
+        self.monitor_task = self.loop.create_task(monitor(self))
         self.channel_mux_task = self.loop.create_task(channel_mux_worker(self))
         self.media_cleanup_task = self.loop.create_task(daily_media_cleanup())
         if os.getenv("TORRENT_SERVICE") == "1":
@@ -96,10 +108,7 @@ class MergeBot(Client):
         try:
             self.set_bot_commands(BOT_MENU, scope=BotCommandScopeAllPrivateChats())
             self.set_bot_commands(
-                [*BOT_MENU, BotCommand("dmmux", "Mux private batches to Muxed files"),
-                 BotCommand("channelmux", "Control automatic channel muxing"),
-                 BotCommand("cancelall", "Stop active muxes"),
-                 BotCommand("ffmpeg", "Apply stream-copy metadata options")],
+                OWNER_MENU,
                 scope=BotCommandScopeChat(chat_id=int(Config.OWNER)),
             )
         except Exception:
@@ -111,7 +120,7 @@ class MergeBot(Client):
         return LOGGER.info("Bot Started!")
 
     def stop(self):
-        for name in ("media_cleanup_task", "channel_mux_task"):
+        for name in ("media_cleanup_task", "channel_mux_task", "monitor_task"):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()
@@ -245,7 +254,7 @@ async def broadcast_handler(c: Client, m: Message):
 async def start_handler(c: Client, m: Message):
     if m.from_user.id == int(Config.OWNER):
         try:
-            await c.set_bot_commands(BOT_MENU, scope=BotCommandScopeChat(chat_id=m.chat.id))
+            await c.set_bot_commands(OWNER_MENU, scope=BotCommandScopeChat(chat_id=m.chat.id))
         except Exception:
             LOGGER.warning("Could not refresh the owner’s Telegram command menu.")
     user = UserSettings(m.from_user.id, m.from_user.first_name)

@@ -10,6 +10,7 @@ RELEASE_DETAILS = re.compile(
 TECHNICAL_TAGS = re.compile(
     r"(?i)(?<![a-z0-9])(?:2160p|1080p|720p|480p|\d{3,4}p|4k|"
     r"NF|AMZN|DSNP|ATVP|HMAX|WEB[. _-]?(?:DL|Rip)|Blu[. _-]?Ray|BrRip|BDRip|"
+    r"extended(?:[. _-]cut)?|director['’]?s[. _-]cut|theatrical|unrated|uncut|remastered|final[. _-]cut|"
     r"HDTV|x26[45]|h[. _-]?26[45]|HEVC|AV1)(?![a-z0-9])"
 )
 
@@ -49,6 +50,7 @@ def _keep_possible_title(match):
 def strip_release_prefix(stem):
     """Normalize channel tags identically for naming, pairing and duplicate checks."""
     original = stem
+    stem = re.sub(r"(?i)(?<!\w)@[a-z0-9]+_(?=(?:the|a|an)[._ -])", ".", stem)
     stem = _HANDLE.sub(".", stem).strip(" ._-")
     # An unknown handle and title may share a single underscore-delimited
     # token. Never discard the entire title before a year or episode.

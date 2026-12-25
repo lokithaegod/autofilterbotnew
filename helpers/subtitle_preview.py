@@ -142,7 +142,17 @@ class MissingPacketTimestamp(ValueError):
     pass
 
 
-async def media_command(*args, timeout=150, progress=None, duration=None):
+_ffmpeg_slot = asyncio.Semaphore(1)
+
+
+async def media_command(*args, **options):
+    if args[0] == "ffmpeg":
+        async with _ffmpeg_slot:
+            return await _execute(*args, **options)
+    return await _execute(*args, **options)
+
+
+async def _execute(*args, timeout=150, progress=None, duration=None):
     if progress is not None:
         await progress(0, duration)
         args = (args[0], "-nostats", "-progress", "pipe:1", *args[1:])

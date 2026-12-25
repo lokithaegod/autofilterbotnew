@@ -9,7 +9,8 @@ from helpers.direct_mux import media_key, release_cut
 from helpers.media_cleanup import run_manual_mux
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from helpers.output_name import output_name, suggested_name
-from helpers.reference_sync import SubtitleInputError, align, parse_srt
+from helpers.reference_sync import SubtitleInputError, align
+from helpers.repair import repair, confidence
 from helpers.subtitle_export import IMAGE, catalog, export
 from helpers.subtitle_preview import PreviewStreamError, timestamp
 from helpers.sync_check import Candidate
@@ -26,6 +27,10 @@ class ReferenceFlow:
     method = ""
 
     def reference_menu(self, lines, row):
+        if self.screen in ("methods", "summary"):
+            lines.extend(getattr(self, "repairs", []))
+        if self.screen == "methods":
+            row(("Save repaired Malayalam copy", "clean"))
         if self.screen == "collect":
             lines.append("Send a video with English subtitles, then the Malayalam SRT. "
                          "Or send English SRT first, then Malayalam SRT. A video is optional with two SRTs.")
@@ -65,6 +70,7 @@ class ReferenceFlow:
             row(("‹ Results", "summary"))
         else:
             result = self.result
+            lines.append(confidence(result, self.english))
             lines.append(f"{self.method.title()} · {len(result.cues)} Malayalam cues preserved\n"
                          f"Matched by alignment · {len(result.links)}\n"
                          f"Unmatched · {len(result.cues)-len(result.links)}\n"
@@ -94,6 +100,7 @@ class ReferenceFlow:
                 row(("Review uncertain lines", "review"))
             if self.movie:
                 row(("3-point preview", "p3"), ("6-point preview", "p6"))
+                self.scene_buttons(lines, row)
                 row(("Mux and send MKV", "mux"))
             row(("Send synced SRT", "sendref"), ("Reset / change method", "methods"))
 
@@ -109,14 +116,21 @@ class ReferenceFlow:
     async def read_track(self, client, message, *, reference=False):
         path = self.folder / f"input-{message.id}.srt"
         await verified_download(client, message, file_name=path)
-        return parse_srt(path.read_bytes(), reference=reference)
+        return self.clean_input(path, reference)
+
+    def clean_input(self, path, reference):
+        cues, report = repair(path.read_bytes())
+        if report:
+            self.repairs.append(("EN · " if reference else "ML · ") + report)
+        return cues
 
     async def load_pair(self, client, track=None):
+        self.repairs = []
         label = f"English track #{track.index}" if track else "English SRT"
         try:
             if track:
                 path = await export(self.local, self.folder, track)
-                english = parse_srt(path.read_bytes(), reference=True)
+                english = self.clean_input(path, True)
             else:
                 english = await self.read_track(client, self.files[0], reference=True)
             label = "Malayalam SRT"
@@ -136,6 +150,11 @@ class ReferenceFlow:
         return sorted(tracks, key=lambda track: track.language == "Unknown")
 
     async def reference_action(self, client, action, done):
+        if action == "clean":
+            path = self.folder / "Malayalam.repaired.srt"
+            Candidate(path.name, self.malayalam).write(self.video, path)
+            await paced_send(self.uid, client.send_document, self.uid, str(path), media=True)
+            return "Repaired copy · original timing before alignment."
         if action == "swap":
             self.files.reverse()
         elif action == "files":

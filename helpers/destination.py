@@ -29,8 +29,6 @@ def destination_lock(name):
 
 
 def matches(name, size, other, other_size):
-    if not size or not other_size or abs(size - other_size) > TOLERANCE:
-        return False
     title, scope = identity(name)
     other_key = media_key(other, allow_yearless=True)
     if not other_key:
@@ -41,7 +39,7 @@ def matches(name, size, other, other_size):
     if scope != other_scope and ("?" not in (scope, other_scope) or
                                  scope.startswith("s") or other_scope.startswith("s")):
         return False
-    return True
+    return bool(size and other_size and abs(size - other_size) <= TOLERANCE)
 
 
 class History:

@@ -155,52 +155,39 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
 
 
 async def MergeAudio(videoPath: str, files_list: list, user_id, status=None):
-    LOGGER.info("Generating Mux Command")
-    muxcmd = []
-    muxcmd.append("ffmpeg")
-    muxcmd.append("-hide_banner")
-    videoData = ffmpeg.probe(filename=videoPath)
-    videoStreamsData = videoData.get("streams")
-    audioTracks = 0
-    for i in files_list:
-        muxcmd.append("-i")
-        muxcmd.append(i)
-    muxcmd.append("-map")
-    muxcmd.append("0:v:0")
-    muxcmd.append("-map")
-    muxcmd.append("0:a:?")
-    audioTracks = 0
-    for i in range(len(videoStreamsData)):
-        if videoStreamsData[i]["codec_type"] == "audio":
-            muxcmd.append(f"-disposition:a:{audioTracks}")
-            muxcmd.append("0")
-            audioTracks += 1
-    fAudio = audioTracks
-    for j in range(1, len(files_list)):
-        muxcmd.append("-map")
-        muxcmd.append(f"{j}:a")
-        muxcmd.append(f"-metadata:s:a:{audioTracks}")
-        muxcmd.append(f"title=Track {audioTracks+1} - tg@yashoswalyo")
-        audioTracks += 1
-    muxcmd.append(f"-disposition:s:a:{fAudio}")
-    muxcmd.append("default")
-    muxcmd.append("-map")
-    muxcmd.append("0:s:?")
-    muxcmd.append("-c:v")
-    muxcmd.append("copy")
-    muxcmd.append("-c:a")
-    muxcmd.append("copy")
-    muxcmd.append("-c:s")
-    muxcmd.append("copy")
-    muxcmd.append(f"downloads/{str(user_id)}/[@yashoswalyo]_export.mkv")
-
-    LOGGER.info(muxcmd)
+    if len(files_list) < 2 or files_list[0] != videoPath:
+        return None
+    muxcmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
     try:
+        original = await probe_media(videoPath)
+        audio = [s for s in original["streams"] if s["codec_type"] == "audio"]
+        first = len(audio)
+        maps = ["-map", "0:v", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?"]
+        for index, path in enumerate(files_list):
+            muxcmd += ["-i", str(path)]
+            if index:
+                extra = [s for s in (await probe_media(path))["streams"] if s["codec_type"] == "audio"]
+                if not extra:
+                    return None
+                audio.extend(extra)
+                maps += ["-map", f"{index}:a"]
+        muxcmd += maps + ["-c", "copy"]
+        subs = [s["codec_name"] for s in original["streams"] if s["codec_type"] == "subtitle"]
+        for index, codec in enumerate(subs):
+            if codec == "mov_text":
+                muxcmd += [f"-c:s:{index}", "srt"]
+                subs[index] = "subrip"
+        for index in range(len(audio)):
+            muxcmd += [f"-disposition:a:{index}", "+default" if index == first else "-default"]
+            if index >= first:
+                muxcmd += [f"-metadata:s:a:{index}", f"title=Track {index+1} - @Cine_budd_y"]
+        muxcmd.append(f"downloads/{user_id}/CineBuddy_export.mkv")
         await media_command(
             *muxcmd, timeout=900, duration=await media_duration(videoPath),
             progress=stage_progress(status, "Muxing audio tracks…") if status else None,
         )
-    except (ValueError, OSError, TimeoutError):
+        await validate_mux(videoPath, muxcmd[-1], original, expected_audio=audio, expected_subtitles=subs)
+    except (ValueError, OSError, TimeoutError, MuxIntegrityError):
         return None
     return muxcmd[-1]
 

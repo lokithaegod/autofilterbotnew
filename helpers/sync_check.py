@@ -64,6 +64,7 @@ class Candidate:
     cues: list
     source: Fraction | None = None
     delay: int = 0
+    repairs: str = ""
 
     def adjusted(self, video):
         if self.source and not video.fps:

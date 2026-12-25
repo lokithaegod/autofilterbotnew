@@ -327,6 +327,8 @@ async def transfer(client, service, job, indexes, cached, action):
     except asyncio.CancelledError:
         raise
     except Exception as error:
+        from helpers.operations import alert
+        await alert(client, "Torrent delivery failed.")
         logger.warning("Torrent delivery failed (%s).", type(error).__name__)
         await paced_send(job.user, job.message.reply_text, str(error) if isinstance(error, TorrentError) else "Torrent delivery failed.")
     finally:
