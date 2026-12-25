@@ -17,6 +17,7 @@ import (
 
 var forwardBatch struct {
 	sync.Mutex
+	stats      transferStats
 	cancel     context.CancelFunc
 	copied     int64
 	waitUntil  time.Time
@@ -94,6 +95,7 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	work, cancel := context.WithCancel(_app.Ctx)
 	forwardBatch.cancel, forwardBatch.copied = cancel, 0
+	forwardBatch.stats = newTransfer(end - start + 1)
 	forwardBatch.Unlock()
 	finish := func() {
 		cancel()
@@ -125,22 +127,23 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 			var copied []gotgbot.MessageId
 			var err error
 			for {
+				if transferGate(work) != nil {
+					_ = reply(fmt.Sprintf("Stopped before post %d.", next))
+					return
+				}
 				copied, err = bot.CopyMessagesWithContext(_app.Ctx, destination.Id, source.Id, ids, opts)
 				wait, limited := functions.AsFloodWait(err)
 				if !limited {
 					break
 				}
-				timer := time.NewTimer(time.Duration(wait.Duration) * time.Second)
-				select {
-				case <-work.Done():
-					timer.Stop()
-					_ = reply(fmt.Sprintf("Copy stopped after %d confirmed posts. Next source post ID: %d.", sent, next))
+				if waitForAccountForward(work, time.Now().Add(time.Duration(wait.Duration)*time.Second), "Telegram FloodWait") != nil {
+					_ = reply(fmt.Sprintf("Stopped before post %d.", next))
 					return
-				case <-timer.C:
 				}
 			}
 			if err != nil {
 				if !emptyCopyBatch(err) {
+					failedTransfer(last - next + 1)
 					_ = reply(fmt.Sprintf("Stopped after copying %d posts. Telegram could not confirm post IDs %d–%d. Check the destination before resuming to avoid duplicates. Reason: %s", sent, next, last, copyFailureReason(err)))
 					return
 				}
@@ -148,6 +151,8 @@ func ForwardFiles(bot *gotgbot.Bot, ctx *ext.Context) error {
 			sent += int64(len(copied))
 			forwardBatch.Lock()
 			forwardBatch.copied = sent
+			forwardBatch.stats.scanned = last - start + 1
+			forwardBatch.stats.unavailable = last - start + 1 - sent
 			forwardBatch.Unlock()
 		}
 		total := end - start + 1
@@ -203,29 +208,3 @@ func forwardingPostLink(raw string) (*functions.MessageLink, error) {
 }
 
 // ForwardBatchControl reports or stops the current manual channel copy.
-func ForwardBatchControl(bot *gotgbot.Bot, ctx *ext.Context) error {
-	msg := ctx.Message
-	if msg == nil || msg.Chat.Type != "private" || !_app.AuthAdmin(ctx) {
-		return nil
-	}
-	forwardBatch.Lock()
-	running, copied := forwardBatch.cancel != nil, forwardBatch.copied
-	until, reason := forwardBatch.waitUntil, forwardBatch.waitReason
-	stop := strings.HasPrefix(strings.Fields(msg.Text)[0], "/forwardstop")
-	if running && stop {
-		forwardBatch.cancel()
-	}
-	forwardBatch.Unlock()
-	status := "No channel copy is running."
-	if running {
-		status = fmt.Sprintf("Channel copy running. %d posts confirmed.", copied)
-		if remaining := time.Until(until); remaining > 0 {
-			status += fmt.Sprintf(" %s. Remaining wait: %s.", reason, (remaining + time.Second - 1).Truncate(time.Second))
-		}
-		if stop {
-			status = "Stopping the channel copy."
-		}
-	}
-	_, err := msg.Reply(bot, status, nil)
-	return err
-}

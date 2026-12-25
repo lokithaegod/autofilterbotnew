@@ -25,17 +25,16 @@ func premiumSearchPages(ctx context.Context, search movieSearch, perPage int) ([
 
 func premiumSearchKeyboard(result *autofilter.SearchResult, page int, username string, opts autofilter.ProcessFilesOptions, unlocked bool) [][]gotgbot.InlineKeyboardButton {
 	title := "⭐ Premium Malayalam Muxed Files"
-	fileRows := result.PremiumFiles[page].Process(result.ChatID, username, premiumButtonOptions{opts})
 	if !unlocked {
 		title = "🔒 Premium Malayalam Muxed Files"
 	}
-	for i, row := range fileRows {
-		row[0].Text = result.PremiumFiles[page][i].PremiumButtonText()
-		if !unlocked {
-			row[0].Text = "🔒 " + row[0].Text
-		}
+	rows := inlineRows{{action(title, "ignore")}}
+	for i, f := range result.PremiumFiles[page] {
+		rows = append(rows, premiumRow(f, result.ChatID, username, opts, unlocked, result.UniqueId, page, i))
 	}
-	rows := append([][]gotgbot.InlineKeyboardButton{{{Text: title, CallbackData: "ignore"}}}, fileRows...)
+	if len(seriesGroups(result)) > 0 {
+		rows = append(rows, seasonsRow(result.UniqueId))
+	}
 	if len(result.Files) > 0 {
 		rows = append(rows, []gotgbot.InlineKeyboardButton{{
 			Text: "📂 Jump to Free Results", CallbackData: fmt.Sprintf("navg|%s_0", result.UniqueId),

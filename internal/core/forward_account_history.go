@@ -18,6 +18,9 @@ const accountRequestTimeout = 25 * time.Second
 
 func accountRequest(ctx context.Context, client *telegram.Client, req interface{ CRC() uint32 }) (any, error) {
 	for {
+		if err := transferGate(ctx); err != nil {
+			return nil, err
+		}
 		request, cancel := context.WithTimeout(ctx, accountRequestTimeout)
 		response, err := client.MakeRequestCtx(request, req)
 		cancel()
@@ -220,6 +223,8 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 	}
 	forwardBatch.Lock()
 	forwardBatch.copied = progress.Copied
+	forwardBatch.stats.base = max(0, progress.Last-int64(first)+1)
+	forwardBatch.stats.scanned = forwardBatch.stats.base
 	forwardBatch.Unlock()
 	save := func(lastID int64) error {
 		progress.Last = lastID
@@ -255,8 +260,14 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 			}
 		}
 		slices.SortFunc(posts, func(a, b *telegram.MessageObj) int { return int(a.ID) - int(b.ID) })
-		unavailable += end - start + 1 - int64(len(posts))
+		cursor := start
 		for _, post := range posts {
+			unavailable += int64(post.ID) - cursor
+			cursor = int64(post.ID) + 1
+			transferUpdate(int64(post.ID)-int64(first), skipped, unavailable)
+			if transferGate(ctx) != nil {
+				return reply("Stopped. Run the same command to resume.")
+			}
 			if post.Noforwards {
 				unavailable++
 				continue
@@ -278,6 +289,9 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 				return reply("Could not save the next forwarding checkpoint. No new post was sent.")
 			}
 			if err := accountSend(ctx, client, source, destination, owner, post.ID); err != nil {
+				if ctx.Err() == nil {
+					failedTransfer(1)
+				}
 				return reply(fmt.Sprintf("Stopped at source post %d after %d confirmed forwards. %s Run the same command to resume.", post.ID, progress.Copied, accountSendError(err)))
 			}
 			progress.Copied++
@@ -292,6 +306,8 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 			forwardBatch.copied = progress.Copied
 			forwardBatch.Unlock()
 		}
+		unavailable += end - cursor + 1
+		transferUpdate(end-int64(first)+1, skipped, unavailable)
 		if err := save(end); err != nil {
 			return reply("Could not save the forwarding checkpoint. Run the same command to resume.")
 		}

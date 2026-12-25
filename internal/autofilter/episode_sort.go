@@ -167,3 +167,9 @@ func SeasonNumber(name string) (int, bool) {
 	}
 	return key.season, true
 }
+
+// EpisodeInfo uses the same title and numbering rules as search sorting.
+func EpisodeInfo(name string) (string, int, int, bool) {
+	k := parseEpisode(name)
+	return k.title, k.season, k.episode, k.valid && k.season != unknownSeason
+}

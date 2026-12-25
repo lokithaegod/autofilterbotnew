@@ -158,6 +158,7 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 			return nil
 		}
 
+		recordActivity(chatID,"file",f.FileName,"")
 		if callback := ctx.CallbackQuery; callback != nil && callback.Message != nil &&
 			strings.HasPrefix(callback.Data, legacyDownloadPrefix) {
 			_, err := bot.DeleteMessage(chatID, callback.Message.GetMessageId(), nil)

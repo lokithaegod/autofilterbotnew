@@ -66,6 +66,11 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	work, cancel := context.WithCancel(_app.Ctx)
 	forwardBatch.cancel, forwardBatch.copied = cancel, 0
+	startID := first.MessageId
+	if wholeChannel {
+		startID = 1
+	}
+	forwardBatch.stats = newTransfer(last.MessageId - startID + 1)
 	forwardBatch.Unlock()
 	finish := func() {
 		cancel()

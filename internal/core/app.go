@@ -178,6 +178,8 @@ func Run(opts RunAppOptions) {
 
 	go _app.RestartActiveIndexOperations(ctx)
 	go runAvailabilityAlerts(ctx, bot)
+	go runSeriesAlerts(ctx, bot)
+	go runMetrics(ctx)
 	go runRequestDashboard(ctx, bot)
 
 	if appConfig.FileCollectionUpdater {

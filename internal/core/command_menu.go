@@ -20,6 +20,9 @@ var publicBotCommands = []gotgbot.BotCommand{
 }
 
 var privateBotCommands = append(append([]gotgbot.BotCommand{},publicBotCommands...),
+ gotgbot.BotCommand{Command:"myprofile",Description:"Membership, watchlist and episode alerts"},
+ gotgbot.BotCommand{Command:"follow",Description:"Follow a series for new episodes"},
+ gotgbot.BotCommand{Command:"mylist",Description:"Manage followed series"},
  gotgbot.BotCommand{Command:"donate",Description:"Optional support for Cine Buddy"},
  gotgbot.BotCommand{Command:"notify",Description:"Get an alert when a file is available"},
  gotgbot.BotCommand{Command:"alerts",Description:"List your pending availability alerts"},
@@ -27,6 +30,11 @@ var privateBotCommands = append(append([]gotgbot.BotCommand{},publicBotCommands.
 )
 
 var adminBotCommands = append(append([]gotgbot.BotCommand{},privateBotCommands...),
+ gotgbot.BotCommand{Command:"analytics",Description:"Today, weekly and monthly analytics"},
+ gotgbot.BotCommand{Command:"testalias",Description:"Compare saved alias and original results"},
+ gotgbot.BotCommand{Command:"aliassuggestions",Description:"Review possible title aliases"},
+ gotgbot.BotCommand{Command:"missingepisodes",Description:"Check for episode gaps in a season"},
+ gotgbot.BotCommand{Command:"forwardstatus",Description:"Monitor, pause, resume or stop a transfer"},
  gotgbot.BotCommand{Command:"requests", Description:"Unavailable movie request dashboard"},
  gotgbot.BotCommand{Command:"captionaudit",Description:"Audit indexed video captions"},
  gotgbot.BotCommand{Command:"admin",Description:"Open my private admin menu"},
@@ -83,6 +91,7 @@ func AdminMenu(bot *gotgbot.Bot,ctx *ext.Context) error {
  if !privateAdminOnly(bot,ctx) {return nil}
  msg:="🔐 Admin menu\n\nUse the command menu or tap a button below. Only your configured ADMINS accounts can access these controls."
  keyboard:=gotgbot.InlineKeyboardMarkup{InlineKeyboard:[][]gotgbot.InlineKeyboardButton{
+  {{Text:"📊 Analytics",CallbackData:"insight|1"},{Text:"Alias ideas",CallbackData:"insight|ideas"}},
   {{Text:"📊 Dashboard",CallbackData:"admenu|dashboard"},{Text:"💓 Alive",CallbackData:"admenu|alive"}},
   {{Text:"📈 Stats",CallbackData:"admenu|stats"},{Text:"⚙️ Settings",CallbackData:"admenu|settings"}},
   {{Text:"🩺 Health details",CallbackData:"admenu|health"},{Text:"🎬 Requests",CallbackData:"rq|list|1|pending|0|"}},
