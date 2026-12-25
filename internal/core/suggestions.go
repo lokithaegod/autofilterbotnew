@@ -150,11 +150,17 @@ func rankSuggestions(query string,titles []suggestedTitle)[]suggestedTitle{
 }
 
 func SuggestTitles(query string)([]suggestedTitle,error){
+ titles,err:=suggestionTitles()
+ if err!=nil{return nil,err}
+ return rankSuggestions(query,titles),nil
+}
+
+func suggestionTitles()([]suggestedTitle,error){
  suggestionIndex.Lock()
  if time.Now().Before(suggestionIndex.expire) {
   titles:=suggestionIndex.titles
   suggestionIndex.Unlock()
-  return rankSuggestions(query,titles),nil
+  return titles,nil
  }
  suggestionIndex.Unlock()
  filenames,err:=_app.DB.SuggestionFilenames()
@@ -164,7 +170,7 @@ func SuggestTitles(query string)([]suggestedTitle,error){
  suggestionIndex.titles=titles
  suggestionIndex.expire=time.Now().Add(10*time.Minute)
  suggestionIndex.Unlock()
- return rankSuggestions(query,titles),nil
+ return titles,nil
 }
 
 func saveSuggestionSession(userID,chatID int64,titles []suggestedTitle)string {

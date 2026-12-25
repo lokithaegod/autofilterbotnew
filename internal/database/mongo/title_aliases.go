@@ -3,6 +3,8 @@ package mongo
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -49,4 +51,31 @@ func (c *Client) ListTitleAliases(ctx context.Context, after string) ([]TitleAli
 	var rows []TitleAlias
 	err = cursor.All(ctx, &rows)
 	return rows, err
+}
+
+// RelatedTitleAliases also finds joined words and reverse mappings.
+func (c *Client) RelatedTitleAliases(ctx context.Context, title string, targets []string) ([]TitleAlias, error) {
+	letters := strings.Split(strings.ReplaceAll(title, " ", ""), "")
+	for i, ch := range letters {
+		letters[i] = regexp.QuoteMeta(ch)
+	}
+	match := bson.M{"$regex": "^" + strings.Join(letters, " *") + "$"}
+	filter := bson.M{"$or": bson.A{bson.M{"_id": match}, bson.M{"title": match}, bson.M{"title": bson.M{"$in": targets}}}}
+	cur, err := c.db.Collection(titleAliasCollection).Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetLimit(10))
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var rows []TitleAlias
+	err = cur.All(ctx, &rows)
+	return rows, err
+}
+
+// Apply only the change shown to the approving admin.
+func (c *Client) ApproveTitleAlias(ctx context.Context, alias, before, after string) (bool, error) {
+	if before == "" {
+		return c.InsertSuggestedAlias(ctx, alias, after)
+	}
+	res, err := c.db.Collection(titleAliasCollection).UpdateOne(ctx, bson.M{"_id": alias, "title": before}, bson.M{"$set": bson.M{"title": after}})
+	return err == nil && res.ModifiedCount == 1, err
 }

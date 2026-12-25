@@ -25,7 +25,7 @@ type requestView struct {
 	id                     string
 }
 
-var requestAction = regexp.MustCompile(`^rq\|(list|csv|view|check|done|ignore|open|stats|close)\|(1|y|7|30)\|(all|pending|recent|fulfilled|ignored)\|([0-9]{1,6})\|([a-f0-9]{24})?$`)
+var requestAction = regexp.MustCompile(`^rq\|(list|csv|view|alias|pick|edit|approve|cancel|check|done|ignore|open|stats|close)\|(1|y|7|30)\|(all|pending|recent|fulfilled|ignored)\|([0-9]{1,6})\|([a-f0-9]{24})?$`)
 
 func parseRequestView(data string) (requestView, bool) {
 	parts := requestAction.FindStringSubmatch(data)
@@ -94,7 +94,7 @@ func (v requestView) list(r mongo.RequestReport, now time.Time) (string, request
 		if len([]rune(title)) > 37 {
 			title = string([]rune(title)[:36]) + "…"
 		}
-		keys = append(keys, []gotgbot.InlineKeyboardButton{v.btn(fmt.Sprintf("%d. %s · %d", i+1, title, row.Users), "view", row.Item.ID)})
+		keys = append(keys, []gotgbot.InlineKeyboardButton{v.btn(fmt.Sprintf("%d. %s · %d", i+1, title, row.Users), "view", row.Item.ID), v.btn("🔗 Alias", "alias", row.Item.ID)})
 	}
 	var nav []gotgbot.InlineKeyboardButton
 	if v.page > 0 {
@@ -189,7 +189,7 @@ func (v requestView) detail(ctx context.Context, now time.Time) (string, request
 			text += fmt.Sprintf("\n%s · %d / %d", name, count.Users, count.Searches)
 		}
 	}
-	keys := requestKeys{{v.btn("🔍 Check availability", "check", q.ID), v.btn("📊 Statistics", "stats", q.ID)}}
+	keys := requestKeys{{v.btn("🔗 Related aliases", "alias", q.ID), requestGoogle(q)}, {v.btn("🔍 Check availability", "check", q.ID), v.btn("📊 Statistics", "stats", q.ID)}}
 	if q.Status == mongo.Pending {
 		keys = append(keys, []gotgbot.InlineKeyboardButton{v.btn("✅ Mark fulfilled", "done", q.ID), v.btn("Ignore", "ignore", q.ID)})
 	} else {
@@ -262,6 +262,13 @@ func RequestDashboard(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		if err == nil {
 			text, keys = v.list(report, now)
+		}
+	} else if v.action == "alias" {
+		text, keys, err = v.aliasPanel(dbctx, chat)
+	} else if v.action == "pick" || v.action == "edit" || v.action == "approve" || v.action == "cancel" {
+		text, keys, err = v.reviewAlias(dbctx, bot, chat)
+		if err == nil && text == "" {
+			return nil
 		}
 	} else {
 		text, keys, err = v.detail(dbctx, now)

@@ -194,4 +194,117 @@ func TestRequestFlow(t *testing.T) {
 	if ok, e := requestAvailable(ctx, mongo.RequestTitle{Title: "premium fixture", Year: "1995"}); ok || e != nil {
 		t.Fatalf("wrong release match: %v", e)
 	}
+	if err := db.SaveTitleAlias(ctx, "aot", "aakasam lo oka tara"); err != nil {
+		t.Fatal(err)
+	}
+	alias := "aakasamlo oka tara"
+	if err := db.RecordMiss(ctx, mongo.RequestTitle{Title: alias}, 200, today, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	report, err = db.RequestStats(ctx, today, today.AddDate(0, 0, 1), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := requestView{period: "1", filter: "pending", action: "alias"}
+	for _, row := range report.Rows {
+		if row.Item.Title == alias {
+			v.id = row.Item.ID
+		}
+	}
+	text, keys, err := v.aliasPanel(ctx, 200)
+	if err != nil || !strings.Contains(text, "aot → aakasam lo oka tara") {
+		t.Fatal(text, err)
+	}
+	var pick string
+	for _, row := range keys {
+		for _, btn := range row {
+			if btn.Text == "→ aakasam lo oka tara" {
+				pick = btn.CallbackData
+			}
+		}
+	}
+	if pick == "" {
+		t.Fatal("missing joined-title suggestion")
+	}
+	call(200, "private", pick)
+	expect("New · aakasamlo oka tara → aakasam lo oka tara")
+	if name, e := db.FindTitleAlias(ctx, alias); name != "" || e != nil {
+		t.Fatal("saved without approval", e)
+	}
+
+	d := requestDraft{view: v, user: 200, alias: alias, target: "synthetic title"}
+	text, keys, err = d.preview(ctx)
+	if err != nil || !strings.Contains(text, "filters · 1") {
+		t.Fatal(text, err)
+	}
+	call(200, "private", keys[1][1].CallbackData)
+	expect("Cancelled")
+	call(200, "private", keys[0][0].CallbackData)
+	expect(expiredDraft)
+	call(200, "private", v.btn("Edit", "edit", d.save("edit")).CallbackData)
+	prompt := <-calls
+	if !strings.Contains(prompt, editIntro) {
+		t.Fatal(prompt)
+	}
+	reply := &gotgbot.Message{From: &gotgbot.User{Id: 200}, Chat: gotgbot.Chat{Id: 200, Type: "private"}, Text: "synthetic title", ReplyToMessage: &gotgbot.Message{From: &gotgbot.User{Id: bot.Id}, Text: prompt[strings.Index(prompt, editIntro):]}}
+	if e := PrivateLastFile(bot, ext.NewContext(bot, &gotgbot.Update{Message: reply}, nil)); e != nil {
+		t.Fatal(e)
+	}
+	expect("New · " + alias + " → synthetic title")
+	if name, e := db.FindTitleAlias(ctx, alias); name != "" || e != nil {
+		t.Fatal("edit wrote alias", e)
+	}
+	_, keys, err = d.preview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(200, "private", keys[0][0].CallbackData)
+	expect("✅ Saved")
+	if name, e := db.FindTitleAlias(ctx, alias); name != d.target || e != nil {
+		t.Fatal(name, e)
+	}
+	d.target = "premium fixture"
+	text, keys, err = d.preview(ctx)
+	if err != nil || !strings.Contains(text, "Replace · "+alias+" → synthetic title") {
+		t.Fatal(text, err)
+	}
+	if err := db.SaveTitleAlias(ctx, alias, "another decision"); err != nil {
+		t.Fatal(err)
+	}
+	call(200, "private", keys[0][0].CallbackData)
+	expect("Alias has changed")
+	if name, e := db.FindTitleAlias(ctx, alias); name != "another decision" || e != nil {
+		t.Fatal(name, e)
+	}
+}
+
+func TestRequestAliasReview(t *testing.T) {
+	for _, bad := range []string{"alias", "aot|aot", "aot|title|extra", "show s01e01|other", "aot|"} {
+		if _, _, ok := parseAliasPair(bad); ok {
+			t.Fatal(bad)
+		}
+	}
+	d := requestDraft{user: 42, view: requestView{period: "30", filter: "fulfilled", page: 999999}}
+	key := d.save("pick")
+	if _, ok := takeDraft(key, 42, "approve"); ok {
+		t.Fatal("skipped preview")
+	}
+	if _, ok := takeDraft(key, 41, "pick"); ok {
+		t.Fatal("other admin")
+	}
+	if _, ok := takeDraft(key, 42, "pick"); !ok {
+		t.Fatal("owner blocked")
+	}
+	if _, ok := takeDraft(key, 42, "pick"); ok {
+		t.Fatal("replay")
+	}
+	for _, op := range []string{"alias", "pick", "approve", "cancel", "edit"} {
+		data := d.view.btn("", op, key).CallbackData
+		if _, ok := parseRequestView(data); !ok || len(data) > 64 {
+			t.Fatal(data)
+		}
+	}
+	if got := requestGoogle(mongo.RequestTitle{Title: "one & two", Year: "2026", Audio: "tamil"}).Url; got != "https://www.google.com/search?q=one+%26+two+2026+movie+series+alternate+titles" {
+		t.Fatal(got)
+	}
 }

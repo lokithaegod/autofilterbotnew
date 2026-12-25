@@ -23,6 +23,9 @@ func PrivateAutofilter(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.Message == nil || ctx.Message.From == nil || conversation.ActiveListeners.HasMatch(ctx.Message) {
 		return nil
 	}
+	if handled, err := aliasEditReply(bot, ctx.Message); handled {
+		return err
+	}
 	return Autofilter(bot, ctx)
 }
 

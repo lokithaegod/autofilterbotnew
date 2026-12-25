@@ -85,12 +85,8 @@ func ManageTitleAliases(bot *gotgbot.Bot, ctx *ext.Context) error {
 	var err error
 	switch command {
 	case "/addalias":
-		left, right, ok := strings.Cut(arg, "|")
-		alias, title := normalizeTitleAlias(left), normalizeTitleAlias(right)
-		_, aliasSuffix := splitTitleAliasQuery(alias)
-		_, titleSuffix := splitTitleAliasQuery(title)
-		if !ok || strings.Contains(right, "|") || len(alias) < 2 || len(title) < 2 ||
-			len(alias) > 100 || len(title) > 100 || alias == title || aliasSuffix != "" || titleSuffix != "" {
+		alias, title, ok := parseAliasPair(arg)
+		if !ok {
 			reply = "Use /addalias Alternate title | Indexed title. Use the series or movie title without episode or season numbers."
 			break
 		}
