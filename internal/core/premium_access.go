@@ -29,8 +29,8 @@ func premiumSearchKeyboard(result *autofilter.SearchResult, page int, username s
 		title = "🔒 Premium Malayalam Muxed Files"
 	}
 	rows := inlineRows{{action(title, "ignore")}}
-	for i, f := range result.PremiumFiles[page] {
-		rows = append(rows, premiumRow(f, result.ChatID, username, opts, unlocked, result.UniqueId, page, i))
+	for _, f := range result.PremiumFiles[page] {
+		rows = append(rows, premiumRow(f, result.ChatID, username, opts, unlocked))
 	}
 	footer := premiumAwareFooter(result, page)
 	if len(result.Files) > 0 {
