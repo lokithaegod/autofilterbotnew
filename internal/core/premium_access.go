@@ -32,15 +32,19 @@ func premiumSearchKeyboard(result *autofilter.SearchResult, page int, username s
 	for i, f := range result.PremiumFiles[page] {
 		rows = append(rows, premiumRow(f, result.ChatID, username, opts, unlocked, result.UniqueId, page, i))
 	}
-	if len(seriesGroups(result)) > 0 {
-		rows = append(rows, seasonsRow(result.UniqueId))
-	}
+	footer := premiumAwareFooter(result, page)
 	if len(result.Files) > 0 {
-		rows = append(rows, []gotgbot.InlineKeyboardButton{{
-			Text: "📂 Jump to Free Results", CallbackData: fmt.Sprintf("navg|%s_0", result.UniqueId),
-		}})
+		target := fmt.Sprintf("navg|%s_0", result.UniqueId)
+		if len(freeSeriesGroups(result)) > 0 {
+			target = seriesLink(result.UniqueId, -1, 0)
+		}
+		rows = append(rows, []inlineButton{action("📂 Jump to Free Results", target)})
+		// Next crosses the same boundary as Jump on the last premium page.
+		if page+1 == len(result.PremiumFiles) {
+			footer[len(footer)-1].CallbackData = target
+		}
 	}
-	return append(rows, premiumAwareFooter(result, page))
+	return append(rows, footer)
 }
 
 // Premium pages use negative callback indices, keeping the free page
