@@ -22,11 +22,11 @@ import (
 )
 
 func TestRequestFilters(t *testing.T) {
-	lookup := func(s string) string {
+	lookup := func(s string) (string, error) {
 		if s == "interstelar" {
-			return "interstellar"
+			return "interstellar", nil
 		}
-		return ""
+		return "", nil
 	}
 	for _, raw := range []string{"hi", "HELLO", "/start", "t.me/group", "https://example.com", "zzzzzz", "asdfghjkl", "9999999999", "@user", "help"} {
 		if _, ok := requestQuery(raw, parseMovieSearch(raw), lookup); ok {

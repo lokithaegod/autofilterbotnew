@@ -96,16 +96,16 @@ func TestAdminTitleAliasesPreserveSearchSelectors(t *testing.T) {
 			return []string{"release"}, nil
 		}
 		return nil, nil
-	}, func(alias string) string {
+	}, func(alias string) (string, error) {
 		if alias == "crown files" {
-			return "the crown"
+			return "the crown", nil
 		}
-		return ""
+		return "", nil
 	})
 	if err != nil || len(results) != 1 || len(titles) != 1 || titles[0] != "the crown s03e04" {
 		t.Fatalf("alias searched %v and returned %v, %v", titles, results, err)
 	}
-	if got := resolveTitleAlias("Crown Files Season 3", func(string) string { return "the crown" }); got != "the crown season 3" {
+	if got, err := resolveTitleAlias("Crown Files Season 3", func(string) (string, error) { return "the crown", nil }); err != nil || got != "the crown season 3" {
 		t.Fatalf("season suffix lost: %q", got)
 	}
 }
@@ -124,11 +124,11 @@ func TestAdminAliasPriority(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
-			lookup := func(key string) string {
+			lookup := func(key string) (string, error) {
 				if key != "aot" {
 					t.Fatalf("unexpected alias %q", key)
 				}
-				return target
+				return target, nil
 			}
 			regular := func(title string) ([]autofilter.Files, error) {
 				calls = append(calls, title)
@@ -164,7 +164,7 @@ func TestAdminAliasPriority(t *testing.T) {
 
 func TestAdminAliasChangesAndFallback(t *testing.T) {
 	target := "first title"
-	lookup := func(string) string { return target }
+	lookup := func(string) (string, error) { return target, nil }
 	search := func(title string) ([]string, error) {
 		if title == "missing" {
 			return nil, nil
@@ -180,7 +180,7 @@ func TestAdminAliasChangesAndFallback(t *testing.T) {
 			t.Fatalf("alias %q: %v %v", target, got, err)
 		}
 	}
-	if got := titleCandidates("one day", func(string) string { return "1 day" }); !slices.Equal(got, []string{"1 day", "one day"}) {
+	if got, err := titleCandidates("one day", func(string) (string, error) { return "1 day", nil }); err != nil || !slices.Equal(got, []string{"1 day", "one day"}) {
 		t.Fatalf("repeated number variant: %v", got)
 	}
 }

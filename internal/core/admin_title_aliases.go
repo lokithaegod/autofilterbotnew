@@ -30,27 +30,45 @@ func splitTitleAliasQuery(query string) (string, string) {
 	return query, ""
 }
 
-func resolveTitleAlias(query string, lookup func(string) string) string {
+type aliasLookup func(string) (string, error)
+
+func resolveTitleAlias(query string, lookup aliasLookup) (string, error) {
 	title, suffix := splitTitleAliasQuery(query)
-	if title == "" {
-		return ""
+	if title == "" || lookup == nil {
+		return "", nil
 	}
-	if target := lookup(title); target != "" && target != title {
-		return target + suffix
+	target, err := lookup(title)
+	if err != nil {
+		return "", err
 	}
-	return ""
+	if target != "" && target != title {
+		return target + suffix, nil
+	}
+	return "", nil
 }
 
-func lookupTitleAlias(ctx context.Context) func(string) string {
-	return func(alias string) string {
-		lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		title, err := _app.DB.FindTitleAlias(lookupCtx, alias)
-		if err != nil {
-			_app.Log.Warn("title alias lookup failed", zap.Error(err))
-			return ""
+func lookupTitleAlias(ctx context.Context) aliasLookup {
+	return newAliasLookup(ctx, _app.DB.FindTitleAlias)
+}
+
+// Only a successful empty lookup means no mapping. Allow a second read
+// after a transient failure without exceeding the caller's deadline.
+func newAliasLookup(ctx context.Context, find func(context.Context, string) (string, error)) aliasLookup {
+	return func(alias string) (string, error) {
+		var err error
+		for _, budget := range []time.Duration{2 * time.Second, 3 * time.Second} {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			attempt, cancel := context.WithTimeout(ctx, budget)
+			var title string
+			title, err = find(attempt, alias)
+			cancel()
+			if err == nil {
+				return title, nil
+			}
 		}
-		return title
+		return "", err
 	}
 }
 

@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -73,6 +75,12 @@ func HealthHTTP(w http.ResponseWriter, r *http.Request) {
 	status := currentHealth(ctx)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	// Identify the running revision without changing the monitor's response body.
+	if revision := os.Getenv("RENDER_GIT_COMMIT"); len(revision) == 40 {
+		if _, err := hex.DecodeString(revision); err == nil {
+			w.Header().Set("X-Bot-Revision", revision[:12])
+		}
+	}
 	if !status.Healthy() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte("Telegram bot or database not healthy"))
