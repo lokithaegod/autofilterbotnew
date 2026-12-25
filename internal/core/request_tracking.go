@@ -108,17 +108,17 @@ func requestAvailable(ctx context.Context, q mongo.RequestTitle) (bool, error) {
 			return nil, e
 		}
 		defer cur.Close(ctx)
-		return collectSearchFiles(ctx, cur, 1, 1, q.Audio, _app.DB.FindTamilDubCaptionTags, false)
+		rows, err := collectSearchFiles(ctx, cur, 1, 1, q.Audio, _app.DB.FindTamilDubCaptionTags, false)
+		if err != nil || len(rows) > 0 {
+			return rows, err
+		}
+		premium, err := _app.DB.SearchPremiumFiles(ctx, title, q.Year, 500)
+		if err != nil {
+			return nil, err
+		}
+		defer premium.Close(ctx)
+		return collectSearchFiles(ctx, premium, 1, 1, q.Audio, _app.DB.FindTamilDubCaptionTags, false)
 	}, lookupTitleAlias(ctx))
-	if err != nil || len(found) > 0 {
-		return len(found) > 0, err
-	}
-	cur, err := _app.DB.SearchPremiumFiles(ctx, q.Title, q.Year, 500)
-	if err != nil {
-		return false, err
-	}
-	defer cur.Close(ctx)
-	found, err = collectSearchFiles(ctx, cur, 1, 1, q.Audio, _app.DB.FindTamilDubCaptionTags, false)
 	return len(found) > 0, err
 }
 

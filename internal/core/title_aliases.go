@@ -3,38 +3,58 @@ package core
 import (
 	"strings"
 
+	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/Jisin0/autofilterbot/internal/functions"
 )
 
-// Search the original title first. Number-word variants are only consulted
-// when the original yields no results after applying all requested filters.
-func searchTitleVariants[Results ~[]Item, Item any](title string, search func(string) (Results, error), lookup ...func(string) string) (Results, error) {
-	results, err := search(title)
-	if err != nil || len(results) > 0 {
-		return results, err
+// Resolve one admin mapping per search. Do not follow chains or cycles.
+func titleCandidates(title string, lookup func(string) string) []string {
+	var managed string
+	if lookup != nil {
+		managed = resolveTitleAlias(title, lookup)
 	}
-	candidates := alternateTitles(title)
-	if len(lookup) > 0 {
-		if managed := resolveTitleAlias(title, lookup[0]); managed != "" && managed != title {
-			results, err = search(managed)
-			if err != nil || len(results) > 0 {
-				return results, err
-			}
-			for i, candidate := range candidates {
-				if candidate == managed {
-					candidates = append(candidates[:i], candidates[i+1:]...)
-					break
-				}
-			}
+	var candidates []string
+	if managed != "" && managed != title {
+		candidates = append(candidates, managed)
+	}
+	candidates = append(candidates, title)
+	for _, alt := range alternateTitles(title) {
+		if alt != managed && alt != title {
+			candidates = append(candidates, alt)
 		}
 	}
-	for _, candidate := range candidates {
-		results, err = search(candidate)
+	return candidates
+}
+
+func searchTitleVariants[Results ~[]Item, Item any](title string, search func(string) (Results, error), lookup func(string) string) (Results, error) {
+	for _, candidate := range titleCandidates(title, lookup) {
+		results, err := search(candidate)
 		if err != nil || len(results) > 0 {
 			return results, err
 		}
 	}
-	return results, nil
+	return nil, nil
+}
+
+// Keep both sections on the same title, including premium-only matches.
+type titlePages struct {
+	title            string
+	regular, premium []autofilter.Files
+	premiumErr       error
+}
+
+func searchMovieTitles(title string, lookup func(string) string, regular, premium func(string) ([]autofilter.Files, error)) (titlePages, error) {
+	for _, candidate := range titleCandidates(title, lookup) {
+		files, err := regular(candidate)
+		if err != nil {
+			return titlePages{}, err
+		}
+		muxed, premiumErr := premium(candidate)
+		if len(files) > 0 || len(muxed) > 0 || premiumErr != nil {
+			return titlePages{title: candidate, regular: files, premium: muxed, premiumErr: premiumErr}, nil
+		}
+	}
+	return titlePages{title: title}, nil
 }
 
 var numberWords = map[string]string{

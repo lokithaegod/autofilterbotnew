@@ -148,18 +148,18 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	searchContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
-	files, err := searchTitleVariants(search.title, func(title string) ([]autofilter.Files, error) {
+	pages, err := searchMovieTitles(search.title, lookupTitleAlias(searchContext), func(title string) ([]autofilter.Files, error) {
 		cursor, err := _app.DB.SearchMovieCandidates(searchContext, title, search.year, search.audio != "")
 		if err != nil {
 			return nil, err
 		}
 		defer cursor.Close(context.Background())
-		matches, err := audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
-  if err == nil && len(matches) > 0 {
-   search.title = title
-  }
-  return matches, err
- }, lookupTitleAlias(searchContext))
+		return audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
+	}, func(title string) ([]autofilter.Files, error) {
+		candidate := search
+		candidate.title = title
+		return premiumSearchPages(searchContext, candidate, options.GetMaxPerPage())
+	})
 	if err != nil {
 		_app.Log.Warn("autofilter: search files failed", zap.Error(err))
 		return bot.SendMessage(inputMessage.GetChat().Id, "<i>I'm Having Some Database Issues Right Now 😓\nPlease Try Again Later!</i>", &gotgbot.SendMessageOpts{
@@ -170,7 +170,8 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		})
 	}
 
-	premiumPages, premiumErr := premiumSearchPages(searchContext, search, options.GetMaxPerPage())
+	search.title = pages.title
+	files, premiumPages, premiumErr := pages.regular, pages.premium, pages.premiumErr
 	if premiumErr != nil {
 		_app.Log.Warn("premium search unavailable", zap.Error(premiumErr))
 	}
