@@ -28,7 +28,10 @@ func premiumSearchKeyboard(result *autofilter.SearchResult, page int, username s
 	fileRows := result.PremiumFiles[page].Process(result.ChatID, username, premiumButtonOptions{opts})
 	if !unlocked {
 		title = "🔒 Premium Malayalam Muxed Files"
-		for _, row := range fileRows {
+	}
+	for i, row := range fileRows {
+		row[0].Text = result.PremiumFiles[page][i].PremiumButtonText()
+		if !unlocked {
 			row[0].Text = "🔒 " + row[0].Text
 		}
 	}

@@ -49,3 +49,31 @@ func TestLockedPremiumPreviewKeepsSecureDownloadRoute(t *testing.T) {
 		t.Fatal("locked previews must route through the same membership-checked download")
 	}
 }
+
+func TestPremiumEpisodeOrderAndLabels(t *testing.T) {
+	first := testDirectFile("one", "The.Mentalist.S01E01.720p.mkv")
+	second := testDirectFile("two", "@Cine_budd_y.The.Mentalist.S01E02.720p.mkv")
+	second.OriginalFileName = second.FileName
+	second.FileSize = 300 << 20
+	first.FileSize = 351 << 20
+	caption := "Muxed By @Cine_budd_y"
+	second.Caption = &caption
+	pages := []autofilter.Files{
+		{testDirectFile("ten", "Cine budd y The Mentalist S01E10"), second},
+		{testDirectFile("next", "The.Mentalist.S02E01.mkv"), first},
+	}
+	autofilter.SortSearchResults(pages, "Mentalist")
+	result := &autofilter.SearchResult{PremiumFiles: pages}
+	rows := premiumSearchKeyboard(result, 0, "ExampleBot", &config.Config{}, true)
+	for i, want := range []string{"S01E01 · 351.00 MB · The Mentalist", "S01E02 · 300.00 MB · The Mentalist"} {
+		if got := rows[i+1][0].Text; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if pages[1][0].UniqueId != "ten" || pages[1][1].UniqueId != "next" {
+		t.Error("incorrect episode order across pages")
+	}
+	if got := pages[0][1]; got.FileName != second.FileName || got.OriginalFileName != second.OriginalFileName || got.Caption == nil || *got.Caption != "Muxed By @Cine_budd_y" {
+		t.Error("source data changed")
+	}
+}
