@@ -52,7 +52,7 @@ func TestTitleFallbackOrder(t *testing.T) {
 					return autofilter.Files{{}}, nil
 				}
 				return nil, tt.err
-			})
+			}, nil)
 			if !slices.Equal(calls, tt.want) || !errors.Is(err, tt.err) || (len(got) > 0) != (tt.hit != "") {
 				t.Fatalf("calls %v, results %v, error %v", calls, got, err)
 			}
@@ -102,22 +102,85 @@ func TestAdminTitleAliasesPreserveSearchSelectors(t *testing.T) {
 		}
 		return ""
 	})
-	if err != nil || len(results) != 1 || len(titles) != 2 || titles[0] != query.title {
-		t.Fatalf("alias fallback searched %v and returned %v, %v", titles, results, err)
+	if err != nil || len(results) != 1 || len(titles) != 1 || titles[0] != "the crown s03e04" {
+		t.Fatalf("alias searched %v and returned %v, %v", titles, results, err)
 	}
 	if got := resolveTitleAlias("Crown Files Season 3", func(string) string { return "the crown" }); got != "the crown season 3" {
 		t.Fatalf("season suffix lost: %q", got)
 	}
 }
 
-func TestDirectTitleMatchSkipsAdminAliasLookup(t *testing.T) {
-	got, err := searchTitleVariants("crown files", func(string) ([]string, error) {
-		return []string{"direct"}, nil
-	}, func(string) string {
-		t.Fatal("direct results should take precedence over admin aliases")
-		return ""
-	})
-	if err != nil || len(got) != 1 {
-		t.Fatalf("unexpected direct results: %v, %v", got, err)
+func TestAdminAliasPriority(t *testing.T) {
+	const target = "aakasam lo oka tara"
+	for _, tc := range []struct {
+		name             string
+		regular, premium int
+		want             string
+	}{
+		{"both names match", 7, 0, target},
+		{"only premium alias matches", 0, 2, target},
+		{"both sections match", 4, 3, target},
+		{"alias empty", 0, 0, "aot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			lookup := func(key string) string {
+				if key != "aot" {
+					t.Fatalf("unexpected alias %q", key)
+				}
+				return target
+			}
+			regular := func(title string) ([]autofilter.Files, error) {
+				calls = append(calls, title)
+				count := tc.regular
+				if title == "aot" {
+					count = 1
+				}
+				if count == 0 {
+					return nil, nil
+				}
+				return []autofilter.Files{make(autofilter.Files, count)}, nil
+			}
+			premium := func(title string) ([]autofilter.Files, error) {
+				if title != target || tc.premium == 0 {
+					return nil, nil
+				}
+				return []autofilter.Files{make(autofilter.Files, tc.premium)}, nil
+			}
+			got, err := searchMovieTitles("aot", lookup, regular, premium)
+			wantCalls := []string{target}
+			wantCount := tc.regular
+			if tc.want == "aot" {
+				wantCalls = append(wantCalls, "aot")
+				wantCount = 1
+			}
+			if err != nil || got.title != tc.want || !slices.Equal(calls, wantCalls) ||
+				len(slices.Concat(got.regular...)) != wantCount || len(slices.Concat(got.premium...)) != tc.premium {
+				t.Fatalf("got %q, calls %v, error %v", got.title, calls, err)
+			}
+		})
+	}
+}
+
+func TestAdminAliasChangesAndFallback(t *testing.T) {
+	target := "first title"
+	lookup := func(string) string { return target }
+	search := func(title string) ([]string, error) {
+		if title == "missing" {
+			return nil, nil
+		}
+		return []string{title}, nil
+	}
+	for _, tc := range []struct{ saved, want string }{
+		{"first title", "first title"}, {"replacement", "replacement"}, {"missing", "aot"}, {"", "aot"},
+	} {
+		target = tc.saved
+		got, err := searchTitleVariants("aot", search, lookup)
+		if err != nil || !slices.Equal(got, []string{tc.want}) {
+			t.Fatalf("alias %q: %v %v", target, got, err)
+		}
+	}
+	if got := titleCandidates("one day", func(string) string { return "1 day" }); !slices.Equal(got, []string{"1 day", "one day"}) {
+		t.Fatalf("repeated number variant: %v", got)
 	}
 }
