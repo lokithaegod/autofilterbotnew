@@ -14,11 +14,20 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
+// Ignore the channel prefix for sorting and labels only. Indexed names may
+// have spaces in place of the original underscores and punctuation.
+var cineBuddyPrefix = regexp.MustCompile(`(?i)^\s*\[?@?cine[ ._-]*budd[ ._-]*y(?:\]|[ ._-])[ ._-]*`)
+
+func unbrandedName(name string) string {
+	return cineBuddyPrefix.ReplaceAllString(name, "")
+}
+
 // Only render the verified Fringe abbreviation as a readable title.
 // The indexed filename and Telegram file ID remain unchanged.
 var fringeShortName = regexp.MustCompile(`(?i)^fri([._ -]+s[0-9]{1,2}[ ._-]*e[0-9]{1,3}(?:[^a-z0-9]|$))`)
 
 func displayFileName(name string) string {
+	name = unbrandedName(name)
 	if fringeShortName.MatchString(name) {
 		return "Fringe" + name[3:]
 	}
@@ -54,6 +63,28 @@ func (f File) episodeButtonText(text string) string {
 		return text
 	}
 	return code + " · " + text
+}
+
+// PremiumButtonText keeps release details in the delivery caption.
+func (f File) PremiumButtonText() string {
+	name := displayFileName(f.FileName)
+	if name == "" {
+		name = displayFileName(f.OriginalFileName)
+	}
+	loc := seasonEpisodeLabel.FindStringIndex(name)
+	if loc == nil {
+		loc = episodeOnlyLabel.FindStringIndex(name)
+	}
+	if loc != nil {
+		title := strings.Trim(name[:loc[0]], " ._-")
+		if title == "" {
+			title = strings.Trim(name[loc[1]:], " ._-")
+		}
+		if title != "" {
+			name = strings.NewReplacer(".", " ", "_", " ").Replace(title)
+		}
+	}
+	return f.episodeButtonText(functions.FileSizeToString(f.FileSize) + " · " + strings.Join(strings.Fields(name), " "))
 }
 
 type Files []File

@@ -28,7 +28,7 @@ type episodeKey struct {
 }
 
 func parseEpisode(name string) episodeKey {
-	lower := strings.ToLower(name)
+	lower := strings.ToLower(unbrandedName(name))
 	loc := seasonEpisode.FindStringSubmatchIndex(lower)
 	if loc == nil {
 		loc = xEpisode.FindStringSubmatchIndex(lower)
@@ -53,7 +53,7 @@ func parseEpisode(name string) episodeKey {
 		return episodeKey{}
 	}
 	// Only the exact three-letter series code is a verified alias for Fringe.
-	if title == "fri" || title == "cine budd y fri" || title == "cine budd y fringe" {
+	if title == "fri" {
 		title = "fringe"
 	}
 	return episodeKey{title: title, season: season, episode: episode, valid: true}
