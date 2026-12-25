@@ -87,6 +87,9 @@ func TestPremiumPagesLeadToFreeSeasons(t *testing.T) {
 	for _, unlocked := range []bool{false, true} {
 		for page := range r.PremiumFiles {
 			rows := premiumSearchKeyboard(r, page, "ExampleBot", cfg, unlocked)
+			if len(rows) < 2 || len(rows[1]) != 1 || rows[1][0].Url == "" {
+				t.Fatalf("expected one full-width download button on page %d, unlocked=%v", page, unlocked)
+			}
 			if len(rows) != 4 || !strings.Contains(rows[0][0].Text, "Premium Malayalam") || rows[2][0].Text != "📂 Jump to Free Results" || rows[2][0].CallbackData != "series|result|-1|0" {
 				t.Fatal(page, rows)
 			}

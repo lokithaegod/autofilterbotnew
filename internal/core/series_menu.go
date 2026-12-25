@@ -149,13 +149,13 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 	return rows
 }
 
-func premiumRow(f autofilter.File, chat int64, user string, opts autofilter.ProcessFilesOptions, unlocked bool, id string, page, index int) []inlineButton {
+func premiumRow(f autofilter.File, chat int64, user string, opts autofilter.ProcessFilesOptions, unlocked bool) []inlineButton {
 	row := autofilter.Files{f}.Process(chat, user, premiumButtonOptions{opts})[0]
 	row[0].Text = f.PremiumButtonText()
 	if !unlocked {
 		row[0].Text = "🔒 " + row[0].Text
 	}
-	return append(row, action("ℹ️", fmt.Sprintf("muxinfo|%s|%d|%d", id, page, index)))
+	return row
 }
 
 var previewQuality = regexp.MustCompile(`(?i)\b(2160p|1080p|720p|480p|360p|4k)\b`)
