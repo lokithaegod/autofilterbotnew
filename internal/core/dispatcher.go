@@ -59,6 +59,11 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCommand("donate", Donate), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("postdonation", PublishDonation), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("setdonationqr", SetDonationQR), commandHandlerGroup)
+	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"follow","myprofile","mylist"},seriesProfile),commandHandlerGroup)
+	for _,prefix:=range []string{"series|","muxinfo|","followtv|"} {
+		d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(prefix),seriesCallback),callbackQueryGroup)
+	}
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("watch|"),seriesProfile),callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("premiumstats", PremiumStats), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("reportfile|"), ReportFile), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsub", CheckForceSub), commandHandlerGroup)
@@ -89,9 +94,12 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCommand("genlink", GenLink), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("broadcast", Broadcast), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("index", CmdIndex), commandHandlerGroup)
+ d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("xfer|"),ForwardBatchControl),callbackQueryGroup)
+ d.AddHandlerToGroup(exthandlers.NewCommands([]string{"testalias","aliassuggestions","missingepisodes","analytics"},adminInsights),commandHandlerGroup)
+ for _,prefix:=range []string{"insight|","idea|"}{d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(prefix),adminInsights),callbackQueryGroup)}
 	d.AddHandlerToGroup(handlers.NewCommand("forwardfiles", ForwardFiles), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("forwardaccount", ForwardAccount), commandHandlerGroup)
-	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"forwardstatus", "forwardstop"}, ForwardBatchControl), commandHandlerGroup)
+	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"forwardstatus", "forwardstop","forwardpause","forwardresume"}, ForwardBatchControl), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("autoforward", ManageAutoForward), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.All, AutoForwardPost).SetAllowChannel(true), forwardHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("updateindex", AutoIndexLast), commandHandlerGroup)

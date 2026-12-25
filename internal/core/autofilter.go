@@ -145,6 +145,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
         _ = _app.DB.LogSearch(query)
     }
 	search := parseMovieSearch(query)
+	if ctx.Message != nil { recordActivity(fromUser.Id,"search",query,search.audio) }
 	searchContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
@@ -261,6 +262,14 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			unlocked = err == nil && expiry.After(time.Now())
 		}
 		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config, unlocked)
+	}
+
+	if groups:=seriesGroups(result); len(groups)>0 {
+		if len(groups)>1 && groups[0].title==groups[len(groups)-1].title {
+			buttons=seriesKeyboard(result,groups,-1,0,bot.Username,_app.Config,false)
+		} else if len(premiumPages)==0 {
+			buttons=append([][]gotgbot.InlineKeyboardButton{seasonsRow(uniqueId)},buttons...)
+		}
 	}
 
 	text := format.KeyValueFormat(_app.Config.GetResultTemplate(), _app.BasicMessageValues(ctx, map[string]any{"query": resultQuery, "warn": warn}))
