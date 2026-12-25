@@ -170,6 +170,10 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		})
 	}
 
+	resultQuery := query
+	if pages.title != search.title {
+		resultQuery = query + " → " + pages.title
+	}
 	search.title = pages.title
 	files, premiumPages, premiumErr := pages.regular, pages.premium, pages.premiumErr
 	if premiumErr != nil {
@@ -259,7 +263,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config, unlocked)
 	}
 
-	text := format.KeyValueFormat(_app.Config.GetResultTemplate(), _app.BasicMessageValues(ctx, map[string]any{"query": query, "warn": warn}))
+	text := format.KeyValueFormat(_app.Config.GetResultTemplate(), _app.BasicMessageValues(ctx, map[string]any{"query": resultQuery, "warn": warn}))
 
 	msg, err := bot.SendMessage(inputMessage.GetChat().Id, text, &gotgbot.SendMessageOpts{
 		ReplyParameters: &gotgbot.ReplyParameters{

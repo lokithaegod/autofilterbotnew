@@ -17,7 +17,7 @@ import (
 
 var unwantedRequest = regexp.MustCompile(`(?i)^(asdf[a-z]*|qwert[a-z]*|zxcv[a-z]*|abcd[a-z]*|hi+|hey+|hello+|help|start|stop|test|ok+|thanks?|thank you|please|movie[s]?|series|link|file[s]?|send|download|good (morning|evening|night)|[._ ]+)$|https?[:/]|www\.|t\.me/|[@/]|\b[a-z0-9.-]+\.(com|net|org|in)\b|[0-9]{8,}`)
 
-func requestQuery(raw string, s movieSearch, alias func(string) string) (mongo.RequestTitle, bool) {
+func requestQuery(raw string, s movieSearch, alias aliasLookup) (mongo.RequestTitle, bool) {
 	title := normalizeTitleAlias(s.title)
 	if len(title) < 2 || len(title) > 100 || len(strings.Fields(title)) > 15 || unwantedRequest.MatchString(raw) || unwantedRequest.MatchString(title) {
 		return mongo.RequestTitle{}, false
@@ -44,7 +44,9 @@ func requestQuery(raw string, s movieSearch, alias func(string) string) (mongo.R
 	if len(title) > 5 && !strings.ContainsAny(title, "aeiouy 0123456789") {
 		return mongo.RequestTitle{}, false
 	}
-	if alt := resolveTitleAlias(title, alias); alt != "" {
+	if alt, err := resolveTitleAlias(title, alias); err != nil {
+		return mongo.RequestTitle{}, false
+	} else if alt != "" {
 		title = normalizeTitleAlias(alt)
 	}
 	if title == "" {

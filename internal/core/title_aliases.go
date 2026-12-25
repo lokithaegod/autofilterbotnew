@@ -8,10 +8,10 @@ import (
 )
 
 // Resolve one admin mapping per search. Do not follow chains or cycles.
-func titleCandidates(title string, lookup func(string) string) []string {
-	var managed string
-	if lookup != nil {
-		managed = resolveTitleAlias(title, lookup)
+func titleCandidates(title string, lookup aliasLookup) ([]string, error) {
+	managed, err := resolveTitleAlias(title, lookup)
+	if err != nil {
+		return nil, err
 	}
 	var candidates []string
 	if managed != "" && managed != title {
@@ -23,11 +23,15 @@ func titleCandidates(title string, lookup func(string) string) []string {
 			candidates = append(candidates, alt)
 		}
 	}
-	return candidates
+	return candidates, nil
 }
 
-func searchTitleVariants[Results ~[]Item, Item any](title string, search func(string) (Results, error), lookup func(string) string) (Results, error) {
-	for _, candidate := range titleCandidates(title, lookup) {
+func searchTitleVariants[Results ~[]Item, Item any](title string, search func(string) (Results, error), lookup aliasLookup) (Results, error) {
+	candidates, err := titleCandidates(title, lookup)
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range candidates {
 		results, err := search(candidate)
 		if err != nil || len(results) > 0 {
 			return results, err
@@ -43,8 +47,12 @@ type titlePages struct {
 	premiumErr       error
 }
 
-func searchMovieTitles(title string, lookup func(string) string, regular, premium func(string) ([]autofilter.Files, error)) (titlePages, error) {
-	for _, candidate := range titleCandidates(title, lookup) {
+func searchMovieTitles(title string, lookup aliasLookup, regular, premium func(string) ([]autofilter.Files, error)) (titlePages, error) {
+	candidates, err := titleCandidates(title, lookup)
+	if err != nil {
+		return titlePages{}, err
+	}
+	for _, candidate := range candidates {
 		files, err := regular(candidate)
 		if err != nil {
 			return titlePages{}, err
