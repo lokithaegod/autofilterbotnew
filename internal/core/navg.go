@@ -83,7 +83,7 @@ func Navigate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if !hasEpisodes(files) {
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: "🎬 Movie cards", CallbackData: cardsCallback(r.UniqueId, 0)}})
 	}
-	if len(seriesGroups(r)) > 0 {
+	if len(freeSeriesGroups(r)) > 0 {
 		buttons = append(buttons, seasonsRow(r.UniqueId))
 	}
 	buttons = append(buttons, headerRow(r.UniqueId, pageIndex))

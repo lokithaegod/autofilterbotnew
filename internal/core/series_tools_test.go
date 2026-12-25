@@ -27,22 +27,22 @@ func TestSeasonMenuAcrossSections(t *testing.T) {
 		t.Fatal("cannot assume season end")
 	}
 	cfg := &config.Config{}
-	home := seriesKeyboard(r, groups, -1, 0, "ExampleBot", cfg, false)
+	home := seriesKeyboard(r, -1, 0, "ExampleBot", cfg)
 	if len(home) != 5 || !strings.Contains(home[0][0].Text, "2 episodes") {
 		t.Fatal(home)
 	}
-	rows := seriesKeyboard(r, groups, 0, 0, "ExampleBot", cfg, false)
-	if !strings.HasPrefix(rows[2][0].Text, "🔒") || rows[2][1].CallbackData != "muxinfo|123456789012345|0|0" || rows[2][0].Url != premiumSearchKeyboard(r, 0, "ExampleBot", cfg, true)[1][0].Url {
+	rows := seriesKeyboard(r, 0, 0, "ExampleBot", cfg)
+	if len(rows) != 7 || !strings.Contains(rows[1][0].Text, "S01E01") || !strings.Contains(rows[2][0].Text, "S01E03") || len(rows[2]) != 1 {
 		t.Fatal(rows)
 	}
-	if seriesKeyboard(r, groups, 2, 0, "ExampleBot", cfg, true) != nil || seriesKeyboard(r, groups, 0, 999999, "ExampleBot", cfg, true) != nil {
+	if seriesKeyboard(r, 2, 0, "ExampleBot", cfg) != nil || seriesKeyboard(r, 0, 999999, "ExampleBot", cfg) != nil {
 		t.Fatal("bad page accepted")
 	}
 	if info := premiumInfo(r.PremiumFiles[0][0]); !strings.Contains(info, "720p") || !strings.Contains(info, "S01E03") || strings.Contains(info, "@Cine") {
 		t.Fatal(info)
 	}
 	r.ChatID = -100
-	for _, row := range seriesKeyboard(r, groups, 0, 0, "ExampleBot", cfg, false) {
+	for _, row := range seriesKeyboard(r, 0, 0, "ExampleBot", cfg) {
 		for _, btn := range row {
 			if strings.HasPrefix(btn.CallbackData, "followtv") || len(btn.CallbackData) > 64 {
 				t.Fatal(btn)

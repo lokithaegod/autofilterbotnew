@@ -1,13 +1,11 @@
 package core
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/Jisin0/autofilterbot/internal/captiontags"
@@ -33,10 +31,8 @@ type seasonKey struct {
 	number int
 }
 type seasonEntry struct {
-	file        autofilter.File
-	episode     int
-	premium     bool
-	page, index int
+	file    autofilter.File
+	episode int
 }
 type seasonGroup struct {
 	seasonKey
@@ -44,12 +40,17 @@ type seasonGroup struct {
 	episodes map[int]bool
 }
 
+// Only admin reports and episode alerts combine both sections.
+func freeSeriesGroups(r *autofilter.SearchResult) []seasonGroup {
+	return seriesGroups(&autofilter.SearchResult{Files: r.Files})
+}
+
 func seriesGroups(r *autofilter.SearchResult) []seasonGroup {
 	var out []seasonGroup
 	idx := map[seasonKey]int{}
-	for section, pages := range [][]autofilter.Files{r.PremiumFiles, r.Files} {
-		for p, page := range pages {
-			for i, f := range page {
+	for _, pages := range [][]autofilter.Files{r.PremiumFiles, r.Files} {
+		for _, page := range pages {
+			for _, f := range page {
 				if !canHaveMovieAudio(f.File) || isSubtitleFile(f.FileName) {
 					continue
 				}
@@ -64,7 +65,7 @@ func seriesGroups(r *autofilter.SearchResult) []seasonGroup {
 					idx[key] = j
 					out = append(out, seasonGroup{seasonKey: key, episodes: map[int]bool{}})
 				}
-				out[j].entries = append(out[j].entries, seasonEntry{f, e, section == 0, p, i})
+				out[j].entries = append(out[j].entries, seasonEntry{f, e})
 				out[j].episodes[e] = true
 			}
 		}
@@ -89,7 +90,8 @@ func seasonsRow(id string) []inlineButton {
 	return []inlineButton{action("📺 Seasons", seriesLink(id, -1, 0))}
 }
 
-func seriesKeyboard(r *autofilter.SearchResult, groups []seasonGroup, group, page int, username string, opts autofilter.ProcessFilesOptions, unlocked bool) inlineRows {
+func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string, opts autofilter.ProcessFilesOptions) inlineRows {
+	groups := freeSeriesGroups(r)
 	if group < -1 || group >= len(groups) || page < 0 {
 		return nil
 	}
@@ -110,21 +112,16 @@ func seriesKeyboard(r *autofilter.SearchResult, groups []seasonGroup, group, pag
 		if group < 0 {
 			g := groups[i]
 			label := fmt.Sprintf("Season %02d · %d episodes", g.number, len(g.episodes))
+			if len(g.episodes) == 1 {
+				label = fmt.Sprintf("Season %02d · 1 episode", g.number)
+			}
 			if groups[0].title != groups[len(groups)-1].title {
 				label = shortText(g.title, 25) + " · " + label
 			}
 			rows = append(rows, []inlineButton{action(label, seriesLink(r.UniqueId, i, 0))})
 		} else {
 			item := groups[group].entries[i]
-			if item.premium {
-				row := premiumRow(item.file, r.ChatID, username, opts, unlocked, r.UniqueId, item.page, item.index)
-				if unlocked {
-					row[0].Text = "⭐ " + row[0].Text
-				}
-				rows = append(rows, row)
-			} else {
-				rows = append(rows, autofilter.Files{item.file}.Process(r.ChatID, username, opts)...)
-			}
+			rows = append(rows, autofilter.Files{item.file}.Process(r.ChatID, username, opts)...)
 		}
 	}
 	var nav []inlineButton
@@ -199,7 +196,7 @@ func seriesCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return alert("Invalid selection.")
 	}
 	if a[0] == "followtv" {
-		groups := seriesGroups(r)
+		groups := freeSeriesGroups(r)
 		if i < 0 || i >= len(groups) || c.Message.GetChat().Type != "private" {
 			return alert("Follow in private chat.")
 		}
@@ -219,14 +216,7 @@ func seriesCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		return alert(premiumInfo(r.PremiumFiles[i][j]))
 	}
-	unlocked := false
-	if len(r.PremiumFiles) > 0 && c.Message.GetChat().Type == "private" {
-		work, cancel := context.WithTimeout(_app.Ctx, 4*time.Second)
-		defer cancel()
-		expiry, err := _app.DB.PremiumExpiry(work, c.From.Id)
-		unlocked = err == nil && expiry.After(time.Now())
-	}
-	rows := seriesKeyboard(r, seriesGroups(r), i, j, bot.Username, _app.Config, unlocked)
+	rows := seriesKeyboard(r, i, j, bot.Username, _app.Config)
 	if rows == nil {
 		return alert("Page unavailable.")
 	}

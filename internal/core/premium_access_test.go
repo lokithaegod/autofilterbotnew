@@ -77,3 +77,40 @@ func TestPremiumEpisodeOrderAndLabels(t *testing.T) {
 		t.Error("source data changed")
 	}
 }
+
+func TestPremiumPagesLeadToFreeSeasons(t *testing.T) {
+	f := testDirectFile
+	r := &autofilter.SearchResult{UniqueId: "result", ChatID: 7, FromUser: 7,
+		PremiumFiles: []autofilter.Files{{f("p1", "Show.S01E02.mkv")}, {f("p2", "Show.S03E01.mkv")}, {f("p3", "Show.S04E01.mkv")}},
+		Files:        []autofilter.Files{{f("b", "Show.S02E03.mkv")}, {f("a", "Show.S01E01.mkv")}}}
+	cfg := &config.Config{}
+	for _, unlocked := range []bool{false, true} {
+		for page := range r.PremiumFiles {
+			rows := premiumSearchKeyboard(r, page, "ExampleBot", cfg, unlocked)
+			if len(rows) != 4 || !strings.Contains(rows[0][0].Text, "Premium Malayalam") || rows[2][0].Text != "📂 Jump to Free Results" || rows[2][0].CallbackData != "series|result|-1|0" {
+				t.Fatal(page, rows)
+			}
+			next := rows[3][len(rows[3])-1].CallbackData
+			if want := []string{"navg|result_-2", "navg|result_-3", "series|result|-1|0"}[page]; next != want {
+				t.Fatal(page, next)
+			}
+		}
+	}
+	home := seriesKeyboard(r, -1, 0, "ExampleBot", cfg)
+	if len(home) != 5 || home[0][0].Text != "Season 01 · 1 episode" || !strings.HasPrefix(home[1][0].Text, "Season 02") || home[3][0].CallbackData != "navg|result_-1" || home[4][0].CallbackData != "navg|result_0" {
+		t.Fatal(home)
+	}
+	if len(freeSeriesGroups(r)) != 2 || len(seriesGroups(r)) != 4 {
+		t.Fatal("free menu and alerts must use different inventories")
+	}
+	r.Files = []autofilter.Files{{f("movie", "Movie.2026.mkv")}}
+	rows := premiumSearchKeyboard(r, 2, "ExampleBot", cfg, true)
+	if rows[2][0].CallbackData != "navg|result_0" || rows[3][2].CallbackData != "navg|result_0" {
+		t.Fatal(rows)
+	}
+	r.Files = nil
+	rows = premiumSearchKeyboard(r, 2, "ExampleBot", cfg, false)
+	if len(rows) != 3 || len(rows[2]) != 2 || seriesKeyboard(r, -1, 0, "ExampleBot", cfg) != nil {
+		t.Fatal(rows)
+	}
+}
