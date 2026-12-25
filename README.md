@@ -62,6 +62,8 @@ Commands depend on the chat and the account's permissions. Run private admin too
 
 ### Common workflows
 
+- **Review a requested title** in a private admin chat. Open `/requests` and tap **Alias** beside a title. Suggestions come from saved aliases and the cached filename sample. **Google** opens a search for the title and year when tapped. Pick a suggestion or use **Add / Edit** and reply with the indexed title or `alternate name | indexed title`. Review the file count with the request filters. Only **Approve** saves the global mapping. A zero-match warning lets you save for a future upload. Review buttons expire after 15 minutes or on restart. Use **Check availability** on the request to check fulfillment separately.
+
 - **Search by title, year, and audio** with `/find Hunger Games year:2023 lang:tam`.
 - **Manage an exact indexed file** with `/deletefile <original-post-link>`. The command opens the indexed record and asks for confirmation before deleting it.
 - **Copy a range** with `/forwardfiles <destination> <first-post-link> <last-post-link>`. Use `/forwardfiles <destination> all <latest-post-link>` to copy from the start of the source channel through the linked post.
