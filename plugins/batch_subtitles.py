@@ -25,7 +25,7 @@ from helpers import operations as ops
 from helpers.job_sync import prepare, ReviewRequired
 from uuid import uuid4
 from helpers.mux_caption import mux_caption
-from helpers.output_name import suggested_name
+from helpers.output_name import EPISODE, EPISODE_RANGE, episode_markers, suggested_name
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, subtitle_preview
 from helpers.telegram_flood import paced_send, retry_flood_wait
 from helpers.utils import UserSettings
@@ -33,9 +33,7 @@ from helpers.track_presets import presets
 
 
 logger = logging.getLogger(__name__)
-EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
 EPISODE_ONLY = re.compile(r"(?i)(?<![a-z0-9])e(\d{1,4})(?![a-z0-9])")
-EPISODE_RANGE = re.compile(r"(?i)e\d{1,4}(?:[ ._]*-?[ ._]*e\d|[ ._]*-\d{1,4}(?![a-z0-9]))")
 batches = {}
 
 
@@ -123,7 +121,7 @@ async def collect_batch_file(message):
 
 
 def assume_season_one(name):
-    if EPISODE.search(name) or EPISODE_RANGE.search(name):
+    if EPISODE.search(episode_markers(name)) or EPISODE_RANGE.search(name):
         return name
     matches = list(EPISODE_ONLY.finditer(name))
     if len(matches) != 1:
@@ -134,7 +132,7 @@ def assume_season_one(name):
 
 def batch_media_key(name, subtitle=False):
     normalized = assume_season_one(name)
-    if normalized == name and not EPISODE.search(name) and EPISODE_ONLY.search(name):
+    if normalized == name and not EPISODE.search(episode_markers(name)) and EPISODE_ONLY.search(name):
         return None
     return media_key(normalized, subtitle, allow_yearless=True)
 
@@ -143,14 +141,15 @@ def match_episodes(files, aliases=None):
     eligible, issues = [], []
     for item in files:
         name = item[1]
-        if len(EPISODE.findall(assume_season_one(name))) != 1 or EPISODE_RANGE.search(name):
+        normalized = episode_markers(assume_season_one(name))
+        if len(EPISODE.findall(normalized)) != 1 or EPISODE_RANGE.search(normalized):
             issues.append(f"Missing or ambiguous episode number · {name[:140]}")
             continue
         eligible.append(item)
     pairs, unmatched = match_direct_files(eligible, aliases or {})
     labeled = []
     for _, video, subtitle in pairs:
-        season, episode = map(int, EPISODE.search(assume_season_one(video[1])).groups())
+        season, episode = map(int, EPISODE.search(episode_markers(assume_season_one(video[1]))).groups())
         labeled.append(((season, episode), video, subtitle))
     labeled.sort(key=lambda pair: pair[0])
     return [(f"S{s:02d}E{e:02d}", v, sub) for (s, e), v, sub in labeled], issues + unmatched
@@ -188,7 +187,7 @@ def match_private_batch(files):
     episodes, movies = [], []
     for item in files:
         name = item[1]
-        (episodes if EPISODE.search(name) or EPISODE_ONLY.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
+        (episodes if EPISODE.search(episode_markers(name)) or EPISODE_ONLY.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
     aliases = load_title_aliases("trymoviesgsllery")
     episode_pairs, episode_issues = match_episodes(episodes, aliases)
     movie_pairs, movie_issues = match_direct_files(movies, aliases)
@@ -313,7 +312,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
 
     progress_status = SimpleNamespace(edit=edit_batch_progress)
     for position, (episode, video, subtitle) in enumerate(pairs, 1):
-        label = f"{episode} ({position}/{len(pairs)})"
+        label = f"{display_filename(episode)} ({position}/{len(pairs)})"
         try:
             video = await refresh_item(client, uid, fingerprint(video), False)
             subtitle = await refresh_item(client, uid, fingerprint(subtitle), True)
@@ -529,6 +528,11 @@ async def choose_sample_file(batch, message, page):
     await batch_prompt(batch, message, "sample_file", "Choose a video version for the 30-second sample.", buttons)
 
 
+def display_filename(name):
+    # Keep the source fingerprint intact for Telegram refresh and recovery.
+    return re.sub(r"(?i)(\.(?:mkv|mp4|webm|avi|mov|m4v|srt|ass|ssa|vtt))\1+$", r"\1", name)
+
+
 def private_review(batch, automatic):
     videos, subtitles, blocked = {}, {}, []
     for item in batch.files.values():
@@ -537,7 +541,7 @@ def private_review(batch, automatic):
             blocked.append(f"Over 2 GB · {name[:180]}")
             continue
         target = subtitles if is_subtitle else videos
-        target[message.id] = {"name": name, "item": item}
+        target[message.id] = {"name": display_filename(name), "item": item}
     for index, (episode, video, _) in enumerate(automatic):
         if video[0].id in videos:
             videos[video[0].id].update(order=index, label=episode)

@@ -49,16 +49,48 @@ async def check_video(path):
         raise MuxIntegrityError("FFprobe found no video track. Check the original file.")
 
 
-async def probe_media(path):
+async def probe_media(path, *, deep=False):
     try:
         data = await media_command(
             "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
+            *(("-probesize", "32000000", "-analyzeduration", "30000000") if deep else ()),
             str(path), timeout=45,
         )
-        return json.loads(data)
+        info = json.loads(data)
     except (ValueError, OSError, TimeoutError) as exc:
         raise MuxIntegrityError("FFprobe could not read the file. Check for a damaged or unsupported source.") from exc
+    return info
 
+
+def _mux_layout(info):
+    streams = info.get("streams") if isinstance(info, dict) else None
+    if not isinstance(streams, list) or not streams:
+        raise MuxIntegrityError("FFprobe returned no streams.")
+    layout = set()
+    for stream in streams:
+        if not isinstance(stream, dict) or not stream.get("codec_type") or not isinstance(stream.get("index"), int):
+            raise MuxIntegrityError("FFprobe returned incomplete track metadata.")
+        if stream["codec_type"] in ("audio", "subtitle", "video"):
+            layout.add((stream["index"], stream["codec_type"]))
+    return layout
+
+
+async def probe_mux_input(path):
+    """Retry missing codec metadata locally, without re-downloading the video."""
+    info = await probe_media(path)
+    layout = _mux_layout(info)
+    for deep in (False, True):
+        missing = next((s for s in info["streams"] if s["codec_type"] in ("audio", "subtitle")
+                        and s.get("codec_name") in (None, "", "unknown")), None)
+        if missing is None:
+            return info
+        if deep:
+            raise MuxIntegrityError(
+                f"Unknown {missing['codec_type']} codec on track {missing['index']}. No tracks were dropped."
+            )
+        info = await probe_media(path, deep=True)
+        if not layout.issubset(_mux_layout(info)):
+            raise MuxIntegrityError("Track layout changed between FFprobe scans.")
 
 
 def video_duration(metadata, video):

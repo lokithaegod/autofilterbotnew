@@ -19,6 +19,9 @@ with patch.dict(sys.modules, {k:MagicMock() for k in (
     from helpers.highlights import highlights
     from helpers.destination import matches
     from helpers.output_name import suggested_name
+    from helpers.mux_integrity import probe_mux_input
+    from helpers.track_manager import TrackPlan
+    import helpers.subtitle_preview as preview_module
     from helpers import job_sync as jobs
     from helpers import media_cleanup as cleanup
     from helpers.ffmpeg_helper import MergeAudio, probe_media
@@ -28,6 +31,80 @@ with patch.dict(sys.modules, {k:MagicMock() for k in (
 
 
 class Safety(unittest.IsolatedAsyncioTestCase):
+    def test_episode_first_all_routes(self):
+        title = "Through.The.Darkness"
+        video = f"S01E04.{title}.2022.720p.x265.WEB-DL.mkv.mkv"
+        sub = f"S01E04.{title}.2022.TeamGoat.Malayalam.srt.srt"
+        second = f"{title}.2022.1x04.1080p.mkv"
+        self.assertEqual(batch.batch_media_key("TeamGoat." + sub, True), "through the darkness:s1e4")
+        msg = NS(video=NS(file_size=123))
+        items = [(msg, video, False), (msg, second, False), (msg, sub, True)]
+        with patch.object(batch, "load_title_aliases", return_value={}):
+            for match in (batch.match_private_batch, batch.match_direct_files):
+                pairs, issues = match(items)
+                self.assertEqual(issues, [])
+                self.assertEqual([p[2] for p in pairs], [items[2]] * 2)
+        posts = [dict(message_id=i, name=n, subtitle=s, state="pending",
+                      key=channel.media_key(n, s, allow_yearless=True))
+                 for i, (_, n, s) in enumerate(items)]
+        with patch.object(channel, "load_title_aliases", return_value={}), \
+             patch.object(channel, "existing_video", return_value=None):
+            pairs, skipped = channel.match_range(posts)
+            self.assertEqual(skipped, [])
+            self.assertEqual(len(pairs), 2)
+        for marker in ("S1E4", "Season 1 Episode 4", "[S01E04]", "1x04"):
+            name = f"{marker}.{title}.TeamGoat.Malayalam.srt"
+            self.assertEqual(batch.batch_media_key(name, True), "through the darkness:s1e4")
+            self.assertEqual(batch.assume_season_one(name), name)
+        self.assertEqual(batch.batch_media_key(f"{title}.720p.S1E4.mkv"), "through the darkness:s1e4")
+
+    def test_episode_guardrails(self):
+        name = "[S03E01] SPARTACUS.War of the Damned.720p.Bluray.HEVC.Mkv.mkv"
+        output = suggested_name(name)
+        self.assertEqual(output, "@Cine_budd_y.S03E01.SPARTACUS.War.of.the.Damned.720p.Bluray.HEVC.mkv")
+        self.assertEqual(batch.display_filename("Show.srt.srt"), "Show.srt")
+        self.assertEqual(batch.display_filename(name), name[:-4])
+        self.assertEqual(suggested_name(output), output)
+        self.assertTrue(matches(name, 1, output, 10000001))
+        self.assertFalse(matches(name, 1, output.replace("E01", "E02"), 1))
+        self.assertEqual(channel.media_key(name), "spartacus war of the damned:s3e1")
+        for bad in ("S01E04-E05.Show", "Show.1x04-05", "S01E04.S01E05.Show",
+                    "S01E04.720p", "S01E04.TeamGoat.Malayalam", "Show.S01E04E05"):
+            self.assertIsNone(batch.batch_media_key(bad+".mkv"), bad)
+        self.assertEqual(channel.media_key("Movie.2022.1920x1080.mkv"), "movie:2022")
+        msg = NS(video=NS(file_size=100))
+        for sub in ("Other.S01E04", "Show.S02E04", "Show.S01E05", "Show.S01E04.Extended"):
+            pairs, _ = batch.match_direct_files([(msg, "S01E04.Show.mkv", False),
+                                                 (msg, sub+".srt", True)], {})
+            self.assertFalse(pairs)
+
+    async def test_missing_codec(self):
+        for kind in ("audio", "subtitle"):
+            stream = dict(index=1, codec_type=kind)
+            with self.assertRaisesRegex(ValueError, kind):
+                TrackPlan.build({"streams":[stream]}, [])
+        partial = b'{"streams":[{"index":1,"codec_type":"audio"}]}'
+        complete = b'{"streams":[{"index":1,"codec_type":"audio","codec_name":"aac"}]}'
+        probe = AsyncMock(side_effect=[partial, complete])
+        with patch.dict(probe_media.__globals__, media_command=probe):
+            plan = TrackPlan.build(await probe_mux_input("video.mkv"), [])
+        self.assertEqual(plan.tracks[0].codec, "aac")
+        self.assertIn("-probesize", probe.await_args.args)
+        self.assertEqual(probe.await_count, 2)
+        self.assertEqual(TrackPlan.build({"streams":[dict(index=2, codec_type="attachment")]}, []).tracks, [])
+
+        with patch.dict(probe_media.__globals__, media_command=AsyncMock(side_effect=[
+                partial, b'{"streams":[{"index":0,"codec_type":"video"}]}'])):
+            with self.assertRaisesRegex(batch.MuxIntegrityError, "layout"):
+                await probe_mux_input("video.mkv")
+
+    async def test_missing_probe_fields(self):
+        for raw in (b'{}', b'{"streams":[{"index":0}]}',
+                    b'{"streams":[{"index":1,"codec_type":"audio"}]}'):
+            with patch.dict(probe_media.__globals__, media_command=AsyncMock(return_value=raw)):
+                with self.assertRaises(batch.MuxIntegrityError):
+                    await probe_mux_input("missing.mkv")
+
     def test_identity_and_names(self):
         self.assertFalse(matches("മാല.2020.mkv",100,"മൂല.2020.mkv",100))
         self.assertTrue(matches("മാല.2020.mkv",100,"മാല.2020.mkv",10000100))
@@ -96,6 +173,32 @@ class Safety(unittest.IsolatedAsyncioTestCase):
             m.from_user.id = 10
             await controls.queue(None,m,["retry","7"])
             self.assertEqual(posts.update_one.call_args.args[0]["state"],"failed")
+
+    async def test_batch_codec_retry_real_mux(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            video = str(Path(tmp) / "source.mkv")
+            sub = str(Path(tmp) / "mal.srt")
+            output = str(Path(tmp) / suggested_name("[S03E02] SPARTACUS.720p.Mkv.mkv"))
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "color=size=160x90:rate=10", "-f", "lavfi", "-i", "sine",
+                            "-t", "6", "-c:v", "libx264", "-threads", "1", "-c:a", "aac", video], check=True)
+            Path(sub).write_text("1\n00:00:01,000 --> 00:00:02,000\nമലയാളം\n")
+            command = probe_media.__globals__["media_command"]
+            async def incomplete(*args, **kwargs):
+                data = await command(*args, **kwargs)
+                if args[0] == "ffprobe" and args[-1] == video and "-probesize" not in args:
+                    info = json.loads(data)
+                    del info["streams"][1]["codec_name"]
+                    return json.dumps(info).encode()
+                return data
+            with patch.dict(sys.modules, {"helpers.subtitle_preview": preview_module}), \
+                 patch.dict(probe_media.__globals__, media_command=incomplete):
+                await batch.MergeSubNew(video, sub, 7, [video, sub], output_path=output, brand_batch=True)
+            streams = (await probe_media(output))["streams"]
+            self.assertEqual([s["codec_name"] for s in streams], ["h264", "aac", "subrip"])
+            self.assertEqual(streams[-1]["tags"]["language"], "mal")
+            self.assertIn("S03E02", output)
 
     async def test_media(self):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):

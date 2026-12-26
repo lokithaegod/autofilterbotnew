@@ -15,6 +15,23 @@ TECHNICAL_TAGS = re.compile(
 )
 
 
+EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
+_ALT_EPISODE = re.compile(
+    r"(?i)(?<![a-z0-9])(?:season[ ._-]*(\d{1,3})[ ._-]*episode[ ._-]*(\d{1,4})"
+    r"|(\d{1,2})x(?!26[45]\b)(\d{1,3}))(?![a-z0-9])"
+)
+EPISODE_RANGE = re.compile(r"(?i)e\d{1,4}(?:[ ._]*-?[ ._]*e\d|[ ._]*-[ ._]*\d{1,4}(?![a-z0-9]))")
+
+
+def episode_markers(name):
+    def alternate(match):
+        return f"S{int(match[1] or match[3]):02d}E{int(match[2] or match[4]):02d}"
+
+    name = _ALT_EPISODE.sub(alternate, name)
+    # Unwrap episode labels before the generic bracketed release group cleanup.
+    return re.sub(r"(?i)\[\s*(s\d{1,3}[ ._-]*e\d{1,4}[^\]]*)\]", r".\1.", name)
+
+
 def output_name(name, extension="mkv"):
     safe = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', ".", name.strip())
     stem = MEDIA_SUFFIXES.sub("", safe).strip(" .")
@@ -47,8 +64,9 @@ def _keep_possible_title(match):
     return "."
 
 
-def strip_release_prefix(stem):
+def strip_release_prefix(stem, *, episode_title=False):
     """Normalize channel tags identically for naming, pairing and duplicate checks."""
+    stem = episode_markers(stem).strip(" ._-")
     original = stem
     stem = re.sub(r"(?i)(?<!\w)@[a-z0-9]+_(?=(?:the|a|an)[._ -])", ".", stem)
     stem = _HANDLE.sub(".", stem).strip(" ._-")
@@ -59,11 +77,17 @@ def strip_release_prefix(stem):
     stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
     while stem:
         rest = _PREFIX.sub("", stem)
-        if rest == stem or not rest or _SCOPE.match(rest) or RELEASE_DETAILS.match(rest):
+        if rest == stem or not rest or RELEASE_DETAILS.match(rest):
+            break
+        # Keep real titles such as Team.Goat.1990. An episode-first release
+        # may still have a provider prefix before its marker and series name.
+        marker = EPISODE.match(rest)
+        if _SCOPE.match(rest) and (not marker or not rest[marker.end():].strip(" ._-")
+                                   or RELEASE_DETAILS.match(rest[marker.end():].strip(" ._-"))):
             break
         stem = rest
     # Only treat unmarked trailing words as tags after a year or episode.
-    if re.search(r"(?i)[. _-](?:19\d\d|20\d\d|s\d+e\d+)[. _-]", stem):
+    if episode_title or re.search(r"(?i)[. _-](?:19\d\d|20\d\d|s\d+e\d+)[. _-]", stem):
         while match := _SUFFIX.search(stem):
             stem = stem[:match.start()]
     return stem
@@ -71,10 +95,13 @@ def strip_release_prefix(stem):
 
 def suggested_name(source_name, extension="mkv"):
     stem = MEDIA_SUFFIXES.sub("", source_name.strip())
-    stem = re.sub(r"(?i)^(?:\s*\[[^\]]+\][. _-]*)+", "", stem)
     stem = strip_release_prefix(stem)
     detail = RELEASE_DETAILS.search(stem)
     title = stem[:detail.start()] if detail else stem
+    # A marker after resolution/codec tags still belongs in the output.
+    if detail:
+        for marker in EPISODE.finditer(stem, detail.start()):
+            title += "." + marker.group()
     title = re.sub(r"[\s_.]+", ".", title).strip(" ._-")
     tags = TECHNICAL_TAGS.findall(stem[detail.start():]) if detail else []
     parts = [CHANNEL, title or "Video", *tags]

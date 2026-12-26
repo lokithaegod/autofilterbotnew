@@ -12,7 +12,7 @@ from __init__ import LOGGER
 from helpers.utils import get_path_size
 from helpers.display_progress import stage_progress
 from helpers.subtitle_preview import media_command, media_duration
-from helpers.mux_integrity import MuxIntegrityError, probe_media, validate_mux
+from helpers.mux_integrity import MuxIntegrityError, probe_media, probe_mux_input, validate_mux
 from helpers.track_manager import TrackPlan
 
 
@@ -73,12 +73,12 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
     inputs = [arg for path in file_list for arg in ("-i", path)]
     muxcmd = ["-map", "0:v:0", "-map", "0:a?", "-c", "copy"]
-    original = await probe_media(filePath)
+    original = await probe_mux_input(filePath)
     output = os.fspath(output_path) if output_path is not None else f"downloads/{user_id}/[@yashoswalyo]_softmuxed_video.mkv"
     plan = None
     expected_audio = None
     if brand_batch or track_preset is not None:
-        uploads = [await probe_media(path) for path in file_list[1:]]
+        uploads = [await probe_mux_input(path) for path in file_list[1:]]
         plan = TrackPlan.build(original, uploads)
         if track_preset is not None and track_preset != "option_c":
             plan.apply(track_preset)
@@ -97,7 +97,7 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
         expected_subtitles = []
         sub_track = 0
         for input_index, path in enumerate(file_list[1:], 1):
-            for stream in (await probe_media(path))["streams"]:
+            for stream in (await probe_mux_input(path))["streams"]:
                 if stream["codec_type"] != "subtitle":
                     continue
                 muxcmd += [

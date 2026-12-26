@@ -2,7 +2,6 @@ import asyncio
 import logging
 import unicodedata
 import re
-from pathlib import Path
 from difflib import SequenceMatcher
 
 from PIL import Image
@@ -10,13 +9,12 @@ from pyrogram.errors import FloodWait, RPCError
 
 from config import Config
 from helpers.database import Database, getUserMergeSettings
-from helpers.output_name import MEDIA_SUFFIXES, RELEASE_DETAILS, strip_release_prefix
+from helpers.output_name import EPISODE, EPISODE_RANGE, MEDIA_SUFFIXES, RELEASE_DETAILS, strip_release_prefix
 
 
 DESTINATION_CHANNEL_ID = -1001639304104
 MAX_FILE_BYTES = 2_000_000_000
 logger = logging.getLogger(__name__)
-EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)")
 YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
 MOVIE_TITLE_ALIASES = {
@@ -45,18 +43,27 @@ def normalize_title(title):
 
 
 def media_key(name, subtitle=False, *, allow_yearless=False):
-    stem = Path(name).stem if subtitle else MEDIA_SUFFIXES.sub("", name)
-    stem = re.sub(r"^(?:\[[^\]]+\][. _-]*)+", "", stem)
+    stem = re.sub(r"(?i)(?:\.(?:srt|ass|ssa|vtt|sub))+$", "", name) if subtitle else MEDIA_SUFFIXES.sub("", name)
     stem = strip_release_prefix(stem)
     episodes = list(EPISODE.finditer(stem))
     if episodes:
         if len(episodes) != 1:
             return None
         episode = episodes[0]
-        if re.match(r"(?i)[ ._-]*e\d|[ ._]*-\d{1,4}(?![a-z0-9])", stem[episode.end():]):
+        if EPISODE_RANGE.search(stem):
             return None
-        title = stem[:episode.start()]
-        title = re.sub(r"[. _(-]+(?:19|20)\d{2}[) ._-]*$", "", title)
+        before = stem[:episode.start()].strip(" ._-[]()")
+        title = before or stem[episode.end():]
+        title = re.sub(r"[()\[\]]", ".", title).strip(" ._-")
+        title = RELEASE_DETAILS.split(title, maxsplit=1)[0]
+        title = re.split(r"(?i)(?:^|[. _-])(?:10bit|hdr10|aac|h[. _-]?26[45]|amzn|dsnp)(?=$|[. _-])",
+                         title, maxsplit=1)[0]
+        if subtitle:
+            title = re.sub(r"(?i)(?:[. _-]+(?:malayalam|മലയാളം|msone|mal))+$", "", title.strip(" ._-"))
+        title = strip_release_prefix(title, episode_title=True)
+        title = re.sub(r"[. _-]+(?:19|20)\d{2}[. _-]*$", "", title)
+        if normalize_title(title) in ("malayalam", "മലയാളം", "msone", "teamgoat", "team goat"):
+            return None
         identifier = f"s{int(episode[1])}e{int(episode[2])}"
     else:
         stem = re.sub(r"[()\[\]]", ".", stem)

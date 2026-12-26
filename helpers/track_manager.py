@@ -84,13 +84,16 @@ class TrackPlan:
                 kind = s["codec_type"]
                 if kind not in ("audio", "subtitle") or (source and kind != "subtitle"):
                     continue
+                codec = s.get("codec_name")
+                if not codec or codec == "unknown":
+                    raise ValueError(f"Unidentified {kind} codec on track {s['index']}.")
                 tags = s.get("tags", {})
                 code = str(tags.get("language") or "und").lower()
                 if not re.fullmatch("[a-z]{3}", code):
                     code = "und"
                 br = str(s.get("bit_rate") or tags.get("BPS") or 0)
                 plan.tracks.append(Track(
-                    source, s["index"], kind, s["codec_name"], code, clean_text(tags.get("title")),
+                    source, s["index"], kind, codec, code, clean_text(tags.get("title")),
                     s.get("channels", 0), s.get("channel_layout", ""), int(br) if br.isdigit() else 0,
                     bool(s.get("disposition", {}).get("default")), language="mal" if source else code,
                 ))
