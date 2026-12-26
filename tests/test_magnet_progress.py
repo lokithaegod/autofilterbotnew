@@ -40,7 +40,7 @@ class MetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, torrent)
         self.assertEqual(report.await_count, 2)
         self.assertIn("Queued", report.await_args_list[0].args[0])
-        self.assertIn("16s of 180s", report.await_args.args[0])
+        self.assertIn("14s of 180s", report.await_args.args[0])
         self.assertIn("connections · 4", report.await_args.args[0])
         self.assertEqual(self.service.add.await_args.args[1], [self.uri])
         self.service.remove.assert_awaited_once_with("gid")
@@ -61,7 +61,7 @@ class MetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(send.await_count, 1)
         self.assertFalse(client.torrent_requests)
         self.assertFalse((self.folder / "work-key").exists())
-        self.service.remove.assert_awaited_once_with("gid")
+        self.assertEqual(self.service.remove.await_count, 2)
 
     async def test_cancel_during_update(self):
         self.service.rpc = AsyncMock(return_value={"status": "active"})
@@ -71,7 +71,7 @@ class MetadataTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rpc_timeout(self):
         self.service.rpc = AsyncMock(side_effect=TimeoutError())
-        with self.assertRaisesRegex(engine.TorrentError, "status request"):
+        with patch.object(asyncio, "sleep", AsyncMock()), self.assertRaisesRegex(engine.TorrentError, "status request"):
             await self.service.metadata(self.uri, self.folder)
         self.service.remove.assert_awaited_once_with("gid")
 
@@ -158,4 +158,78 @@ class MetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("No data", captured[2])
         self.assertIn("100.0%", captured[3])
         self.service.add.assert_awaited_once()
+        self.service.remove.assert_awaited_once_with("gid")
+
+    async def test_queued_time_does_not_consume_lookup(self):
+        self.service.rpc = AsyncMock(side_effect=[{"status":"waiting"}, {"status":"active"}, {"status":"complete"}])
+        (self.folder / "fixture.torrent").write_bytes(b"ok")
+        torrent = NS(digest="a"*40)
+        sleep = asyncio.sleep
+        async def delay(seconds):
+            await sleep(0.12 if self.service.rpc.await_count == 1 else 0)
+        with patch.object(engine, "METADATA_TIMEOUT", 0.08), patch.object(asyncio, "sleep", delay), \
+                patch.object(engine, "parse_torrent", return_value=torrent):
+            result, _ = await self.service.metadata(self.uri, self.folder)
+        self.assertIs(result, torrent)
+        self.assertEqual(self.service.add.await_count, 1)
+
+    async def test_retry_after_active_timeout(self):
+        events = []
+        async def add(method, uris, options):
+            events.append("add")
+            if len(events) == 3:
+                (Path(options["dir"]) / "fixture.torrent").write_bytes(b"ok")
+            return str(len(events))
+        async def remove(gid):
+            events.append("remove")
+        self.service.add = add
+        self.service.remove = remove
+        self.service.rpc = AsyncMock(side_effect=[{"status":"active"}, {"status":"complete"}])
+        torrent = NS(digest="a"*40)
+        with patch.object(engine, "METADATA_TIMEOUT", 0.05), patch.object(engine, "parse_torrent", return_value=torrent):
+            result, _ = await self.service.metadata(self.uri, self.folder)
+        self.assertIs(result, torrent)
+        self.assertEqual(events, ["add","remove","add","remove"])
+
+    async def test_queue_timeout_never_retries(self):
+        self.service.rpc = AsyncMock(return_value={"status":"waiting"})
+        with patch.object(engine, "METADATA_QUEUE_TIMEOUT", 0.05):
+            with self.assertRaisesRegex(engine.TorrentError, "queue"):
+                await self.service.metadata(self.uri, self.folder)
+        self.service.add.assert_awaited_once()
+        self.service.remove.assert_awaited_once_with("gid")
+
+    async def test_transient_rpc_timeout_keeps_gid(self):
+        self.service.rpc = AsyncMock(side_effect=[TimeoutError(), {"status":"complete"}])
+        (self.folder / "fixture.torrent").write_bytes(b"ok")
+        with patch.object(asyncio, "sleep", AsyncMock()), patch.object(engine, "parse_torrent", return_value=NS(digest="a"*40)):
+            await self.service.metadata(self.uri, self.folder)
+        self.assertEqual(self.service.rpc.await_count, 2)
+        self.assertEqual(self.service.add.await_count, 1)
+
+    async def test_tracker_privacy_and_rejected_metadata(self):
+        self.service.trackers = "https://example.invalid/private,udp://example.invalid:123/announce"
+        self.service.rpc = AsyncMock(side_effect=[{"status":"active"}, {"status":"complete"}])
+        (self.folder / "fixture.torrent").write_bytes(b"bad")
+        report = AsyncMock()
+        with patch.object(asyncio, "sleep", AsyncMock()), patch.object(engine, "parse_torrent", return_value=NS(digest="b"*40)):
+            with self.assertRaisesRegex(engine.TorrentError, "hash"):
+                await self.service.metadata(self.uri, self.folder, report, owner=42)
+        self.assertIn("configured · 2", report.await_args.args[0])
+        self.assertNotIn("example.invalid", report.await_args.args[0])
+        self.assertFalse(self.service.metadata_cache)
+        self.assertEqual(self.service.add.await_count, 1)
+
+    async def test_lost_rpc_connection_during_download(self):
+        from aiohttp import ServerDisconnectedError
+        folder = self.folder / "payload"
+        async def add(*args, options):
+            (Path(options["dir"]) / "file.bin").write_bytes(b"data")
+            return "gid"
+        self.service.add = AsyncMock(side_effect=add)
+        self.service.rpc = AsyncMock(side_effect=[ServerDisconnectedError(), {"status":"complete"}])
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            result = await self.service.download(NS(data=b"clean", files=[("file.bin",4)]), [0], folder, AsyncMock())
+        self.assertEqual(result, {"0":"file.bin"})
+        self.assertEqual(self.service.add.await_count, 1)
         self.service.remove.assert_awaited_once_with("gid")

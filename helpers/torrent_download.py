@@ -18,12 +18,17 @@ from urllib.parse import parse_qs, urlsplit
 
 LINK_LIFETIME = 24 * 60 * 60
 METADATA_TIMEOUT = 180
+METADATA_QUEUE_TIMEOUT = 300
 MAX_METADATA = 4 * 1024 * 1024
 PART_SIZE = 1_900_000_000
 
 
 class TorrentError(Exception):
     pass
+
+
+class MetadataExpired(TorrentError):
+    """An active lookup ran out of time. Retrying is safe after cleanup."""
 
 
 @dataclass
@@ -169,7 +174,8 @@ class TorrentService:
             "--bt-max-peers=55", "--bt-request-peer-speed-limit=1M", "--seed-time=0", "--file-allocation=none",
             "--check-integrity=true", "--disk-cache=32M", "--max-overall-upload-limit=1M",
             "--allow-overwrite=false", "--auto-file-renaming=false",
-            f"--max-concurrent-downloads={self.limit}", f"--stop-with-process={os.getpid()}",
+            # Payload transfers remain capped by allocate(). Leave room for metadata.
+            f"--max-concurrent-downloads={self.limit + 1}", f"--stop-with-process={os.getpid()}",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
         )
         self.http = ClientSession(timeout=ClientTimeout(total=8), trust_env=False)
@@ -252,6 +258,33 @@ class TorrentService:
         if owner is not None and cache_key in self.metadata_cache:
             # Peer counts from the earlier lookup would now be stale.
             return self.metadata_cache[cache_key][1], None
+        try:
+            return await self._lookup(uri, folder, progress, cache_key, 1)
+        except MetadataExpired:
+            # Do not reuse a partially written .torrent from a timed-out lookup.
+            retry = folder / "retry"
+            retry.mkdir(mode=0o700)
+            try:
+                return await self._lookup(uri, retry, progress, cache_key, 2)
+            except MetadataExpired as exc:
+                raise TorrentError(
+                    "No metadata after two 3-minute lookups. Send a .torrent file or retry later."
+                ) from exc
+
+    async def tell_status(self, gid, fields):
+        from aiohttp import ClientConnectionError
+
+        # Retrying a read avoids losing a transfer after a brief local RPC failure.
+        for attempt in range(3):
+            try:
+                return await self.rpc("tellStatus", gid, fields)
+            except (TimeoutError, ConnectionError, ClientConnectionError) as exc:
+                if attempt == 2:
+                    raise TorrentError("Aria2 status request failed after three attempts.") from exc
+                await asyncio.sleep(1 + attempt)
+
+    async def _lookup(self, uri, folder, progress, cache_key, attempt):
+        owner, _ = cache_key
         gid = await self.add("addUri", [uri], options={
             **self.options(folder), "bt-metadata-only": "true", "bt-save-metadata": "true",
             "follow-torrent": "false",
@@ -259,12 +292,10 @@ class TorrentService:
         try:
             started = time.monotonic()
             next_update = started
-            async with asyncio.timeout(METADATA_TIMEOUT):
+            active_since = None
+            async with asyncio.timeout(METADATA_QUEUE_TIMEOUT) as deadline:
                 while True:
-                    try:
-                        status = await self.rpc("tellStatus", gid, ["status", "numSeeders", "connections"])
-                    except TimeoutError as exc:
-                        raise TorrentError("Aria2 status request timed out. Try again later.") from exc
+                    status = await self.tell_status(gid, ["status", "numSeeders", "connections"])
                     if status["status"] == "complete":
                         files = list(folder.glob("*.torrent"))
                         if len(files) != 1:
@@ -284,22 +315,31 @@ class TorrentService:
                     if status["status"] in {"error", "removed"}:
                         raise TorrentError("Aria2 could not retrieve metadata. Try sending the .torrent file.")
                     now = time.monotonic()
+                    if active_since is None and status["status"] == "active":
+                        active_since = now
+                        deadline.reschedule(asyncio.get_running_loop().time() + METADATA_TIMEOUT)
                     if progress and now >= next_update:
                         next_update = now + 15
                         state = {
                             "waiting": "Queued in aria2",
                             "paused": "Paused in aria2",
                         }.get(status["status"], "Waiting for magnet metadata")
-                        elapsed = int(now - started)
-                        text = (f"{state} · {elapsed}s of {METADATA_TIMEOUT}s\n"
-                                f"Peer connections · {int(status.get('connections') or 0)}")
+                        queued = active_since is None
+                        elapsed = int(now - (started if queued else active_since))
+                        budget = METADATA_QUEUE_TIMEOUT if queued else METADATA_TIMEOUT
+                        trackers = sum(bool(t.strip()) for t in self.trackers.split(","))
+                        text = (f"{state} · {elapsed}s of {budget}s · Attempt {attempt}/2\n"
+                                f"Peer connections · {int(status.get('connections') or 0)}\n"
+                                f"Trusted trackers configured · {trackers}")
                         # Telegram edits must never abort a healthy metadata fetch.
                         with suppress(Exception):
                             async with asyncio.timeout(5):
                                 await progress(text)
                     await asyncio.sleep(2)
         except TimeoutError as exc:
-            raise TorrentError("No magnet metadata after 3 minutes. Send the .torrent file or retry when peers are available.") from exc
+            if active_since is None:
+                raise TorrentError("Aria2 queue stayed busy for 5 minutes. Try again later.") from exc
+            raise MetadataExpired() from exc
         finally:
             await self.remove(gid)
 
@@ -343,7 +383,7 @@ class TorrentService:
             previous = 0
             async with asyncio.timeout(12 * 3600):
                 while True:
-                    status = await self.rpc("tellStatus", gid, [
+                    status = await self.tell_status(gid, [
                         "status", "numSeeders", "connections", "completedLength", "totalLength", "downloadSpeed",
                     ])
                     now = time.monotonic()
