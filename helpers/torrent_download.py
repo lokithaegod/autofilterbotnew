@@ -324,18 +324,41 @@ class TorrentService:
         self.active[block] = required
         return cached
 
+    async def sending_peers(self, gid):
+        # Never publish or persist peer addresses. Diagnostics are optional.
+        try:
+            async with asyncio.timeout(2):
+                peers = await self.rpc("getPeers", gid)
+                return sum(int(peer.get("downloadSpeed") or 0) > 0 for peer in peers)
+        except Exception:
+            return None
+
     async def download(self, torrent, indexes, folder, progress):
         folder.mkdir(mode=0o700)
         gid = await self.add("addTorrent", base64.b64encode(torrent.data).decode(), [], options={
             **self.options(folder), "select-file": ",".join(str(index + 1) for index in indexes),
         })
         try:
+            started = last_data = next_report = time.monotonic()
+            previous = 0
             async with asyncio.timeout(12 * 3600):
                 while True:
                     status = await self.rpc("tellStatus", gid, [
                         "status", "numSeeders", "connections", "completedLength", "totalLength", "downloadSpeed",
                     ])
-                    await progress(status)
+                    now = time.monotonic()
+                    done = int(status.get("completedLength") or 0)
+                    state = status["status"]
+                    if done > previous or int(status.get("downloadSpeed") or 0) or state != "active":
+                        last_data = now
+                    previous = done
+                    if now >= next_report or state == "complete":
+                        next_report = now + 15
+                        sending = None
+                        if state == "active":
+                            sending = await self.sending_peers(gid) if int(status.get("connections") or 0) else 0
+                        await progress(dict(status, elapsed=int(now-started), idle=int(now-last_data),
+                                            sending=sending))
                     if status["status"] == "complete":
                         break
                     if status["status"] in {"error", "removed"}:
@@ -452,14 +475,45 @@ def peer_counts(status):
     return seeders, max(0, int(status.get("connections", 0)) - seeders)
 
 
+def duration_text(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return (f"{hours}h " if hours else "") + f"{minutes}m {seconds:02d}s"
+
+
 def progress_text(label, done, total, speed, peers=None):
-    filled = min(10, 10 * done // max(total, 1))
-    eta = f"{max(0, total - done) // speed}s" if speed else "unknown"
+    fraction = min(1, done / total) if total else 0
+    filled = int(10 * fraction)
+    eta = "unknown"
+    if total and done >= total:
+        eta = "0s"
+    elif speed and total:
+        eta = duration_text((total - done + speed - 1) // speed)
+    rate = (f"{speed} B/s" if speed < 1024 else
+            f"{speed / 1024:.1f} KiB/s" if speed < 1024**2 else f"{speed / 1024**2:.2f} MiB/s")
+    amount = f"{done / 1024**2:.1f} MiB" if done >= 1024**2 or not done else f"{done / 1024:.1f} KiB"
+    size = f"{total / 1024**2:.1f} MiB" if total else "unknown"
     text = (
-        f"{label}\n{'█' * filled}{'░' * (10 - filled)}\n"
-        f"{done / 1024**2:.1f} / {total / 1024**2:.1f} MiB\n"
-        f"{speed / 1024**2:.2f} MiB/s · ETA {eta}"
+        f"{label}\n{'█' * filled}{'░' * (10 - filled)} {fraction:.1%}\n"
+        f"{amount} / {size}\n{rate} · ETA {eta}"
     )
     if peers is not None:
-        text += f"\nConnected seeders: {peers[0]} · leechers: {peers[1]}"
+        text += f"\nSeeders {peers[0]} · Other peers {peers[1]}"
+    return text
+
+
+def download_text(name, status, elapsed, idle, sending):
+    state = status["status"]
+    label = {"waiting": "Queued", "paused": "Paused", "complete": "Downloaded"}.get(state, "Downloading")
+    speed = int(status.get("downloadSpeed") or 0)
+    peers = peer_counts(status)
+    text = progress_text(f"{label} · {name}", int(status.get("completedLength") or 0),
+                         int(status.get("totalLength") or 0), speed, peers)
+    text += f"\n{sum(peers)} connected"
+    if sending is not None:
+        text += f" · {sending} sending"
+    text += f"\nElapsed {duration_text(elapsed)}"
+    if state == "active" and not speed and idle >= 30 and not sending:
+        reason = "Looking for peers" if not sum(peers) else "Waiting for peers to send data"
+        text += f"\nNo data for {duration_text(idle)} · {reason}"
     return text

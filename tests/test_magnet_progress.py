@@ -107,3 +107,55 @@ class MetadataTests(unittest.IsolatedAsyncioTestCase):
         fields = self.service.rpc.await_args.args[2]
         self.assertIn("downloadSpeed", fields)
         self.assertNotIn("files", fields)
+
+    def test_stalled_and_slow_progress(self):
+        status = dict(status="active", connections="10", numSeeders="0", downloadSpeed="0",
+                      completedLength="0", totalLength=str(1054*1024**2))
+        text = engine.download_text("sample.mp4", status, 120, 120, 0)
+        for value in ("0.0%", "1054.0 MiB", "Seeders 0", "10 connected", "0 sending",
+                      "2m 00s", "No data", "ETA unknown"):
+            self.assertIn(value, text)
+        status.update(downloadSpeed="1024", completedLength=str(527*1024**2))
+        text = engine.download_text("sample.mp4", status, 140, 0, 2)
+        self.assertIn("50.0%", text)
+        self.assertIn("1.0 KiB/s", text)
+        self.assertNotIn("No data", text)
+        self.assertNotIn("ETA unknown", text)
+        status.update(status="waiting", downloadSpeed="0")
+        self.assertIn("Queued", engine.download_text("x", status, 130, 130, None))
+
+    async def test_peer_visibility_and_failures(self):
+        self.service.rpc = AsyncMock(return_value=[{"downloadSpeed":"1024","ip":"hidden"},
+                                                  {"downloadSpeed":"0"}])
+        self.assertEqual(await self.service.sending_peers("gid"), 1)
+        self.service.rpc.side_effect = engine.TorrentError("unavailable")
+        self.assertIsNone(await self.service.sending_peers("gid"))
+        self.service.rpc.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.service.sending_peers("gid")
+
+    async def test_stall_recovers_without_restarting_transfer(self):
+        folder = self.folder / "payload"
+        async def add(*args, **kwargs):
+            (folder / "part.bin").write_bytes(b"abc")
+            return "gid"
+        self.service.add = AsyncMock(side_effect=add)
+        initial = dict(status="active", connections="10", numSeeders="0", totalLength="3")
+        self.service.rpc = AsyncMock(side_effect=[
+            initial, [], initial, initial, [],
+            dict(initial, completedLength="1", downloadSpeed="1"), [{"downloadSpeed":"1"}],
+            dict(initial, status="complete", completedLength="3")])
+        captured = []
+        async def progress(status):
+            captured.append(engine.download_text("part", status, status["elapsed"], status["idle"], status["sending"]))
+        with patch.object(engine, "time") as clock, patch.object(asyncio, "sleep", AsyncMock()):
+            clock.monotonic.side_effect = [0, 0, 3, 30, 45, 46]
+            await self.service.download(NS(data=b"clean", files=[("part.bin",3)]), [0], folder, progress)
+        self.assertEqual(len(captured), 4)
+        self.assertIn("No data for 0m 30s", captured[1])
+        self.assertIn("1 sending", captured[2])
+        self.assertIn("1 B/s", captured[2])
+        self.assertNotIn("No data", captured[2])
+        self.assertIn("100.0%", captured[3])
+        self.service.add.assert_awaited_once()
+        self.service.remove.assert_awaited_once_with("gid")

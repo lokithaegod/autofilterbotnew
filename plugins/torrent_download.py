@@ -17,7 +17,7 @@ from helpers.display_progress import edit_mux_progress
 from helpers.telegram_flood import paced_send
 from helpers.torrent_download import (
     MAX_METADATA, PART_SIZE, TorrentError, TorrentService, normalize_magnet,
-    parse_torrent, peer_counts, progress_text, safe_file, write_part,
+    download_text, parse_torrent, peer_counts, progress_text, safe_file, write_part,
 )
 from helpers.utils import UserSettings
 
@@ -307,13 +307,13 @@ async def transfer(client, service, job, indexes, cached, action):
     retained = False
     async def download_progress(status):
         job.counts = peer_counts(status)
-        await edit_mux_progress(
-            job.message, progress_text(
-                f"Downloading {job.torrent.name[:200]}", int(status.get("completedLength", 0)),
-                int(status.get("totalLength", 0)), int(status.get("downloadSpeed", 0)),
-                job.counts,
-            ), reply_markup=keyboard(job, running=True), parse_mode=PARSE,
-        )
+        text = download_text(job.torrent.name[:240], status, status["elapsed"], status["idle"], status["sending"])
+        # A slow Telegram edit should not interrupt an active aria2 download.
+        try:
+            async with asyncio.timeout(5):
+                await edit_mux_progress(job.message, text, reply_markup=keyboard(job, running=True), parse_mode=PARSE)
+        except Exception:
+            logger.warning("Torrent progress edit unavailable.")
 
     try:
         await edit_mux_progress(job.message, "Preparing download…", reply_markup=keyboard(job, running=True), final=True)
@@ -360,7 +360,7 @@ async def upload(client, job, path, workspace):
             await edit_mux_progress(
                 job.message, progress_text(
                     f"Uploading {file.name[:200]}", current, total,
-                    int(current / max(1, time.monotonic() - started)), job.counts,
+                    int(current / max(1, time.monotonic() - started)),
                 ), reply_markup=keyboard(job, running=True), parse_mode=PARSE,
             )
 
