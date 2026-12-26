@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 LINK_LIFETIME = 24 * 60 * 60
+METADATA_TIMEOUT = 180
 MAX_METADATA = 4 * 1024 * 1024
 PART_SIZE = 1_900_000_000
 
@@ -128,6 +129,7 @@ class TorrentService:
         self.reserve = int(os.environ.get("TORRENT_DISK_RESERVE_BYTES", str(10 * 1024**3)))
         self.trackers = os.environ.get("TORRENT_TRUSTED_TRACKERS", "")
         self.secret = secrets.token_urlsafe(32)
+        self.metadata_cache = {}
         self.entries = {}
         self.tokens = {}
         self.active = {}
@@ -164,8 +166,8 @@ class TorrentService:
             f"--listen-port={self.peer_port}", f"--dht-listen-port={self.peer_port}",
             f"--dht-file-path={self.root / 'dht.dat'}",
             "--enable-dht=true", "--enable-dht6=false", "--bt-enable-lpd=false",
-            "--bt-max-peers=30", "--seed-time=0", "--file-allocation=none",
-            "--check-integrity=true", "--disk-cache=16M", "--max-overall-upload-limit=1M",
+            "--bt-max-peers=55", "--bt-request-peer-speed-limit=1M", "--seed-time=0", "--file-allocation=none",
+            "--check-integrity=true", "--disk-cache=32M", "--max-overall-upload-limit=1M",
             "--allow-overwrite=false", "--auto-file-renaming=false",
             f"--max-concurrent-downloads={self.limit}", f"--stop-with-process={os.getpid()}",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
@@ -237,16 +239,32 @@ class TorrentService:
     def options(self, folder):
         return {"dir": str(folder), "bt-tracker": self.trackers, "seed-time": "0"}
 
-    async def metadata(self, magnet, folder):
+    def expire_metadata(self):
+        now = time.monotonic()
+        for key, (expires, _) in list(self.metadata_cache.items()):
+            if expires <= now:
+                del self.metadata_cache[key]
+
+    async def metadata(self, magnet, folder, progress=None, *, owner=None):
         uri = normalize_magnet(magnet)
+        cache_key = (owner, uri)
+        self.expire_metadata()
+        if owner is not None and cache_key in self.metadata_cache:
+            # Peer counts from the earlier lookup would now be stale.
+            return self.metadata_cache[cache_key][1], None
         gid = await self.add("addUri", [uri], options={
             **self.options(folder), "bt-metadata-only": "true", "bt-save-metadata": "true",
             "follow-torrent": "false",
         })
         try:
-            async with asyncio.timeout(180):
+            started = time.monotonic()
+            next_update = started
+            async with asyncio.timeout(METADATA_TIMEOUT):
                 while True:
-                    status = await self.rpc("tellStatus", gid)
+                    try:
+                        status = await self.rpc("tellStatus", gid, ["status", "numSeeders", "connections"])
+                    except TimeoutError as exc:
+                        raise TorrentError("Aria2 status request timed out. Try again later.") from exc
                     if status["status"] == "complete":
                         files = list(folder.glob("*.torrent"))
                         if len(files) != 1:
@@ -256,12 +274,32 @@ class TorrentService:
                         torrent = await asyncio.to_thread(parse_torrent, files[0].read_bytes())
                         if not uri.endswith(torrent.digest):
                             raise TorrentError("Magnet metadata does not match the requested info hash.")
+                        if owner is not None:
+                            # Only verified, sanitized metadata. Bound entries and total bytes.
+                            self.metadata_cache[cache_key] = (time.monotonic() + 600, torrent)
+                            while (len(self.metadata_cache) > 8 or
+                                   sum(len(t.data) for _, t in self.metadata_cache.values()) > 8 * 1024**2):
+                                del self.metadata_cache[next(iter(self.metadata_cache))]
                         return torrent, peer_counts(status)
                     if status["status"] in {"error", "removed"}:
-                        raise TorrentError("Could not retrieve magnet metadata.")
+                        raise TorrentError("Aria2 could not retrieve metadata. Try sending the .torrent file.")
+                    now = time.monotonic()
+                    if progress and now >= next_update:
+                        next_update = now + 15
+                        state = {
+                            "waiting": "Queued in aria2",
+                            "paused": "Paused in aria2",
+                        }.get(status["status"], "Waiting for magnet metadata")
+                        elapsed = int(now - started)
+                        text = (f"{state} · {elapsed}s of {METADATA_TIMEOUT}s\n"
+                                f"Peer connections · {int(status.get('connections') or 0)}")
+                        # Telegram edits must never abort a healthy metadata fetch.
+                        with suppress(Exception):
+                            async with asyncio.timeout(5):
+                                await progress(text)
                     await asyncio.sleep(2)
         except TimeoutError as exc:
-            raise TorrentError("Timed out waiting for peers to provide magnet metadata.") from exc
+            raise TorrentError("No magnet metadata after 3 minutes. Send the .torrent file or retry when peers are available.") from exc
         finally:
             await self.remove(gid)
 
@@ -294,7 +332,9 @@ class TorrentService:
         try:
             async with asyncio.timeout(12 * 3600):
                 while True:
-                    status = await self.rpc("tellStatus", gid)
+                    status = await self.rpc("tellStatus", gid, [
+                        "status", "numSeeders", "connections", "completedLength", "totalLength", "downloadSpeed",
+                    ])
                     await progress(status)
                     if status["status"] == "complete":
                         break
@@ -378,6 +418,7 @@ class TorrentService:
         })
 
     async def cleanup(self, recover=False):
+        self.expire_metadata()
         if recover:
             for folder in self.root.iterdir():
                 if not re.fullmatch(r"(?:data|work)-[a-f0-9]{24}", folder.name) or not folder.is_dir() or folder.is_symlink():

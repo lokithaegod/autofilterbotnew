@@ -186,7 +186,12 @@ async def read_metadata(client, service, job):
             job.torrent = await asyncio.to_thread(parse_torrent, data.getvalue())
         else:
             folder.mkdir(mode=0o700)
-            job.torrent, job.counts = await service.metadata(message.text.strip(), folder)
+
+            async def report(text):
+                await edit_mux_progress(job.message, text, reply_markup=keyboard(job, running=True),
+                                        parse_mode=PARSE)
+
+            job.torrent, job.counts = await service.metadata(message.text.strip(), folder, progress=report, owner=job.user)
         job.selected.update(range(len(job.torrent.files)))
         await job.message.edit(summary(job), parse_mode=PARSE, reply_markup=keyboard(job, direct=bool(service.public_url)))
         job.created = time.monotonic()
@@ -196,7 +201,15 @@ async def read_metadata(client, service, job):
         raise
     except Exception as error:
         client.torrent_requests.pop(job.key, None)
-        await paced_send(job.user, message.reply_text, str(error) if isinstance(error, TorrentError) else "Could not read torrent metadata.")
+        text = str(error) if isinstance(error, TorrentError) else "Could not read torrent metadata."
+        if job.message is not message:
+            try:
+                async with asyncio.timeout(8):
+                    await job.message.edit(text, parse_mode=PARSE, reply_markup=None)
+                return
+            except Exception:
+                logger.warning("Could not replace torrent metadata status.")
+        await paced_send(job.user, message.reply_text, text, parse_mode=PARSE)
     finally:
         if folder.exists():
             await asyncio.to_thread(shutil.rmtree, folder)
