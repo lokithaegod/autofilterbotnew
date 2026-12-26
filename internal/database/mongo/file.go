@@ -119,16 +119,33 @@ func (c *Client) DeleteFile(fileId string) (int64, error) {
 	return result.DeletedCount, err
 }
 
+const episodePrefix = `(?i)^[ ._-]*(?:@?cine[ ._-]*budd[ ._-]*y[ ._-]+|@[a-z0-9_]+[ .-]+|\[[^\]]+\][ ._-]+)*(?:` + functions.DramaOSTPrefix + `)?`
+
+var exactEpisodeQuery = regexp.MustCompile(`(?i)^(.+?) +s([0-9]{1,2})[ ._-]*e([0-9]{1,3})$`)
+
 // filenameSearchPattern makes natural text searches match separator-heavy filenames.
 // It tolerates joined words (TimeIn), dots, spaces, hyphens, and underscores.
 // Tokens are escaped to keep search input as text rather than regex syntax.
 func filenameSearchPattern(query string) string {
 	title, _, season := functions.SplitSeasonQuery(query)
 	pattern := filenameTitlePattern(title)
-	if season == "" {
-		return pattern + "($|[^a-z0-9])"
+	normal := pattern + "($|[^a-z0-9])"
+	var tag string
+	if season != "" {
+		normal = pattern + seasonFilenameSuffix(season)
+		n := season
+		if len(n) == 1 {
+			n = "0?" + n
+		}
+		tag = "(?:s" + n + "[ ._-]*e[0-9]{1,3}|" + n + "x[0-9]{1,3})"
+	} else if m := exactEpisodeQuery.FindStringSubmatch(title); m != nil {
+		pattern = filenameTitlePattern(m[1])
+		tag = "s" + m[2] + "[ ._-]*e" + m[3]
+	} else {
+		return normal
 	}
-	return pattern + seasonFilenameSuffix(season)
+	// Support episode-first releases without matching another show's episode title.
+	return normal + "|" + episodePrefix + tag + "[ ._-]+" + strings.TrimPrefix(pattern, "(?i)(^|[^a-z0-9])") + "(?:[^a-z0-9]|$)"
 }
 
 func filenameTitlePattern(query string) string {
@@ -141,6 +158,9 @@ func filenameTitlePattern(query string) string {
 	}
 	for i, w := range words {
 		words[i] = regexp.QuoteMeta(w)
+		if i == 0 && w == "dp" {
+			words[i] = "d[ ._-]*p"
+		}
 	}
 	return "(?i)(^|[^a-z0-9])" + strings.Join(words, "[^a-z0-9]*")
 }
@@ -237,8 +257,14 @@ func (c *Client) SearchMovieCandidates(ctx context.Context, query, year string, 
 // title before that number or immediately after a leading episode tag.
 func episodeTitleConstraint(query string) bson.D {
 	title, _, _ := functions.SplitSeasonQuery(query)
+	if m := exactEpisodeQuery.FindStringSubmatch(title); m != nil {
+		title = m[1]
+	}
 	if title == "" {
 		return nil
+	}
+	if strings.EqualFold(title, "dramaost") {
+		return bson.D{{Key: "file_name", Value: bson.M{"$not": bson.M{"$regex": episodePrefix + "(?:s[0-9]{1,2}[ ._-]*e|e|[0-9]{1,2}x)[0-9]{1,3}[ ._-]+"}}}}
 	}
 	pattern := filenameTitlePattern(title)
 	episodeTag := `(?:s[0-9]{1,2}[ ._-]*e[0-9]{1,3}|[0-9]{1,2}x[0-9]{1,3}|e[0-9]{1,3})`
@@ -246,7 +272,7 @@ func episodeTitleConstraint(query string) bson.D {
 	afterEpisode := "(?i)" + episode + "(?:[^a-z0-9].*)?" + pattern + "(?:[^a-z0-9]|$)"
 	beforeEpisode := pattern + "(?:[^a-z0-9].*)?" + episode + "(?:[^a-z0-9]|$)"
 	// A leading episode number can follow uploader or release-group tags.
-	leadingEpisode := `(?i)^[ ._-]*(?:(?:@?cine[ ._-]+budd[ ._-]+y[ ._-]+|@[a-z0-9_]+[ .-]+|\[[^\]]+\][ ._-]+))*` + episodeTag +
+	leadingEpisode := episodePrefix + episodeTag +
 		`[ ._-]+` + strings.TrimPrefix(pattern, `(?i)(^|[^a-z0-9])`) + `(?:[^a-z0-9]|$)`
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.M{"file_name": bson.M{"$not": bson.M{"$regex": afterEpisode}}},

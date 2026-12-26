@@ -8,6 +8,7 @@ import (
  "time"
  "unicode"
 
+ "github.com/Jisin0/autofilterbot/internal/autofilter"
  "github.com/Jisin0/autofilterbot/internal/functions"
  "github.com/PaulSonOfLars/gotgbot/v2"
 )
@@ -48,12 +49,14 @@ func episodeSuggestionTitle(name string) string {
 }
 
 func titleCandidate(filename string)(suggestedTitle,bool){
+ filename=autofilter.UnbrandedName(filename)
  title,year,_,ok:=titleFromFilename(filename)
  if !ok {
   title=episodeSuggestionTitle(filename)
   if title=="" {return suggestedTitle{},false}
  }
  n:=normalizeTitle(title)
+ if len(n)==2 && len(title)>5 && releaseYear.MatchString(title[len(title)-4:]) {n+=" "+title[len(title)-4:]}
  if len(n)<3||len(n)>85{return suggestedTitle{},false}
  // Filter unusable numeric/codec-only pseudo-titles.
  hasLetter:=false

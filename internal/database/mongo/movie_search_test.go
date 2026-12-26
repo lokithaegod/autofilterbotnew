@@ -72,3 +72,18 @@ func TestLeadingEpisodeBeforeShowTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestEpisodeFirstSeriesQueries(t *testing.T) {
+	for _, name := range []string{"@Cine_budd_y.DramaOST.S01E06.D.P.2021.720p.mkv", "Cine_budd_y DramaOST S01E06 D P 2021 720p", "DramaOST.S01E06.DP.2021"} {
+		for query, want := range map[string]bool{"dp": true, "dp 2021": true, "dp season 1": true, "dp s01e06": true, "dp s01e05": false, "dp s02": false, "dp 2022": false} {
+			if got := regexp.MustCompile(filenameSearchPattern(query)).MatchString(name); got != want {
+				t.Errorf("%s for %q = %v", query, name, got)
+			}
+		}
+	}
+	for _, name := range []string{"Another.Show.S01E06.D.P.2021.mkv", "DramaOST.S01E06.DPX.2021.mkv", "DramaOST.S10E06.DP.2021.mkv"} {
+		if regexp.MustCompile(filenameSearchPattern("dp s1")).MatchString(name) {
+			t.Error(name)
+		}
+	}
+}

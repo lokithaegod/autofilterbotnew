@@ -28,7 +28,7 @@ type episodeKey struct {
 }
 
 func parseEpisode(name string) episodeKey {
-	lower := strings.ToLower(unbrandedName(name))
+	lower := strings.ToLower(UnbrandedName(name))
 	loc := seasonEpisode.FindStringSubmatchIndex(lower)
 	if loc == nil {
 		loc = xEpisode.FindStringSubmatchIndex(lower)
