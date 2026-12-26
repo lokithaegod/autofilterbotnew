@@ -18,8 +18,9 @@ import (
 // have spaces in place of the original underscores and punctuation.
 var cineBuddyPrefix = regexp.MustCompile(`(?i)^\s*\[?@?cine[ ._-]*budd[ ._-]*y(?:\]|[ ._-])[ ._-]*`)
 
-func unbrandedName(name string) string {
-	return cineBuddyPrefix.ReplaceAllString(name, "")
+// UnbrandedName extracts a title-first view for labels, sorting and suggestions.
+func UnbrandedName(name string) string {
+	return functions.DramaReleaseName(cineBuddyPrefix.ReplaceAllString(name, ""))
 }
 
 // Only render the verified Fringe abbreviation as a readable title.
@@ -27,7 +28,7 @@ func unbrandedName(name string) string {
 var fringeShortName = regexp.MustCompile(`(?i)^fri([._ -]+s[0-9]{1,2}[ ._-]*e[0-9]{1,3}(?:[^a-z0-9]|$))`)
 
 func displayFileName(name string) string {
-	name = unbrandedName(name)
+	name = UnbrandedName(name)
 	if fringeShortName.MatchString(name) {
 		return "Fringe" + name[3:]
 	}
