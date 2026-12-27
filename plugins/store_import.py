@@ -22,7 +22,7 @@ SOURCES = os.getenv("STORE_SOURCES", "IrisFileStore122Bot").split(",")
 jobs = Database.mergebot.store_jobs
 ledger = Database.mergebot.store_ledger
 lock = asyncio.Lock()
-commands = ["storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
+commands = ["storefiles", "storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
             "storestop", "storestatus", "storeretry"]
 
 
@@ -198,6 +198,10 @@ async def auto_tick(client):
         picks, note = ready_files(plan, rows, before)
         await auto_status(note)
         if picks is None:
+            if note.startswith("Waiting") and job.get("url") and not job.get("notified"):
+                await show_plan_to_owner(client, job, rows, before)
+                await asyncio.to_thread(jobs.update_one, {"_id":"active","state":job["state"]},
+                                        {"$set":{"notified":True}})
             return
         if not (await auto_config()).get("enabled"):
             return
@@ -212,6 +216,16 @@ async def auto_tick(client):
         state = await asyncio.to_thread(jobs.find_one, {"_id":"active"})
         if state["state"] == "done":
             await auto_status(f"Delivered {len(picks)} files")
+
+
+async def show_plan_to_owner(client, job, rows, before):
+    import io
+    lines = [f"{row['name']} · {row['size']} bytes" for row in select(job["plan"],before)
+             if not any(match(row,x["name"],x["size"]) for x in rows)]
+    doc = io.BytesIO("\n".join(lines).encode())
+    doc.name = "source-files.txt"
+    await client.send_document(int(Config.OWNER), doc, parse_mode=enums.ParseMode.DISABLED,
+        caption="Complete normal source access for the listed files. Delivery resumes when all arrive.\n"+job["url"])
 
 
 async def auto_worker(client):
@@ -232,10 +246,22 @@ async def auto_worker(client):
 async def run(client, m):
     cmd, *args = m.command
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
+    if cmd == "storefiles":
+        if args not in (["on"], ["off"]):
+            return await m.reply_text("Use /storefiles on or off. Automatic delivery also needs /storeauto on.")
+        if args == ["on"]:
+            from importlib.util import find_spec
+            if find_spec("playwright") is None:
+                return await m.reply_text("Install Playwright and Chromium on the VPS before enabling file lists.")
+            await asyncio.to_thread(jobs.update_one, {"_id":"feed"}, {"$set":{"enabled":True}}, upsert=True)
+        await asyncio.to_thread(jobs.update_one, {"_id":"webfiles"},
+                                {"$set":{"enabled":args==["on"],"progress":"Setting changed","at":time.time()}},upsert=True)
+        return await m.reply_text("Public file listing " + args[0] + ". Source ads require manual completion. /storeauto off stops sending.")
     if cmd == "storeauto":
         return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
+            "/storefiles on or off — read website file lists\n"
             "/storeauto on or off — automatic delivery of prepared plans\n"
             "/storequeue — view queue or attach JSON to stage. Add new for priority.\n"
             "/storenext — start the next batch when idle\n"
@@ -300,11 +326,15 @@ async def run(client, m):
         def age(entry):
             return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
         status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        web = await asyncio.to_thread(jobs.find_one, {"_id":"webfiles"}) or {}
+        status += f"\nFile lists {'on' if web.get('enabled') else 'off'} · {web.get('progress','idle')}{age(web)}"
         auto = await auto_config()
         status += f"\nAuto {'on' if auto.get('enabled') else 'off'} · {auto.get('progress','idle')}{age(auto)}"
         count = await asyncio.to_thread(jobs.count_documents, {"queued":True})
         status += f"\nWaiting: {count} · /storequeue"
         if job:
+            if job.get("url"):
+                status += "\n" + job["url"]
             status += f"\nTransfer {job['state']} · {len(job['picks'])} selected · {job.get('progress','')}{age(job)}"
             if job["state"] == "preview" and job["picks"]:
                 status += f"\n/storepublish {job['code']}"

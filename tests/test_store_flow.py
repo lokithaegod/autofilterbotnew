@@ -129,3 +129,13 @@ class StoreFlow(unittest.IsolatedAsyncioTestCase):
             await self.p.publish(self.reader,dict(automatic=True,plan=self.plan,
                                   picks=[dict(self.row,chat=5,mid=10,uid="unique")]))
         self.reader.forward_messages.assert_not_called()
+
+    async def test_missing_notification(self):
+        client = AsyncMock()
+        missing = dict(self.row, name="Missing.mkv", size=1200000000)
+        plan = dict(self.plan,rows=[self.row,missing])
+        job = dict(plan=plan,url="https://phonofilm.cc/content/example")
+        await self.p.show_plan_to_owner(client, job, [self.row], [])
+        data=client.send_document.await_args.args[1].getvalue()
+        self.assertIn(b"Missing.mkv",data)
+        self.assertNotIn(b"Movie.720p.mkv",data)
