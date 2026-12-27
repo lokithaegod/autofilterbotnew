@@ -99,6 +99,8 @@ class MergeBot(Client):
 
         from helpers.operations import monitor
         from helpers.store_monitor import monitor as monitor_catalogue
+        from plugins.store_import import auto_worker
+        self.store_auto_task = self.loop.create_task(auto_worker(self))
         self.catalogue_task = self.loop.create_task(monitor_catalogue(database.Database.mergebot.store_jobs, self, int(Config.OWNER)))
         self.monitor_task = self.loop.create_task(monitor(self))
         self.channel_mux_task = self.loop.create_task(channel_mux_worker(self))
@@ -122,7 +124,7 @@ class MergeBot(Client):
         return LOGGER.info("Bot Started!")
 
     def stop(self):
-        for name in ("catalogue_task", "media_cleanup_task", "channel_mux_task", "monitor_task"):
+        for name in ("store_auto_task", "catalogue_task", "media_cleanup_task", "channel_mux_task", "monitor_task"):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()
