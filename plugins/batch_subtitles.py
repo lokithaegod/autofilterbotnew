@@ -15,6 +15,7 @@ from pyromod.types import ListenerTypes
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
 from helpers.channel_review import Review
+from helpers.direct_mux import matching_name, alias_for_pair, remember_pair, explain_miss
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from contextlib import nullcontext
 from helpers.destination import Duplicate, destination_lock, history
@@ -119,10 +120,15 @@ async def collect_batch_file(message):
     return True
 
 
+def item_name(item):
+    message, name, subtitle = item
+    return matching_name(name, subtitle, getattr(message, "caption", None))
+
+
 def match_episodes(files, aliases=None, reasons=None):
     eligible, issues = [], []
     for item in files:
-        name = item[1]
+        name = item_name(item)
         normalized = episode_markers(assume_season_one(pairing_name(name)))
         if len(EPISODE.findall(normalized)) != 1 or EPISODE_RANGE.search(normalized):
             if reasons is not None and not item[2]:
@@ -133,7 +139,7 @@ def match_episodes(files, aliases=None, reasons=None):
     pairs, unmatched = match_direct_files(eligible, aliases or {}, reasons)
     labeled = []
     for _, video, subtitle in pairs:
-        season, episode = map(int, EPISODE.search(episode_markers(assume_season_one(pairing_name(video[1])))).groups())
+        season, episode = map(int, EPISODE.search(episode_markers(assume_season_one(pairing_name(item_name(video))))).groups())
         labeled.append(((season, episode), video, subtitle))
     labeled.sort(key=lambda pair: pair[0])
     return [(f"S{s:02d}E{e:02d}", v, sub) for (s, e), v, sub in labeled], issues + unmatched
@@ -145,7 +151,8 @@ def match_direct_files(files, aliases=None, reasons=None):
     for item in files:
         message, name, is_subtitle = item
         media = message.video or message.document
-        key = apply_title_alias(batch_media_key(name, is_subtitle), aliases)
+        name = item_name(item)
+        key = apply_title_alias(batch_media_key(name, is_subtitle), aliases, name)
         if (media.file_size or 0) > MAX_FILE_BYTES:
             issues.append(f"Over 2 GB · {name[:180]}")
         elif key is None:
@@ -166,7 +173,7 @@ def match_direct_files(files, aliases=None, reasons=None):
             reason = "No compatible subtitle" if not matches else "Multiple subtitle matches"
             if reasons is not None:
                 reasons[video[0].id] = (f"{len(matches)} possible subtitles · {key}" if matches
-                                        else f"No compatible subtitle · {key} · check title, year and edition")
+                                        else explain_miss(key, name, subtitles))
             issues.append(f"{reason} · {name[:180]}")
     issues.extend(f"No matched video · {name[:180]}" for _, name, item in subtitles if id(item) not in used)
     return pairs, issues
@@ -175,7 +182,7 @@ def match_direct_files(files, aliases=None, reasons=None):
 def match_private_batch(files, reasons=None):
     episodes, movies = [], []
     for item in files:
-        name = pairing_name(item[1])
+        name = pairing_name(item_name(item))
         (episodes if EPISODE.search(episode_markers(name)) or EPISODE_ONLY.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
     aliases = load_title_aliases("trymoviesgsllery")
     episode_pairs, episode_issues = match_episodes(episodes, aliases, reasons)
@@ -419,10 +426,10 @@ async def run_direct_batch(client, status, batch, user):
 
 async def confirm_inferred_seasons(batch, message):
     inferred = {
-        item[1]: assume_season_one(item[1])
+        item[1]: assume_season_one(item_name(item))
         for _, video, subtitle in batch.pairs
         for item in (video, subtitle)
-        if assume_season_one(item[1]) != item[1]
+        if assume_season_one(item_name(item)) != item_name(item)
     }
     if not inferred:
         return False
@@ -530,7 +537,7 @@ def private_review(batch, automatic):
             blocked.append(f"Over 2 GB · {name[:180]}")
             continue
         target = subtitles if is_subtitle else videos
-        target[message.id] = {"name": display_filename(name), "item": item}
+        target[message.id] = {"name": display_filename(name), "item": item, "match_name": item_name(item)}
     for index, (episode, video, _) in enumerate(automatic):
         if video[0].id in videos:
             videos[video[0].id].update(order=index, label=episode)
@@ -611,7 +618,13 @@ async def handle_private_pair(callback):
             if not await confirm_inferred_seasons(batch, status):
                 await batch_sample_prompt(batch, status)
         else:
+            if action == "remember":
+                if not await asyncio.to_thread(remember_pair, batch.review, choice, account.id):
+                    await status.reply_text("Alias could not be saved. Use Confirm pair for this video only.")
+                    return
             updated = batch.review.move(choice)
+            if action == "check" and account.id == int(Config.OWNER):
+                updated.alias = alias_for_pair(updated.videos[updated.video], updated.subtitles[updated.subtitle])
             text, markup = private_markup(updated)
             await status.edit_text(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
             batch.review = updated

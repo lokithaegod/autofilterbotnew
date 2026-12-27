@@ -119,6 +119,74 @@ class Safety(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(batch.batch_media_key(f"Series.{marker}.mkv"))
         self.assertEqual(batch.batch_media_key("Series.S02.EP03.mkv"), "series:s2e3")
 
+    @patch.object(channel, "SUBTITLE_EXTENSIONS", {"srt"})
+    @patch.object(channel, "SUBTITLE_VIDEO_EXTENSIONS", {"mkv"})
+    def test_caption_pairing_keeps_source_identity(self):
+        files = []
+        for i, (name, caption) in enumerate([
+            ("video_001.mkv", "File Name: Little.Women.2022.S01E03.720p.mkv\nHD"),
+            ("subtitle.srt", "S01E03.Little.Women.2022.TeamGoat.Malayalam.srt\n© TEAM GOAT")
+        ]):
+            msg = NS(id=i, caption=caption, video=NS(file_size=100, file_name=name, file_unique_id=str(i)),
+                     empty=False, chat=NS(id=1, username=channel.SOURCE))
+            files.append((msg, name, bool(i)))
+        with patch.object(batch, "load_title_aliases", return_value={}), \
+                patch.object(channel, "load_title_aliases", return_value={}), \
+                patch.object(channel, "existing_video", return_value=None):
+            posts = [channel.channel_media(f[0]) for f in files]
+            self.assertEqual(channel.match_range(posts), ([(posts[0], posts[1])], []))
+            self.assertEqual(posts[0]["name"], "video_001.mkv")
+            self.assertEqual(batch.match_private_batch(files)[0], [("S01E03", *files)])
+        for caption in ("Other.2022.mkv", "Little.Women.2019.mkv", "Little.Women.2022.S02E03.mkv"):
+            original = "Little.Women.2022.S01E03.mkv"
+            self.assertEqual(batch.matching_name(original, False, caption), original)
+        for caption in ("Movie.2021.mkv\nMovie.2022.mkv", "https://site/Movie.2021.mkv", "Video quality 720p"):
+            self.assertEqual(batch.matching_name("video.mkv", False, caption), "video.mkv")
+
+    def test_typo_guards_and_diagnostics(self):
+        name = "Little.Women.2022.S01E03.mkv"
+        video = (NS(id=1, video=NS(file_size=123)), name, False)
+        def sub(stem):
+            return (NS(id=2, video=NS(file_size=123)), stem + ".srt", True)
+        typo = sub("Little.Womne.2022.S01E03")
+        self.assertEqual(batch.match_direct_files([video, typo], {})[0][0][2], typo)
+        exact = sub("Little.Women.2022.S01E03")
+        self.assertEqual(batch.match_direct_files([video, typo, exact], {})[0][0][2], exact)
+        for stem, reason in (("Little.Women.2019.S01E03", "year"),
+                             ("Little.Women.2022.S02E03", "episode"),
+                             ("Little.Women.2022.S01E03.Extended", "edition"),
+                             ("Little.Women.2.2022.S01E03", "title")):
+            reasons = {}
+            self.assertFalse(batch.match_direct_files([video, sub(stem)], {}, reasons)[0])
+            self.assertIn(reason, reasons[1].lower())
+        self.assertFalse(batch.match_direct_files([video, typo, sub("Littel.Women.S01E03")], {})[0])
+
+    def test_explicit_owner_alias(self):
+        video = {"name": "Little.Women.2022.S01E03.mkv"}
+        sub = {"name": "Small.Women.2022.S01E03.srt"}
+        review = batch.Review(0, 0, 0, {1: video}, {2: sub}, {}, {}, [])
+        review = review.move(("check", 0, 1, 2))
+        self.assertNotIn("remember", str(review.render()[1]))
+        review.alias = batch.alias_for_pair(video, sub)
+        self.assertEqual(review.alias, ("series:2022", "small women", "little women"))
+        review.render()
+        choice = next(a for a in review.actions if a[0] == "remember")
+        db = MagicMock()
+        with patch.dict(batch.remember_pair.__globals__, Config=NS(OWNER=42), Database=db):
+            self.assertFalse(batch.remember_pair(review, choice, 7))
+            collection = db.mergebot.channel_mux_settings
+            collection.update_one.assert_not_called()
+            self.assertTrue(batch.remember_pair(review, choice, 42))
+            entry = collection.update_one.call_args.args[1]["$setOnInsert"]
+            collection.find.return_value = [entry]
+            aliases = batch.load_title_aliases(channel.SOURCE)
+            for year, expected in [("2022","little women:s1e4"), ("2019","small women:s1e4")]:
+                name = f"Small.Women.{year}.S01E04.srt"
+                self.assertEqual(batch.apply_title_alias("small women:s1e4", aliases, name), expected)
+        self.assertEqual(review.move(choice).selected, {1:2})
+        for bad in ("Other.2019.S01E03", "Other.2022.S01E04", "Other.2022.S01E03.Extended"):
+            self.assertIsNone(batch.alias_for_pair(video, {"name":bad+".srt"}))
+
     def test_episode_guardrails(self):
         name = "[S03E01] SPARTACUS.War of the Damned.720p.Bluray.HEVC.Mkv.mkv"
         output = suggested_name(name)

@@ -141,6 +141,114 @@ def batch_media_key(name, subtitle=False):
     return media_key(normalized, subtitle, allow_yearless=True)
 
 
+def matching_name(name, subtitle, caption):
+    """Use one unambiguous filename line to fill missing metadata, never for file I/O."""
+    if not isinstance(caption, str) or not caption:
+        return name
+    suffix = r"\.(?:srt|ass|ssa|vtt|sub)$" if subtitle else r"\.(?:mkv|mp4|avi|mov|webm|m4v)$"
+    lines = set()
+    for line in caption[:4096].splitlines():
+        line = re.sub(r"(?i)^file[ _]*name\s*[:=-]\s*", "", line.strip().lstrip("🎬📝📁📄 "))
+        if 0 < len(line) <= 255 and not re.search(r"[/\\\x00-\x1f]", line) and re.search(suffix, line, re.I):
+            lines.add(line)
+    if len(lines) != 1:
+        return name
+    candidate = lines.pop()
+    new = batch_media_key(candidate, subtitle)
+    old = batch_media_key(name, subtitle)
+    if not new or old == new or release_cut(name) != release_cut(candidate):
+        return name
+    title, ident = new.rsplit(":", 1)
+    if ident == "?" or len(title) < 2:
+        return name
+    generic = re.fullmatch(r"(?i)(?:file|video|document|subtitle|sub|vid|movie|malayalam)[._ -]*\d*", name.rsplit(".", 1)[0])
+    if generic and not episode_year(name) and not EPISODE_ONLY.search(name):
+        return candidate
+    if not old:
+        return name
+    original, marker = old.rsplit(":", 1)
+    if title.replace(" ", "") != original.replace(" ", ""):
+        return name
+    if marker == "?" or (marker.isdigit() and ident.startswith("s") and episode_year(candidate) == marker):
+        return candidate
+    return name
+
+
+def pair_name(post):
+    return post.get("match_name") or post["name"]
+
+
+def alias_for_pair(video, sub):
+    """An owner can explicitly teach a title, never an episode or edition override."""
+    left, right = pair_name(video), pair_name(sub)
+    v, s = batch_media_key(left), batch_media_key(right, True)
+    if not v or not s or v == s or release_cut(left) != release_cut(right):
+        return None
+    title, marker = v.rsplit(":", 1)
+    alias, other = s.rsplit(":", 1)
+    if marker == "?" or marker != other or max(len(title), len(alias)) > 160:
+        return None
+    if re.findall(r"\d+", title) != re.findall(r"\d+", alias):
+        return None
+    if marker.startswith("s"):
+        if episode_year(left) != episode_year(right):
+            return None
+        marker = "series:" + (episode_year(left) or "?")
+    return marker, alias, title
+
+
+def remember_pair(review, choice, uid):
+    if uid != int(Config.OWNER) or choice[2:] != (review.video, review.subtitle):
+        return False
+    rule = alias_for_pair(review.videos[review.video], review.subtitles[review.subtitle])
+    if not rule or rule != review.alias:
+        return False
+    scope, alias, title = rule
+    source = "trymoviesgsllery"
+    try:
+        aliases = load_title_aliases(source)
+    except Exception:
+        logger.exception("Could not check owner title aliases")
+        return False
+    if (scope, title) in aliases or aliases.get((scope, alias), title) != title:
+        return False
+    entry = {"kind": "channel_title_alias", "source": source, "scope": scope, "alias": alias, "title": title}
+    try:
+        result = Database.mergebot.channel_mux_settings.update_one(
+            {"_id": f"{source}:title-alias:{scope}:{alias}"}, {"$setOnInsert": entry}, upsert=True)
+    except Exception:
+        logger.exception("Could not save owner title alias")
+        return False
+    return result.upserted_id is not None or aliases.get((scope, alias)) == title
+
+
+def explain_miss(key, name, subtitles):
+    if not key:
+        return "Missing title or ambiguous episode number"
+    if not subtitles:
+        return "No usable subtitles in this batch"
+    title, marker = key.rsplit(":", 1)
+    same = []
+    for other, filename, _ in subtitles:
+        if not other:
+            continue
+        label, code = other.rsplit(":", 1)
+        if title.replace(" ", "") != label.replace(" ", ""):
+            continue
+        if marker == code:
+            if release_cut(name) != release_cut(filename):
+                cuts = lambda n: ", ".join(sorted(release_cut(n))) or "unspecified"
+                return f"Edition mismatch ({cuts(name)} vs {cuts(filename)}). Verify timing."
+            a, b = episode_year(name), episode_year(filename)
+            if marker.startswith("s") and a and b and a != b:
+                return f"Series year mismatch · video {a}, subtitle {b}"
+        same.append(code)
+    if same:
+        reason = "Season/episode" if marker.startswith("s") else "Year"
+        return f"{reason} mismatch or ambiguity · video {marker}, subtitles {', '.join(sorted(set(same))[:6])}"
+    return f"No unique title match · {key}"
+
+
 def load_title_aliases(source):
     return {
         (entry["scope"], entry["alias"]): entry["title"]
@@ -148,11 +256,13 @@ def load_title_aliases(source):
     }
 
 
-def apply_title_alias(key, aliases):
+def apply_title_alias(key, aliases, name=""):
     if not key:
         return None
     title, identifier = key.rsplit(":", 1)
     scope = "series" if identifier.startswith("s") else identifier
+    if scope == "series":
+        title = aliases.get(("series:" + (episode_year(name) or "?"), title), title)
     visited = []
     while (scope, title) in aliases and title not in visited:
         visited.append(title)
@@ -189,6 +299,26 @@ def similar_title(title, sub_title):
     return transposed or SequenceMatcher(None, title, sub_title, autojunk=False).ratio() >= 0.92
 
 
+def episode_typo(left, right):
+    """One edit in one substantial word, excluding short titles and numbers."""
+    a, b = left.split(), right.split()
+    if min(len(left.replace(" ", "")), len(right.replace(" ", ""))) < 9 or len(a) != len(b):
+        return False
+    changed = [(x, y) for x, y in zip(a, b) if x != y]
+    if len(changed) != 1:
+        return False
+    short, long = sorted(changed[0], key=len)
+    if len(short) < 4 or not short.isalpha() or not long.isalpha():
+        return False
+    if len(long) == len(short) + 1:
+        return any(long[:i] + long[i+1:] == short for i in range(len(long)))
+    if len(long) != len(short):
+        return False
+    diff = [i for i, (x, y) in enumerate(zip(short, long)) if x != y]
+    return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
+                             and short[diff[0]:diff[1]+1] == long[diff[0]:diff[1]+1][::-1])
+
+
 def subtitle_candidates(video_key, video_name, subtitles, video_keys):
     if not video_key:
         return []
@@ -221,13 +351,15 @@ def subtitle_candidates(video_key, video_name, subtitles, video_keys):
                 known_years.add(sub_id)
             if len(known_years) < 2 and (identifier == "?" or identifier.isdigit()) and (sub_id == "?" or sub_id.isdigit()):
                 yearless.append(item)
-        elif identifier.isdigit() and identifier == sub_id and min(len(title), len(sub_title)) >= 6:
-            if sub_key in video_keys or not similar_title(title, sub_title):
+        elif identifier == sub_id and (identifier.isdigit() or identifier.startswith("s")) and min(len(title), len(sub_title)) >= 6:
+            if identifier.startswith("s") and not episode_typo(title, sub_title):
+                continue
+            if sub_key in video_keys or (identifier.isdigit() and not similar_title(title, sub_title)):
                 continue
             # A typo must resolve to a single distinct movie in this range.
             if not any(
                 key != video_key and key.endswith(":" + identifier)
-                and similar_title(key.rsplit(":", 1)[0], sub_title)
+                and (episode_typo if identifier.startswith("s") else similar_title)(key.rsplit(":", 1)[0], sub_title)
                 for key in video_keys
             ):
                 fuzzy.append(item)

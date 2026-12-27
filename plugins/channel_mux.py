@@ -24,6 +24,7 @@ from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, episode_y
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
+from helpers.direct_mux import matching_name, pair_name, alias_for_pair, remember_pair, explain_miss
 from helpers.telegram_flood import paced_send
 from helpers.utils import UserSettings
 from helpers import operations as ops
@@ -65,11 +66,12 @@ def channel_media(message):
     subtitle = extension in SUBTITLE_EXTENSIONS
     if not subtitle and extension not in SUBTITLE_VIDEO_EXTENSIONS:
         return None
+    parsed = matching_name(name, subtitle, getattr(message, "caption", None))
     identity = media.file_unique_id
     post_id = f"{message.chat.id}:file:{identity}" if identity else f"{message.chat.id}:{message.id}"
     return {
         "_id": post_id, "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
-        "name": name, "subtitle": subtitle, "key": batch_media_key(name, subtitle),
+        "name": name, "subtitle": subtitle, "match_name": parsed, "key": batch_media_key(parsed, subtitle),
         "state": "oversized" if (media.file_size or 0) > MAX_FILE_BYTES else "pending",
         "attempts": 0, "file_size": media.file_size, "file_unique_id": identity,
     }
@@ -86,7 +88,7 @@ async def unique_subtitles(client, candidates, messages):
     for post in candidates.values():
         size = post.get("file_size")
         if post["subtitle"] and post["key"] and size and 0 < size <= 2_000_000:
-            key = (post["key"], episode_year(post["name"]), frozenset(release_cut(post["name"])),
+            key = (post["key"], episode_year(pair_name(post)), frozenset(release_cut(pair_name(post))),
                    size, Path(post["name"]).suffix.lower())
             groups.setdefault(key, []).append(post)
     unique = dict(candidates)
@@ -239,7 +241,7 @@ async def review_range(client, message, links, *, manual=False):
         review = Review(start, end, source.id, videos, subtitles, selected, reasons, blocked, manual_ids)
         text, markup = review_message(review)
         inferred = [str(vid) for vid, sid in selected.items()
-                    if any(assume_season_one(post["name"]) != post["name"]
+                    if any(assume_season_one(pair_name(post)) != pair_name(post)
                            for post in (videos[vid], subtitles[sid]))]
         if inferred:
             ids = ", ".join(inferred[:8]) + ("…" if len(inferred) > 8 else "")
@@ -274,28 +276,16 @@ def existing_video(video):
 def rejection_reason(video, matches, subtitles):
     if matches:
         return "multiple subtitle matches " + ", ".join(f"#{p['message_id']}" for p in matches[:8])
-    if not video["key"]:
-        return "unrecognized video title or episode"
-    title = video["key"].rsplit(":", 1)[0]
-    for key, name, post in subtitles:
-        if key == video["key"] and release_cut(name) != release_cut(video["name"]):
-            def cuts(name):
-                return ", ".join(sorted(release_cut(name))) or "unspecified"
-            return f"Edition mismatch ({cuts(video['name'])} vs {cuts(name)}). Verify timing."
-    if any(key.rsplit(":", 1)[0] == title for key, _, _ in subtitles):
-        return "year or episode conflict, or ambiguous yearless match"
-    if not subtitles:
-        return "no usable subtitles in these posts"
-    return f"no unique title match for {video['key']} in these posts"
+    return explain_miss(video["key"], pair_name(video), subtitles)
 
 
 def match_range(candidates, *, manual=False, reasons=None, blocked=None):
     candidates = list(candidates)
     aliases = load_title_aliases(SOURCE)
     for post in candidates:
-        post["key"] = apply_title_alias(post["key"], aliases)
+        post["key"] = apply_title_alias(post["key"], aliases, pair_name(post))
     subtitles = [
-        (post["key"], post["name"], post) for post in candidates
+        (post["key"], pair_name(post), post) for post in candidates
         if post["subtitle"] and post["key"] and post["state"] != "oversized"
     ]
     video_keys = {post["key"] for post in candidates if not post["subtitle"] and post["key"]}
@@ -304,7 +294,7 @@ def match_range(candidates, *, manual=False, reasons=None, blocked=None):
     for video in sorted(candidates, key=lambda post: post["message_id"]):
         if video["subtitle"]:
             continue
-        matches = subtitle_candidates(video["key"], video["name"], subtitles, video_keys)
+        matches = subtitle_candidates(video["key"], pair_name(video), subtitles, video_keys)
         existing = existing_video(video)
         if video["state"] == "oversized":
             reason = "over 2 GB"
@@ -404,7 +394,12 @@ async def handle_range_callback(client, query):
             reviews[user_id] = updated
             return
         if action not in ("approve", "cancel"):
+            if action == "remember" and not await asyncio.to_thread(remember_pair, review, choice, user_id):
+                await paced_send(chat_id, query.message.reply_text, "Alias could not be saved. Use Confirm pair for this video only.")
+                return
             updated = review.move(choice)
+            if action == "check" and user_id == int(Config.OWNER):
+                updated.alias = alias_for_pair(updated.videos[updated.video], updated.subtitles[updated.subtitle])
             text, markup = review_message(updated)
             await query.message.edit_text(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
             reviews[user_id] = updated

@@ -28,6 +28,7 @@ class Review:
     token: str = field(default_factory=lambda: uuid4().hex)
     actions: list = field(default_factory=list)
     private: bool = False
+    alias: tuple | None = None
 
     @property
     def pairs(self):
@@ -36,8 +37,8 @@ class Review:
     def move(self, action):
         screen, page, video, subtitle = action
         options = dict(screen=screen, page=page, video=video, subtitle=subtitle,
-                       token=uuid4().hex, actions=[])
-        if screen == "confirm":
+                       token=uuid4().hex, actions=[], alias=None)
+        if screen in ("confirm", "remember"):
             options.update(screen="home", selected={**self.selected, video: subtitle},
                            manual=self.manual | {video})
         return replace(self, **options)
@@ -82,6 +83,10 @@ class Review:
                           "", "Manual pairing overrides automatic matching. Check the title, year, episode and edition. Timing may differ.",
                           "This changes only this video. Nothing is queued until batch approval."])
             rows.append([button("✅ Confirm pair", "confirm", 0, self.video, self.subtitle)])
+            if self.alias:
+                scope, alias, title = self.alias
+                lines.append(f"Remember now for future batches ({scope}): {alias} → {title}")
+                rows.append([button("✅ Confirm & remember", "remember", 0, self.video, self.subtitle)])
             rows.append([button("‹ Choose another subtitle", "subs", self.page, self.video)])
             rows.append([button("Back to batch", "home")])
         else:
@@ -111,6 +116,12 @@ class Review:
                     detail = self.reasons.get(item, "No automatic match")
                     if item in self.selected:
                         detail = "→ " + self.subtitles[self.selected[item]]["name"][:155]
+                    sources = [post]
+                    if item in self.selected:
+                        sources.append(self.subtitles[self.selected[item]])
+                    for source in sources:
+                        if source.get("match_name") and source["match_name"] != source.get("item", (None, source["name"]))[1]:
+                            detail += "\nCaption · " + source["match_name"][:85]
                     lines.append(f"{number}. {post['name'][:155]}\n{detail[:160]}")
                     rows.append([button(f"{number}. {label(post)}", "subs", 0, item)])
             nav = []
