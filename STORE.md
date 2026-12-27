@@ -22,4 +22,14 @@ Review the entire preview and send /storepublish with its eight-character code. 
 
 Within each episode, quality and language, keep at least 100,000,000 bytes apart. Maximize eligible count up to four originals, then prefer better sources and bitrate. Tamil dubs have no cap. Dual audio counts toward both. No 360p. No 480p when higher eligible quality exists for that language. A later higher-quality release does not delete prior posts.
 
-Run python -m unittest discover -s tests -p test_store_selection.py and node tests/catalogue.test.js. Live catalogue layout, user session, channel permissions and deployment still need validation. This version does not crawl the full site or discover new titles unattended.
+Run python -m unittest discover -s tests -p test_store_selection.py and node tests/catalogue.test.js. Live catalogue layout, user session, channel permissions and deployment still need validation. Full archive crawling is not included. See release discovery below.
+
+## Live status and release discovery
+
+Use /storehelp in owner DM. /storechannel now displays a one-time command to pin the verified numeric channel ID in MongoDB when STORE_CHANNEL_ID is unset. Environment settings override the pin. /storeids IrisFileStore122Bot shows recent IDs.
+
+Use /storelatest all for the current public Movie, Series and Asian listing cards. /storelatest reports new titles and changed episode markers since the previous scan. /storemonitor on enables hourly checks while the service is running. /storemonitor off disables scheduled checks. Reports go only to the owner. /storestatus includes the last scan, transfer progress and age. No catalogue command sends media or approves publication.
+
+The public latest pages are bounded and can include overlapping titles. Listings without category metadata may require manual removal of anime. Private content, earlier catalogue pages, paid access and advertisement checks are outside this scanner. If a category fails to load, its previous snapshot is retained. A static listing without server-rendered cards reports unavailable. Complete normal access on the website for each selected title.
+
+Run python -m unittest discover -s tests -p 'test_store*.py' before deploying. For the existing loki host, tools/store-deploy.sh requires a clean tracked checkout, a fast-forward from the existing production branch to the expected fetched SHA, and the running cinebuddy.service. It runs offline tests before restarting. A test failure leaves the previous process running with the updated checkout on disk. Check the service manually on any failure.
