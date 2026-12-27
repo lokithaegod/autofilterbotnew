@@ -11,25 +11,43 @@ from test_store_search import message
 
 class Daily(unittest.TestCase):
     today = date(2026, 12, 27)
-    movie = dict(id=22, original_language="ml", release_date="2026-04-12", title="Dridam")
+    movie = dict(film="http://www.wikidata.org/entity/Q22", code="ml", released="2026-04-12", title="Dridam",links="2")
 
-    def test_languages_and_backfill(self):
+    @patch("helpers.store_daily.time.sleep")
+    def test_languages_and_backfill(self, sleep):
         db = MagicMock()
         db.find_one.return_value = {"enabled":True}
-        with patch.object(d, "discover", return_value=[self.movie]) as fetch:
+        movies = [dict(self.movie,film=f"Q{i}") for i in range(1,52)]
+        with patch.object(d, "discover", return_value=movies) as fetch:
             d.refresh(db, self.today, {})
-        self.assertEqual([call.args[2] for call in fetch.call_args_list[:9]],
-                         ["ml","ta","te","kn","hi","en","ko","ja",None])
-        self.assertEqual({call.args[0] for call in fetch.call_args_list},{2026,2025})
-        self.assertEqual(db.update_one.call_count,2)
-        fields = db.update_one.call_args.args[1]["$set"]
-        self.assertEqual((fields["archive"],fields["count"]),(2024,1))
+            self.assertEqual(fetch.call_count,12)
+            self.assertEqual({call.args[0].year for call in fetch.call_args_list},{2026})
+            fields = db.update_one.call_args.args[1]["$set"]
+            self.assertEqual((fields["archive"],fields["count"]),(2025,51))
+            fetch.reset_mock()
+            d.refresh(db,self.today,fields)
+            self.assertEqual({call.args[0].year for call in fetch.call_args_list},{2025})
+            self.assertEqual(db.update_one.call_args.args[1]["$set"]["archive"],2024)
+
+    def test_priority(self):
+        rows = [dict(self.movie,code=lang,links="25") for lang in ("fr","ja","ko","en","hi","kn","te","ta","ml")]
+        items = sorted(d.candidates(rows,2026,self.today),key=lambda r:r["priority"])
+        self.assertEqual([x["original"] for x in items],["ml","ta","te","kn","hi","en","ko","ja","fr"])
+        self.assertEqual(d.ORDER[:2],[("year",-1),("priority",1)])
 
     def test_exclusions(self):
         rows = [dict(self.movie, **change) for change in [
-            {"release_date":"2026-12-30"}, {"original_language":"ja","genre_ids":[16]},
-            {"adult":True}, {"title":"/start"}, {"release_date":"2025-05-03"}]]
-        self.assertEqual(list(d.candidates(rows,2026,self.today,None)),[])
+            {"released":"2026-12-30"}, {"code":"fr","links":"3"},
+            {"title":"/start"}, {"released":"2025-05-03"}]]
+        self.assertEqual(list(d.candidates(rows,2026,self.today)),[])
+
+    def test_reservation_cannot_skip_language(self):
+        db = MagicMock()
+        db.find_one.return_value = {"_id":"wd_Q22","year":2026,"priority":0}
+        db.find_one_and_update.return_value = None
+        self.assertIsNone(d.take(db,100))
+        self.assertEqual(db.find_one_and_update.call_args.args[0],{"_id":"wd_Q22","due":{"$lte":100}})
+        self.assertEqual(db.find_one_and_update.call_args_list[0].args[0]["$or"][1]["priority"],{"$lte":0})
 
     def test_failed_refresh_keeps_cursor(self):
         db = MagicMock()
@@ -49,7 +67,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.cfg = dict(enabled=True,account=123,destination=-1001,sources=[9])
         self.state = dict(self.cfg,peer=9,date=d.datetime.now(d.IST).date().isoformat())
         self.docs = {"autodelivery":self.cfg,"daily_movies":self.state}
-        self.p.jobs.find_one.side_effect = lambda q: self.docs.get(q.get("_id"))
+        self.p.jobs.find_one.side_effect = lambda q, **kw: {"_id":"film_22","year":2026,"priority":0} if q.get("film") else self.docs.get(q.get("_id"))
         self.p.jobs.find_one_and_update.return_value = dict(_id="film_22", name="Dridam",year=2026,original="ml")
         def update(q,data,**kwargs):
             self.docs.setdefault(q["_id"],{}).update(data.get("$set",{}))
@@ -68,6 +86,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.state["enabled"])
         self.client.send_message.assert_awaited_once()
         self.reader.forward_messages.assert_not_called()
+
+    async def test_missing_title_alert(self):
+        with patch.object(self.p.store_search,"search",new_callable=AsyncMock):
+            await self.p.daily_tick(self.client)
+        self.assertIn("No eligible file",self.client.send_message.call_args.args[1])
+        self.assertTrue(self.state["enabled"])
 
     async def test_pinned_query_and_delivery(self):
         msg = message()

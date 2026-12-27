@@ -1,85 +1,101 @@
-"""Daily release discovery. Keep movie IDs and retries separate from delivery jobs."""
-from datetime import datetime, timedelta, timezone
-import os
+"""Token-free movie lists, year and language ordering, and persistent retries."""
+from datetime import date, datetime, timedelta, timezone
 import re
+import time
 
 from helpers.store_search import request, words
 
 LANGUAGES = ("ml", "ta", "te", "kn", "hi", "en", "ko", "ja")
 IST = timezone(timedelta(hours=5, minutes=30))
 STATE = {"_id": "daily_movies"}
+ORDER = [("year",-1), ("priority",1), ("recent",-1), ("alpha",1), ("_id",1)]
 
 
-def discover(year, today, language):
+def discover(start, end):
     import requests
-    params = {"primary_release_year": year, "primary_release_date.lte": today.isoformat(),
-              "include_adult": "false", "language": "en-US", "page": 1,
-              "sort_by": "popularity.desc" if language else "vote_average.desc"}
-    if language:
-        params["with_original_language"] = language
-    else:
-        params["vote_count.gte"] = 500
-    response = requests.get("https://api.themoviedb.org/3/discover/movie", params=params,
-                            headers={"Authorization": "Bearer " + os.environ["STORE_TMDB_TOKEN"]},
-                            timeout=15, allow_redirects=False)
+    # Date windows keep the public query bounded without a result-count limit.
+    query = f"""
+    SELECT DISTINCT ?film ?title ?code ?released ?links WHERE {{
+      ?film wdt:P577 ?released .
+      FILTER(?released >= "{start}T00:00:00Z"^^xsd:dateTime &&
+             ?released < "{end}T00:00:00Z"^^xsd:dateTime)
+      VALUES ?type {{ wd:Q11424 wd:Q24869 wd:Q202866 }}
+      ?film wdt:P31 ?type ; wdt:P364 ?language ; rdfs:label ?title ;
+            wikibase:sitelinks ?links .
+      ?language wdt:P218 ?code .
+      FILTER(LANG(?title)="en")
+      FILTER NOT EXISTS {{ ?film wdt:P31 wd:Q202866 ; wdt:P364 wd:Q5287 }}
+      FILTER NOT EXISTS {{ ?film wdt:P577 ?prior . FILTER(?prior < ?released) }}
+    }}"""
+    response = requests.get("https://query.wikidata.org/sparql",
+        params={"query": query, "format":"json"},
+        headers={"User-Agent":"CineBuddyMovieList/1.0 (https://github.com/lokithaegod/autofilterbotnew)"},
+        timeout=70, allow_redirects=False)
     response.raise_for_status()
-    return response.json()["results"][:20]
+    return [{k:v["value"] for k,v in row.items()} for row in response.json()["results"]["bindings"]]
 
 
-def candidates(results, year, today, language):
-    for rank, movie in enumerate(results):
-        code = movie.get("original_language") or ""
-        name = " ".join((movie.get("title") or "").split())
+def candidates(results, year, today):
+    for movie in results:
+        code = movie["code"]
+        name = " ".join(movie["title"].split())
+        key = movie["film"].rsplit("/",1)[-1]
         try:
-            released = datetime.strptime(movie.get("release_date") or "", "%Y-%m-%d").date()
-            if (released.year != year or released > today or movie.get("adult")
-                    or type(movie.get("id")) is not int or not words(name)
-                    or (language and language != code) or re.search(r"[@<>/]", name)
-                    or (code == "ja" and 16 in movie.get("genre_ids", []))):
+            released = date.fromisoformat(movie["released"][:10])
+            if (released.year != year or released > today or not re.fullmatch("Q[0-9]+",key)
+                    or not words(name) or re.search(r"[@<>/]", name)
+                    or (code not in LANGUAGES and int(movie["links"]) < 10)):
                 continue
             request(["movie", code, str(year), name])
         except ValueError:
             continue
-        yield dict(_id="film_" + str(movie["id"]), film=True, name=name, year=year,
-                   original=code, rank=rank, priority=LANGUAGES.index(code) if code in LANGUAGES else 8,
+        yield dict(_id="wd_" + key, film=True, name=name, year=year, original=code,
+                   priority=LANGUAGES.index(code) if code in LANGUAGES else len(LANGUAGES),
                    recent=released.isoformat() if year == today.year else "", alpha=name.casefold())
 
 
 def refresh(db, today, state):
-    """Retry partial refreshes without resetting completed searches."""
-    archive = state.get("archive", today.year - 1)
-    if archive < 1888 or archive >= today.year:
-        archive = today.year - 1
-    count = 0
-    for year in (today.year, archive):
-        batch = {}
-        for lang in (*LANGUAGES, None):
-            if not (db.find_one(STATE) or {}).get("enabled"):
-                return
-            results = discover(year, today, lang)
-            for row in candidates(results, year, today, lang):
-                batch.setdefault(row["_id"], row)
-        for key, movie in batch.items():
-            movie.pop("_id")
-            db.update_one({"_id":key}, {"$set":movie, "$setOnInsert":{"due":0}}, upsert=True)
-        count += len(batch)
-    db.update_one(STATE, {"$set":{"date":today.isoformat(), "archive":archive-1,
-                                  "count":count, "refresh_retry":0, "refresh_error":""}})
+    """Load the current year daily. Open one older year only after first passes finish."""
+    live = state.get("date") != today.isoformat()
+    year = today.year if live else state.get("archive", today.year-1)
+    if year < 1900:
+        return
+    batch = {}
+    for month in range(1,13):
+        start = date(year,month,1)
+        if start > today:
+            break
+        end = min(today+timedelta(days=1), date(year+month//12,month%12+1,1))
+        if not (db.find_one(STATE) or {}).get("enabled"):
+            return
+        for row in candidates(discover(start,end),year,today):
+            key = row["_id"]
+            if key not in batch or row["priority"] < batch[key]["priority"]:
+                batch[key] = row
+        time.sleep(0.3)
+    for key, movie in batch.items():
+        movie.pop("_id")
+        db.update_one({"_id":key}, {"$set":movie, "$setOnInsert":{"due":0}}, upsert=True)
+    db.update_one(STATE, {"$set":{"date":today.isoformat(), "list_year":year,
+        "archive":state.get("archive",year-1) if live else year-1,
+        "count":len(batch), "refresh_retry":0, "refresh_error":""}})
 
 
 def take(db, now):
-    # Reserve before sending a query. A restart can recover a stale reservation.
-    # Fresh titles ahead of rechecks, except every fifth slot for overdue retries.
-    queue = {"film":True, "due":{"$lte":now}}
-    if int(now // 180) % 5:
-        first = db.find_one_and_update({"film":True, "due":0},
-            {"$set":{"due":now+1800}}, sort=[("year",-1),("recent",-1),
-                                             ("priority",1),("alpha",1),("_id",1)])
-        if first:
-            return first
-    return db.find_one_and_update(queue,
-        {"$set":{"due":now+1800}}, sort=[("due",1), ("year",-1), ("recent",-1),
-                                         ("priority",1), ("alpha",1), ("_id",1)])
+    # Reserve the first unattempted movie. Do not jump languages after a crash.
+    first = db.find_one({"film":True,"last":{"$exists":False}},sort=ORDER)
+    if first:
+        # Allow due retries from completed groups, without opening a later group.
+        retry = db.find_one_and_update({"film":True, "last":{"$exists":True},
+            "due":{"$lte":now}, "$or":[{"year":{"$gt":first["year"]}},
+                {"year":first["year"],"priority":{"$lte":first["priority"]}}]},
+            {"$set":{"due":now+1800}},sort=[("due",1),*ORDER])
+        if retry:
+            return retry
+        query = {"_id":first["_id"],"due":{"$lte":now}}
+    else:
+        query = {"film":True,"due":{"$lte":now}}
+    return db.find_one_and_update(query, {"$set":{"due":now+1800}}, sort=ORDER)
 
 
 def finish(db, movie, count, now):

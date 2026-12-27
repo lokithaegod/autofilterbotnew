@@ -88,7 +88,7 @@ async def wait(reader, peer, floor, previous=None, file=False):
     raise ValueError("No new result in 30s. Check ProSearch chat.")
 
 
-async def search(reader, plan, progress, expected=None):
+async def search(reader, plan, progress, expected=None, missing=None):
     peer = await reader.get_users(BOT)
     if not peer.is_bot:
         raise ValueError("Unexpected source")
@@ -124,10 +124,23 @@ async def search(reader, plan, progress, expected=None):
                 next_id = latest.id
             if not next_id:
                 raise ValueError("Missing chat history")
-            result = await reader.request_callback_answer(peer.id, page.id, b.callback_data)
+            try:
+                result = await reader.request_callback_answer(peer.id, page.id, b.callback_data)
+            except asyncio.TimeoutError:
+                # Some bots deliver media without acknowledging the button.
+                result = None
             if GATE.search(getattr(result, "message", "") or ""):
                 raise ValueError("Access prompt. Check ProSearch chat, then retry.")
-            item = parse(plan, await wait(reader, peer.id, next_id, file=True))
+            try:
+                received = await wait(reader, peer.id, next_id, file=True)
+            except ValueError as exc:
+                if not missing or not str(exc).startswith("No new result"):
+                    raise
+                await missing(label, "No file received in 30s")
+                continue
+            if missing and received.has_protected_content:
+                await missing(label, "Forwarding restricted")
+            item = parse(plan, received)
             if item:
                 rows[item["uid"]] = item
         if not more:
