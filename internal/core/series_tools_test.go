@@ -125,3 +125,45 @@ func TestTransferPauseResumeAndStaleControls(t *testing.T) {
 		t.Fatal("paused transfer ignored stop")
 	}
 }
+
+func TestBadGeniusMixedMenu(t *testing.T) {
+	f := testDirectFile
+	cfg := &config.Config{}
+	r := &autofilter.SearchResult{UniqueId: "mixed", ChatID: 7, FromUser: 7,
+		PremiumFiles: []autofilter.Files{{f("locked", "Bad.Genius.2017.Mux.mkv")}},
+		Files:        []autofilter.Files{{f("ep", "Bad.Genius.S01E01.mkv"), f("sub", "Bad.Genius.2017.srt"), f("ep2", "Bad.Genius.S01E02.mkv")}, {f("unknown", "Bad.Genius.E03.mkv")}}}
+	var movies autofilter.Files
+	for _, id := range strings.Split("a b c d e f g h i j k", " ") {
+		file := f(id, "Bad.Genius.2017.720p."+id+".mkv")
+		movies = append(movies, file)
+		r.Files[1] = append(r.Files[1], file)
+	}
+	for _, unlocked := range []bool{true, false} {
+		p := premiumSearchKeyboard(r, 0, "ExampleBot", cfg, unlocked)
+		if p[2][0].CallbackData != "series|mixed|-1|0" || p[3][1].CallbackData != p[2][0].CallbackData {
+			t.Fatal(p)
+		}
+	}
+	first := seriesKeyboard(r, -1, 0, "ExampleBot", cfg)
+	if first[0][0].Text != "Season 01 · 2 episodes" || first[1][0].Text != "🎬 Normal Files · 11" || first[12][1].CallbackData != "series|mixed|-2|1" {
+		t.Fatal(first)
+	}
+	second := seriesKeyboard(r, -2, 1, "ExampleBot", cfg)
+	if second[3][0].CallbackData != "series|mixed|-2|0" {
+		t.Fatal(second)
+	}
+	got := append(slices.Clone(first[2:12]), second[2])
+	for i, row := range movies.Process(7, "ExampleBot", cfg) {
+		if got[i][0].Url != row[0].Url {
+			t.Fatal(i, got)
+		}
+	}
+	if seriesKeyboard(r, -2, 2, "ExampleBot", cfg) != nil {
+		t.Fatal("invalid regular page accepted")
+	}
+	for _, row := range seriesKeyboard(r, 0, 0, "ExampleBot", cfg) {
+		if strings.Contains(row[0].Text, "Normal Files") || strings.Contains(row[0].Text, "2017") {
+			t.Fatal(row)
+		}
+	}
+}
