@@ -46,9 +46,16 @@ func freeSeriesGroups(r *autofilter.SearchResult) []seasonGroup {
 }
 
 func seriesGroups(r *autofilter.SearchResult) []seasonGroup {
+	groups, _ := splitSeriesResults(r.PremiumFiles, r.Files)
+	return groups
+}
+
+// Only regular search pages are passed here for user-facing menus.
+func splitSeriesResults(sections ...[]autofilter.Files) ([]seasonGroup, autofilter.Files) {
+	var movies autofilter.Files
 	var out []seasonGroup
 	idx := map[seasonKey]int{}
-	for _, pages := range [][]autofilter.Files{r.PremiumFiles, r.Files} {
+	for _, pages := range sections {
 		for _, page := range pages {
 			for _, f := range page {
 				if !canHaveMovieAudio(f.File) || isSubtitleFile(f.FileName) {
@@ -56,6 +63,9 @@ func seriesGroups(r *autofilter.SearchResult) []seasonGroup {
 				}
 				title, s, e, ok := autofilter.EpisodeInfo(f.FileName)
 				if !ok {
+					if !autofilter.IsEpisode(f.FileName) {
+						movies = append(movies, f)
+					}
 					continue
 				}
 				key := seasonKey{title, s}
@@ -79,7 +89,7 @@ func seriesGroups(r *autofilter.SearchResult) []seasonGroup {
 	for _, g := range out {
 		sort.SliceStable(g.entries, func(i, j int) bool { return g.entries[i].episode < g.entries[j].episode })
 	}
-	return out
+	return out, movies
 }
 
 func seriesLink(id string, group, page int) string {
@@ -90,8 +100,42 @@ func seasonsRow(id string) []inlineButton {
 	return []inlineButton{action("📺 Seasons", seriesLink(id, -1, 0))}
 }
 
+// Negative groups route the season overview (-1) and its movie pager (-2).
+const regularMovieGroup = -2
+const regularMoviePageSize = 10
+
+func regularMovieRows(r *autofilter.SearchResult, movies autofilter.Files, page int, username string, opts autofilter.ProcessFilesOptions) inlineRows {
+	total := (len(movies) + regularMoviePageSize - 1) / regularMoviePageSize
+	if page < 0 || page >= total {
+		return nil
+	}
+	start := page * regularMoviePageSize
+	rows := inlineRows{{action(fmt.Sprintf("🎬 Normal Files · %d", len(movies)), "ignore")}}
+	rows = append(rows, movies[start:min(start+regularMoviePageSize, len(movies))].Process(r.ChatID, username, opts)...)
+	if total > 1 {
+		var nav []inlineButton
+		if page > 0 {
+			nav = append(nav, action("‹ Back", seriesLink(r.UniqueId, regularMovieGroup, page-1)))
+		}
+		nav = append(nav, action(fmt.Sprintf("Movies %d/%d", page+1, total), "ignore"))
+		if page+1 < total {
+			nav = append(nav, action("Next ›", seriesLink(r.UniqueId, regularMovieGroup, page+1)))
+		}
+		rows = append(rows, nav)
+	}
+	return rows
+}
+
 func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string, opts autofilter.ProcessFilesOptions) inlineRows {
-	groups := freeSeriesGroups(r)
+	groups, movies := splitSeriesResults(r.Files)
+	moviePage := 0
+	if group == regularMovieGroup {
+		if page < 0 || len(movies) == 0 {
+			return nil
+		}
+		moviePage = page
+		group, page = -1, 0
+	}
 	if group < -1 || group >= len(groups) || page < 0 {
 		return nil
 	}
@@ -136,6 +180,12 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 	}
 	if group >= 0 {
 		rows = append(rows, seasonsRow(r.UniqueId))
+	} else if len(movies) > 0 {
+		extra := regularMovieRows(r, movies, moviePage, username, opts)
+		if extra == nil {
+			return nil
+		}
+		rows = append(rows, extra...)
 	}
 	if r.ChatID == r.FromUser && (group >= 0 || groups[0].title == groups[len(groups)-1].title) {
 		rows = append(rows, []inlineButton{action("🔔 Follow series", fmt.Sprintf("followtv|%s|%d", r.UniqueId, max(group, 0)))})

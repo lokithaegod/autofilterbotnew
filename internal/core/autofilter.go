@@ -265,8 +265,8 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			unlocked = err == nil && expiry.After(time.Now())
 		}
 		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config, unlocked)
-	} else if groups := freeSeriesGroups(result); len(groups) > 0 {
-		if len(groups)>1 && groups[0].title==groups[len(groups)-1].title {
+	} else if groups, movies := splitSeriesResults(files); len(groups) > 0 {
+		if (len(groups)>1 && groups[0].title==groups[len(groups)-1].title) || (len(movies)>0 && !hasMixedMovieFranchise(search.title,files)) {
 			buttons = seriesKeyboard(result, -1, 0, bot.Username, _app.Config)
 		} else {
 			buttons=append([][]gotgbot.InlineKeyboardButton{seasonsRow(uniqueId)},buttons...)
