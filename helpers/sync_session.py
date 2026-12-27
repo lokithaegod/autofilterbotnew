@@ -11,6 +11,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from helpers.display_progress import stage_progress
 from helpers.manual_preview import cached_video
+from helpers.release_check import check_release
 from helpers.media_cleanup import run_manual_mux
 from helpers.mux_integrity import probe_media, verified_download
 from helpers.output_name import output_name
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 sessions = {}
 VIDEO = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".webm", ".ts"}
 SUBS = {".srt", ".ass", ".ssa", ".vtt"}
-HELP = ("Use /subtitle sync to time Malayalam to English. Use /subtitle check, send one video and up to 10 SRT, ASS, SSA or VTT files, then tap Compare. "
+HELP = ("Use /subtitle sync to time Malayalam to English. Use /subtitle check, send one subtitle with up to 10 videos or one video with up to 10 subtitles, then tap Compare. "
         "Use /subtitle stop to exit. Reply to a video with /fps for FPS alone.")
 
 
@@ -60,6 +61,8 @@ async def read_sub(client, message, folder):
 class Check(ReferenceFlow):
     def __init__(self, uid, control, movie=None):
         self.uid, self.control, self.movie = uid, control, movie
+        self.more_movies = []
+        self.ranking = []
         self.only_fps = movie is not None
         self.screen = "scan" if self.only_fps else "collect"
         self.files, self.candidates = [], []
@@ -119,15 +122,32 @@ class Check(ReferenceFlow):
         elif self.reference_mode:
             self.reference_menu(lines, row)
         elif self.screen == "collect":
-            lines.append("Send one video and up to 10 subtitles in any order. SRT, ASS, SSA and VTT supported.")
-            if self.movie:
-                lines.append("Video · " + (video_media(self.movie).file_name or "received")[:120])
-            lines += [f"{i}. {m.document.file_name[:90]}" for i, m in enumerate(self.files, 1)]
-            if self.movie and self.files:
-                row(("Compare subtitles", "scan"))
-            if len(self.files) <= 2 and all(m.document.file_name.lower().endswith(".srt") for m in self.files):
-                row(("English → Malayalam sync", "reference"))
+            lines.append("Send 1 subtitle + up to 10 videos, or 1 video + up to 10 subtitles. Any order.")
+            movies = [self.movie, *self.more_movies] if self.movie else []
+            for i, movie in enumerate(movies, 1):
+                media = video_media(movie)
+                lines.append(f"Video {i} · {(media.file_name or 'received')[:100]}")
+            lines += [f"Sub {i} · {m.document.file_name[:90]}" for i, m in enumerate(self.files, 1)]
+            if self.more_movies:
+                if self.files:
+                    size = sum(video_media(m).file_size or 0 for m in movies)
+                    lines.append(f"Checks full videos one at a time (up to {size/1e9:.2f} GB). No mux or changes.")
+                    row(("Download & compare videos", "releases"))
+            else:
+                if self.movie and self.files:
+                    row(("Compare subtitles", "scan"))
+                if len(self.files) <= 2 and all(m.document.file_name.lower().endswith(".srt") for m in self.files):
+                    row(("English → Malayalam sync", "reference"))
             lines.append("Only this session collects files. It expires after 10 minutes of inactivity.")
+        elif self.screen == "ranked":
+            lines.append("Original timing vs English cues · estimates only. SRT has no reliable FPS. Pick a video to review.")
+            for rank, score, i, detail in self.ranking:
+                media = video_media(([self.movie] + self.more_movies)[i])
+                name = (media.file_name or "Video").replace("\n", " ")
+                lines.append(f"#{i+1} {name[:84]} · {(media.file_size or 0)/1e6:.0f} MB\n{detail[:190]}")
+                if rank < 4:
+                    row((f"Review #{i+1} · {name[:32]}", f"release{i}"))
+            row(("Back to files", "files"))
         elif self.screen == "scan":
             row(("Retry scan", "scan"))
         elif self.screen == "results":
@@ -275,6 +295,34 @@ class Check(ReferenceFlow):
 
     async def act(self, client, action):
         done = 0
+        if action == "files":
+            self.screen = "collect"
+            return
+        if action == "releases":
+            sub = await read_sub(client, self.files[0], self.folder)
+            self.ranking = []
+            movies = [self.movie, *self.more_movies]
+            for i, movie in enumerate(movies):
+                if not self.current():
+                    return
+                try:
+                    await self.control.edit(f"Checking video {i+1}/{len(movies)} · /subtitle stop to cancel")
+                except (RPCError, OSError):
+                    pass
+                try:
+                    rank, score, detail = await check_release(
+                        client, movie, video_media(movie), sub, self.folder, cached_video(self.uid, movie))
+                except Exception as exc:
+                    logger.warning("Release check failed (%s)", type(exc).__name__)
+                    rank, score, detail = 4, 0, "⚪ Could not verify this video"
+                self.ranking.append((rank, score, i, detail))
+            self.ranking.sort()
+            self.screen = "ranked"
+            return
+        if action.startswith("release"):
+            self.movie = [self.movie, *self.more_movies][int(action[7:])]
+            self.more_movies.clear()
+            action = "scan"
         if action == "reference":
             self.reference_mode = True
             return
@@ -387,7 +435,20 @@ async def run(session, client, action):
         session.timer.cancel()
     try:
         try:
-            note = await session.act(client, action)
+            if action == "releases":
+                session.scan_task = asyncio.create_task(session.act(client, action))
+                try:
+                    note = await session.scan_task
+                except asyncio.CancelledError:
+                    if session.current():
+                        session.close()
+                    if asyncio.current_task().cancelling():
+                        raise
+                    return
+                finally:
+                    session.scan_task = None
+            else:
+                note = await session.act(client, action)
         except (ValueError, OSError, TimeoutError, RPCError) as exc:
             logger.warning("Sync action %s failed (%s)", action, type(exc).__name__)
             note = "Could not complete this action. Check the file or timing and retry."
@@ -421,6 +482,10 @@ async def sync_command(client, message):
         return
     if cmd not in (["subtitle", "sync"], ["subtitle", "check"], ["subtitle", "stop"], ["fps"]):
         await message.reply_text(HELP)
+        return
+    if cmd == ["subtitle", "stop"] and getattr(previous, "scan_task", None):
+        previous.scan_task.cancel()
+        await message.reply_text("Stopping video comparison…")
         return
     if previous and (previous.busy or previous.lock.locked()):
         await message.reply_text("A check is running. Wait for it to finish.")
@@ -474,10 +539,18 @@ async def collect(message):
         doc = message.document
         if video_media(message):
             if session.movie:
-                await message.reply_text("One video per session. Restart to change it.")
-                return True
-            session.movie = message
+                if session.reference_mode or len(session.files) > 1 or len(session.more_movies) >= 9:
+                    await message.reply_text("Compare up to 10 videos with one subtitle in /subtitle check.")
+                    return True
+                if any(m.id == message.id for m in [session.movie, *session.more_movies]):
+                    return True
+                session.more_movies.append(message)
+            else:
+                session.movie = message
         elif doc and Path(doc.file_name or "").suffix.lower() in SUBS:
+            if session.more_movies and session.files:
+                await message.reply_text("Multiple videos use one subtitle. Restart /subtitle check to replace it.")
+                return True
             if session.reference_mode and (len(session.files) >= 2 or
                                            Path(doc.file_name).suffix.lower() != ".srt" or
                                            not doc.file_size or doc.file_size > 4_000_000):

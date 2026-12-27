@@ -20,6 +20,7 @@ from helpers.torrent_download import (
     download_text, parse_torrent, peer_counts, progress_text, safe_file, write_part,
 )
 from helpers.utils import UserSettings
+from helpers.http_input import DirectFile, inspect_link, fetch_file
 
 logger = logging.getLogger(__name__)
 settings = Database.mergebot.torrent_settings
@@ -71,7 +72,8 @@ def keyboard(job, selecting=False, running=False, direct=False):
         if direct:
             rows.append([button("🔗 Direct Download Link", "direct")])
         rows.append([button("📥 Telegram File", "telegram")])
-        rows.append([button("📂 Select Files", "select")])
+        if not isinstance(job.torrent, DirectFile):
+            rows.append([button("📂 Select Files", "select")])
     rows.append([button("❌ Cancel Task", "cancel")])
     return InlineKeyboardMarkup(rows)
 
@@ -80,6 +82,8 @@ def summary(job):
     torrent = job.torrent
     size = sum(torrent.files[index][1] for index in job.selected)
     total = sum(size for _, size in torrent.files)
+    if isinstance(torrent, DirectFile):
+        return f"{torrent.name} · {size/1024**2:.1f} MiB · HTTP"
     peers = (
         f"Connected seeders: {job.counts[0]} · leechers: {job.counts[1]}"
         if job.counts is not None else "Peer counts become available once Aria2 connects."
@@ -133,7 +137,17 @@ async def torrent_input(client, message):
     message.stop_propagation()
 
 
-async def receive_input(client, message):
+@Client.on_message(filters.private & filters.command("fetch"), group=-5)
+async def direct_input(client, message):
+    if message.from_user.id == int(Config.OWNER):
+        if len(message.command) == 2:
+            await receive_input(client, message, link=message.command[1])
+        else:
+            await message.reply_text("Use /fetch https://example.org/file.mp4")
+    message.stop_propagation()
+
+
+async def receive_input(client, message, link=None):
     user = message.from_user
     if not await asyncio.to_thread(permitted, user):
         return
@@ -144,7 +158,7 @@ async def receive_input(client, message):
     if message.document and not 0 < (message.document.file_size or 0) <= MAX_METADATA:
         await paced_send(message.chat.id, message.reply_text, "Send a .torrent file smaller than 4 MiB.")
         return
-    if message.text:
+    if message.text and not link:
         try:
             normalize_magnet(message.text.strip())
         except TorrentError as error:
@@ -156,7 +170,7 @@ async def receive_input(client, message):
         return
     key = secrets.token_hex(12)
     job = requests[key] = Request(key, user.id, message, user)
-    start_task(client, job, read_metadata(client, service, job))
+    start_task(client, job, read_metadata(client, service, job, link))
 
 
 def start_task(client, job, coroutine, release=None):
@@ -171,15 +185,18 @@ def start_task(client, job, coroutine, release=None):
     task.add_done_callback(remove_abandoned_request)
 
 
-async def read_metadata(client, service, job):
+async def read_metadata(client, service, job, link=None):
     message = job.message
     folder = service.root / f"work-{job.key}"
     try:
         job.message = await paced_send(
-            job.user, message.reply_text, "Reading torrent metadata. Submit only files you are authorized to download and distribute.",
+            job.user, message.reply_text, "Checking direct file…" if link else "Reading torrent metadata. Submit only files you are authorized to download and distribute.",
             reply_markup=keyboard(job, running=True),
         )
-        if message.document:
+        if link:
+            async with asyncio.timeout(45):
+                job.torrent = await inspect_link(link, service.max_bytes)
+        elif message.document:
             data = await client.download_media(message, in_memory=True)
             if not data:
                 raise TorrentError("Could not read the torrent file.")
@@ -201,7 +218,7 @@ async def read_metadata(client, service, job):
         raise
     except Exception as error:
         client.torrent_requests.pop(job.key, None)
-        text = str(error) if isinstance(error, TorrentError) else "Could not read torrent metadata."
+        text = str(error) if isinstance(error, TorrentError) else ("Could not verify direct link." if link else "Could not read torrent metadata.")
         if job.message is not message:
             try:
                 async with asyncio.timeout(8):
@@ -318,9 +335,18 @@ async def transfer(client, service, job, indexes, cached, action):
     try:
         await edit_mux_progress(job.message, "Preparing download…", reply_markup=keyboard(job, running=True), final=True)
         entry = cached
-        if not entry:
+        if entry:
+            await edit_mux_progress(job.message, "Reusing cached download…", reply_markup=keyboard(job, running=True))
+        else:
             folder.mkdir(mode=0o700)
-            selected = await service.download(job.torrent, indexes, folder / "payload", download_progress)
+            if isinstance(job.torrent, DirectFile):
+                async def report(text):
+                    with suppress(Exception):
+                        async with asyncio.timeout(5):
+                            await edit_mux_progress(job.message, text, reply_markup=keyboard(job, running=True), parse_mode=PARSE)
+                selected = await fetch_file(job.torrent, folder / "payload", report)
+            else:
+                selected = await service.download(job.torrent, indexes, folder / "payload", download_progress)
             entry = service.retain(folder, job.user, job.torrent, selected)
             retained = True
         if not await feature_enabled() or not await asyncio.to_thread(permitted, job.account):
