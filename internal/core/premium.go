@@ -187,18 +187,34 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if len(parts) != 3 {
 		return nil
 	}
-	days, valid := grantDays(parts[1])
-	if (!premiumReference.MatchString(parts[2]) && !receiptKeyPattern.MatchString(parts[2])) ||
-		!valid || !privateAdminOnly(bot, ctx) {
+	if !privateAdminOnly(bot, ctx) || cb.From.Id != cb.Message.GetChat().Id {
 		return nil
 	}
 	_, _ = cb.Answer(bot, nil)
+	action, ref := parts[1], parts[2]
+	if !premiumReference.MatchString(ref) && !receiptKeyPattern.MatchString(ref) {
+		return paymentAction(bot, ctx, action, ref)
+	}
+	days, valid := grantDays(action)
+	if action == "amount" || valid && days > 0 {
+		return promptPayment(bot, cb.From.Id, ref, cb.Message.GetMessageId())
+	}
+	if action != "decline" {
+		return nil
+	}
+	return finishPayment(bot, ctx, paymentDraft{ref: ref})
+}
+
+func finishPayment(bot *gotgbot.Bot, ctx *ext.Context, d paymentDraft) error {
+	cb := ctx.CallbackQuery
+	days := d.days
+	d.review.Admin = cb.From.Id
 	work, cancel := context.WithTimeout(_app.Ctx, 15*time.Second)
 	defer cancel()
 	approve := days > 0
-	userID, expiry, payload, err := _app.DB.ResolvePremiumRequest(work, parts[2], days, time.Now())
+	userID, expiry, payload, err := _app.DB.ResolvePremiumRequest(work, d.ref, days, time.Now(), d.review)
 	if err != nil {
-		_, sendErr := bot.SendMessage(cb.From.Id, "Could not confirm the decision. Tap again to check.", nil)
+		_, sendErr := bot.SendMessage(cb.From.Id, "Could not confirm the decision. Reopen the original receipt to check.", nil)
 		return sendErr
 	}
 	if userID == 0 {
@@ -232,6 +248,10 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 	}
 	_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup: premiumButtons(chatButton)})
+	if approve {
+		status += fmt.Sprintf("\nUser %d · %s", userID, amountLabel(d.review.Paise))
+		_, _, _ = bot.EditMessageReplyMarkup(&gotgbot.EditMessageReplyMarkupOpts{ChatId: cb.From.Id, MessageId: d.original, ReplyMarkup: premiumButtons(chatButton)})
+	}
 	if deliveryErr != nil {
 		status += "\nThe decision was saved, but Telegram could not notify the subscriber."
 	}

@@ -76,12 +76,25 @@ func TestRenewalStore(t *testing.T) {
 		if ok, e := db.SubmitPremiumRequest(ctx, 2, ref); e != nil || !ok {
 			t.Fatal(e)
 		}
-		id, got, _, e := db.ResolvePremiumRequest(ctx, ref, d, slot)
+		review, e := db.PendingPayment(ctx, ref)
+		if e != nil || review.User != 2 || !review.Previous.Equal(expiry) {
+			t.Fatal(review, e)
+		}
+		review.Admin = 42
+		if d > 0 {
+			review.Paise = 3000
+			stale := review
+			stale.Previous = time.Time{}
+			if _, _, _, e = db.ResolvePremiumRequest(ctx, ref, d, slot, stale); e == nil {
+				t.Fatal("accepted stale preview")
+			}
+		}
+		id, got, _, e := db.ResolvePremiumRequest(ctx, ref, d, slot, review)
 		expiry = expiry.Add(time.Duration(d) * 24 * time.Hour)
 		if e != nil || id != 2 || d > 0 && !got.Equal(expiry) {
 			t.Fatalf("grant %d %v %v", d, got, e)
 		}
-		if id, _, _, e = db.ResolvePremiumRequest(ctx, ref, 200, slot); e != nil || id != 0 {
+		if id, _, _, e = db.ResolvePremiumRequest(ctx, ref, d, slot, review); e != nil || id != 0 {
 			t.Fatal("duplicate approval", e)
 		}
 		actual, e := db.PremiumExpiry(ctx, 2)
@@ -90,7 +103,7 @@ func TestRenewalStore(t *testing.T) {
 		}
 	}
 	claim(slot.Add(81*time.Hour), 0)
-	if _, _, _, e := db.ResolvePremiumRequest(ctx, "bad", 500, slot); e == nil {
+	if _, _, _, e := db.ResolvePremiumRequest(ctx, "bad", 500, slot, PaymentReview{}); e == nil {
 		t.Fatal("accepted invalid term")
 	}
 }
