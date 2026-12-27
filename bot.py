@@ -86,7 +86,7 @@ BOT_MENU = [
 ]
 
 
-OWNER_MENU = [*BOT_MENU, BotCommand("health","Server health"), BotCommand("report","Daily totals"), BotCommand("dmmux", "Mux private batches to Muxed files"),
+OWNER_MENU = [*BOT_MENU, BotCommand("storehelp", "Catalogue and transfers"), BotCommand("health","Server health"), BotCommand("report","Daily totals"), BotCommand("dmmux", "Mux private batches to Muxed files"),
     BotCommand("channelmux", "Control automatic channel muxing"),
     BotCommand("cancelall", "Stop active muxes"),
     BotCommand("ffmpeg", "Apply stream-copy metadata options")]
@@ -98,6 +98,8 @@ class MergeBot(Client):
         from plugins.channel_mux import channel_mux_worker
 
         from helpers.operations import monitor
+        from helpers.store_monitor import monitor as monitor_catalogue
+        self.catalogue_task = self.loop.create_task(monitor_catalogue(database.Database.mergebot.store_jobs, self, int(Config.OWNER)))
         self.monitor_task = self.loop.create_task(monitor(self))
         self.channel_mux_task = self.loop.create_task(channel_mux_worker(self))
         self.media_cleanup_task = self.loop.create_task(daily_media_cleanup())
@@ -120,7 +122,7 @@ class MergeBot(Client):
         return LOGGER.info("Bot Started!")
 
     def stop(self):
-        for name in ("media_cleanup_task", "channel_mux_task", "monitor_task"):
+        for name in ("catalogue_task", "media_cleanup_task", "channel_mux_task", "monitor_task"):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()
