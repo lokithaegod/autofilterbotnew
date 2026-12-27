@@ -88,12 +88,14 @@ async def wait(reader, peer, floor, previous=None, file=False):
     raise ValueError("No new result in 30s. Check ProSearch chat.")
 
 
-async def search(reader, plan, progress):
+async def search(reader, plan, progress, expected=None):
     peer = await reader.get_users(BOT)
     if not peer.is_bot:
         raise ValueError("Unexpected source")
     plan["peer"] = peer.id
     plan["account"] = (await reader.get_me()).id
+    if expected and expected != (plan["peer"], plan["account"]):
+        raise ValueError("Unexpected source or account")
     query = await reader.send_message(peer.id, plan["title"], parse_mode=None)
     page = await wait(reader, peer.id, query.id)
     seen = set()
@@ -131,6 +133,9 @@ async def search(reader, plan, progress):
         if not more:
             plan["rows"] = list(rows.values())
             return
-        await reader.request_callback_answer(peer.id, page.id, more.callback_data)
+        await progress(f"Opening page {number+1}")
+        result = await reader.request_callback_answer(peer.id, page.id, more.callback_data)
+        if GATE.search(getattr(result, "message", "") or ""):
+            raise ValueError("Access prompt. Check ProSearch chat, then retry.")
         page = await wait(reader, peer.id, page.id, [b.callback_data for b in keys])
     raise ValueError("More than 20 pages. Narrow the query.")
