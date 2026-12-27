@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from helpers.store_monitor import check
+from helpers.store_auto import ready_files
 from helpers.store_order import activate, enqueue, pending
 import re
 from uuid import uuid4
@@ -21,21 +22,23 @@ SOURCES = os.getenv("STORE_SOURCES", "IrisFileStore122Bot").split(",")
 jobs = Database.mergebot.store_jobs
 ledger = Database.mergebot.store_ledger
 lock = asyncio.Lock()
-commands = ["storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
+commands = ["storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
             "storestop", "storestatus", "storeretry"]
 
 
-async def history(reader, plan):
+async def history(reader, plan, allowed=None):
     found = {}
     for handle in SOURCES:
         if plan.get("source") and handle.strip().lower() != plan["source"]:
             continue
         peer = await reader.get_users(handle.strip().lstrip("@"))
-        if not peer.is_bot:
+        if not peer.is_bot or (allowed is not None and peer.id not in allowed):
             raise ValueError("Invalid source")
         async for msg in reader.get_chat_history(peer.id, limit=500, offset_id=plan.get("last",-1)+1):
             if msg.id < plan.get("first", 0):
                 break
+            if allowed is not None and (getattr(msg, "outgoing", False) or not msg.from_user or msg.from_user.id != peer.id):
+                continue
             media = msg.document or msg.video
             if not media or msg.has_protected_content or not media.file_name:
                 continue
@@ -69,11 +72,11 @@ async def scan(reader, job):
     rows = await history(reader, plan)
     picks = select(dict(plan, rows=rows), old)
     await asyncio.to_thread(jobs.update_one, {"_id": "active"},
-                            {"$set": {"at":time.time(), "progress":"Preview ready", "approved": False, "picks": picks, "state": "preview", "code": uuid4().hex[:8]}})
+                            {"$set": {"at":time.time(), "progress":"Preview ready", "automatic":False, "approved": False, "picks": picks, "state": "preview", "code": uuid4().hex[:8]}})
     return picks
 
 
-async def publish(reader, job):
+async def destination_chat(reader):
     dest = await reader.get_chat(DEST)
     pin = os.getenv("STORE_CHANNEL_ID")
     if not pin:
@@ -81,6 +84,11 @@ async def publish(reader, job):
         pin = (settings or {}).get("channel_id")
     if not pin or dest.type != enums.ChatType.CHANNEL or dest.id != int(pin):
         raise ValueError("Check STORE_CHANNEL_ID")
+    return dest
+
+
+async def publish(reader, job):
+    dest = await destination_chat(reader)
     for index, item in enumerate(job["picks"]):
         if (await asyncio.to_thread(jobs.find_one, {"_id": "active"}))["state"] != "running":
             return
@@ -90,6 +98,15 @@ async def publish(reader, job):
         if (not media or msg.has_protected_content or media.file_unique_id != item["uid"]
                 or media.file_name != item["name"] or media.file_size != item["size"]):
             raise ValueError("Source changed. Scan again")
+        if job.get("automatic"):
+            config = await auto_config()
+            if not config.get("enabled"):
+                return
+            if (dest.id != config["destination"] or item["chat"] not in config["sources"]
+                    or msg.outgoing or not msg.from_user or msg.from_user.id != item["chat"]):
+                raise ValueError("Source or destination changed")
+            if (await asyncio.to_thread(jobs.find_one, {"_id":"active"}))["state"] != "running":
+                return
         record = dict(item, title=job["plan"]["title"], state="pending")
         # A crash after Telegram accepted a send must never trigger a blind repeat.
         key = {"_id": item["uid"]}
@@ -119,11 +136,107 @@ async def set_state(state):
     await asyncio.to_thread(jobs.update_one, {"_id": "active"}, {"$set": {"state": state, "at":time.time()}})
 
 
+
+async def auto_config():
+    return await asyncio.to_thread(jobs.find_one, {"_id":"autodelivery"}) or {}
+
+
+async def auto_status(message, **fields):
+    await asyncio.to_thread(jobs.update_one, {"_id":"autodelivery"},
+                            {"$set":{"progress":message, "at":time.time(), **fields}}, upsert=True)
+
+
+async def auto_command(client, m, args):
+    if args == ["off"]:
+        await auto_status("Disabled by owner", enabled=False)
+        return await m.reply_text("Auto delivery off. An in-flight send may finish.")
+    if args != ["on"]:
+        return await m.reply_text(f"/storeauto on forwards matching owner plans to @{DEST}. /storeauto off stops it.")
+    reader = getattr(client, "history_reader", None)
+    if not reader:
+        return await m.reply_text("User session unavailable")
+    destination = await destination_chat(reader)
+    sources = []
+    for handle in SOURCES:
+        peer = await reader.get_users(handle.strip().lstrip("@"))
+        if not peer.is_bot:
+            raise ValueError("Invalid source")
+        sources.append(peer.id)
+    await auto_status("Enabled", enabled=True, destination=destination.id,
+                      sources=sources, account=(await reader.get_me()).id)
+    await asyncio.to_thread(jobs.update_one, {"_id":"feed"}, {"$set":{"enabled":True}}, upsert=True)
+    await m.reply_text(f"Auto delivery to @{DEST} enabled for prepared plans. Source access remains manual.")
+
+
+async def auto_tick(client):
+    if lock.locked():
+        return
+    async with lock:
+        settings = await auto_config()
+        if not settings.get("enabled"):
+            return
+        reader = getattr(client, "history_reader", None)
+        if not reader:
+            return await auto_status("User session unavailable")
+        job = await asyncio.to_thread(jobs.find_one, {"_id":"active"})
+        if not job or job["state"] in ("done","stopped"):
+            job = await asyncio.to_thread(activate, jobs)
+        if not job:
+            return await auto_status("Idle. Waiting for owner catalogue plans")
+        if job["state"] != "planned" and not (job["state"] == "running" and job.get("automatic")):
+            return await auto_status("Manual batch: " + job["state"])
+        plan = job["plan"]
+        if plan.get("series_pattern"):
+            return await auto_status("Direct season range requires /storescan")
+        if (await reader.get_me()).id != settings["account"]:
+            return await auto_status("Account changed", enabled=False)
+        dest = await destination_chat(reader)
+        if dest.id != settings["destination"]:
+            return await auto_status("Channel changed", enabled=False)
+        before = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
+        rows = await history(reader, plan, settings["sources"])
+        picks, note = ready_files(plan, rows, before)
+        await auto_status(note)
+        if picks is None:
+            return
+        if not (await auto_config()).get("enabled"):
+            return
+        # Pause/stop can arrive during the network calls. Do not overwrite it.
+        claim = await asyncio.to_thread(jobs.update_one,
+            {"_id":"active","state":job["state"]},
+            {"$set":{"state":"running" if picks else "done","automatic":True,
+                     "picks":picks,"approved":False,"progress":note,"at":time.time()}})
+        if not claim.matched_count or not picks:
+            return
+        await publish(reader, dict(job, picks=picks, automatic=True))
+        state = await asyncio.to_thread(jobs.find_one, {"_id":"active"})
+        if state["state"] == "done":
+            await auto_status(f"Delivered {len(picks)} files")
+
+
+async def auto_worker(client):
+    while True:
+        try:
+            await auto_tick(client)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logging.warning("Automatic delivery: %s", type(exc).__name__)
+            try:
+                await auto_status("Check source/session/ledger: " + type(exc).__name__)
+            except Exception:
+                logging.warning("Unable to save automatic delivery status")
+        await asyncio.sleep(60)
+
+
 async def run(client, m):
     cmd, *args = m.command
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
+    if cmd == "storeauto":
+        return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
+            "/storeauto on or off — automatic delivery of prepared plans\n"
             "/storequeue — view queue or attach JSON to stage. Add new for priority.\n"
             "/storenext — start the next batch when idle\n"
             "/storelatest — list new releases. Add all for all current listings.\n"
@@ -187,18 +300,26 @@ async def run(client, m):
         def age(entry):
             return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
         status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        auto = await auto_config()
+        status += f"\nAuto {'on' if auto.get('enabled') else 'off'} · {auto.get('progress','idle')}{age(auto)}"
         count = await asyncio.to_thread(jobs.count_documents, {"queued":True})
         status += f"\nWaiting: {count} · /storequeue"
         if job:
             status += f"\nTransfer {job['state']} · {len(job['picks'])} selected · {job.get('progress','')}{age(job)}"
             if job["state"] == "preview" and job["picks"]:
                 status += f"\n/storepublish {job['code']}"
-            if job["state"] in ("watching","running") and not lock.locked():
+            if job["state"] in ("watching","running") and not lock.locked() and not job.get("automatic"):
                 status += "\nInterrupted. Use /storewatch or /storeresume."
         return await m.reply_text(status)
+    if cmd == "storeresume" and job and job.get("automatic") and job["state"] == "paused":
+        await set_state("planned")
+        return await m.reply_text("Resumed for the next automatic check")
     if cmd in ("storepause", "storestop"):
         if not job or job["state"] not in ("running","watching","paused","failed","planned","preview"):
             return await m.reply_text("No active transfer")
+        if cmd == "storepause" and job["state"] == "planned" and (await auto_config()).get("enabled"):
+            await asyncio.to_thread(jobs.update_one, {"_id":"active","state":"planned"}, {"$set":{"state":"paused","automatic":True}})
+            return await m.reply_text("Auto batch paused")
         if cmd == "storepause" and job["state"] in ("planned","preview"):
             return await m.reply_text("Already waiting for owner input")
         await set_state("paused" if cmd == "storepause" else "stopped")
