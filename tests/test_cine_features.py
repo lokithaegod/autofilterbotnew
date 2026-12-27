@@ -187,6 +187,93 @@ class Safety(unittest.IsolatedAsyncioTestCase):
         for bad in ("Other.2019.S01E03", "Other.2022.S01E04", "Other.2022.S01E03.Extended"):
             self.assertIsNone(batch.alias_for_pair(video, {"name":bad+".srt"}))
 
+    def test_styled_batch_2667_2736(self):
+        # Reconstructed from screenshots. Each group has one subtitle and one or more releases.
+        groups = [
+            ("AN_ACTION_HERO_2022", ["An_Action_Hero_2022_720p_10bit_NF_WEBRip_x265_HEVC_Hindi_AAC5_1.mkv",
+                                     "An_Action_Hero_2022_HINDI_1080p_10bit_WEBRip_6CH_x265_HEVC_Streamion.mkv"]),
+            ("THE_SNIPER_2021", ["The Sniper 2021 720p WEB-DL IQIYI mkv.mkv", "The.Sniper.2021.1080p.WEB-DL.IQIYI.mkv.mkv"]),
+            ("EVIL_DEAD_RISE_2023", [f"Evil.Dead.Rise.2023.{q}p.10bit.WEBRip.6CH.x265.HEVC-PSA.mkv" for q in (720,1080)]),
+            ("BABYLON_2022", ["Babylon.2022.720p.10bit.WEBRip.2CH.x265.HEVC-HSB.mkv",
+                              "Babylon.2022.720p.10bit.BluRay.6CH.x265.HEVC-PSA.mkv",
+                              "Babylon.2022.720p.WEBRip.x264.AAC-[YTS.MX].mp4"]),
+            *[(f"GIRLS_HOSTEL_EP{i:02}", [f"Girls_Hostel_S01E{i:02}_Hindi_720p_HEVC_WEB_DL.mkv"]) for i in range(1,6)],
+            ("THE_SUPER_MARIO_BROS", [f"The.Super.Mario.Bros..Movie.2023.REPACK.{q}.mp4" for q in ("720p.WEBRi","1080p.BluR")]),
+            ("JOHN_WICK_:_CHAPTER_4", ["FFH_John_Wick_Chapter_4_2023_480p_Web_Rip.mkv",
+                                       "John_Wick_Chapter_4_2023_English_HQ_HDRip_x264_AAC_700MB.mkv",
+                                       "John Wick Chapter 4 2023 720p 10bit Web-Rip English HE-A.mkv",
+                                       "John_Wick_Chapter_4_2023_720p_10bit_WEBRip_6CH_x265_HEVC_PSA.mkv"]),
+            ("NOKAS_2010", ["Nokas.2010.BluRay.720p.x265.HEVC.mkv","Nokas.2010.720p.BluRay.x264.AAC-[YTS.MX].mp4.mp4"]),
+            ("BUMBLEBEE_2018", ["Bumblebee.2018.720p.BrRip.x265.mkv","Bumblebee.2018.720p.BluRay.6CH.x265.HEVC-PSA.mkv.mkv"]),
+            ("EXTRACTION_2_2023", ["Extraction.2.2023.480p.NF.WEB-DL.x264-Pahe.in.mkv",
+                                   "Extraction.2.2023.720p.10bit.WEBRip.6CH.x265.HEVC-PSA.mkv",
+                                   "Extraction.2.2023.1080p.10bit.WEBRip.6CH.x265.HEVC-PSA.mkv"]),
+            ("MONSTRUM.2018", [f"Monstrum.2018.720p.BluRay.x{codec}.HEVC.mkv" for codec in (264,265)]),
+            ("MOON_MAN_2022_മലയാളം", ["独行月球.Moon.Man.2022.1080p.WEB-DL.H264.AAC-NUMTV.mp4"]),
+            ("TU_JOOTHI_MAIN_MAKKAR", ["Tu.Jhoothi.Main.Makkaar.2023.480p.NF.WEBRip.Hindi..mkv",
+                                      "Tu_Jhoothi_Main_Makkaar_2023_1080p_Hindi_HQ_HDRip_x264_DD5_1_192Kbps_AAC.mkv",
+                                      "Tu_Jhoothi_Main_Makkaar_2023_1080p_Hindi_HQ_HDRip_x264_DD5_1.mkv"]),
+            *[(f"THE_SINNER_S01EP{i:02}", [f"The Sinner S01E{i:02} Part {part}.mkv"])
+              for i, part in enumerate(("I","II","III","IV","V","VI","VII"),1)],
+            ("THE_SINNER_S01EP08", ["The.Sinner.S01E08.720p.WEBRip.2CH.x265.HEVC-PSA.mkv"]),
+            ("DUNGEONS_AND_DRAGONS_HONOR_AMONG_THIEVES_2023", [
+                "Dungeons_and_Dragons_Honor_Among_Thieves_2023_720p_10bit_WEB_HD.mkv",
+                "Dungeons.and.Dragons.Honor.Among.Thieves.2023.720p.10bit.mkv",
+                "Dungeons.and.Dragons.Honor.Among.Thieves.2023.1080p.10bit.W.mkv"]),
+        ]
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        small = str.maketrans(alphabet, "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘQʀꜱᴛᴜᴠᴡXʏᴢ")
+        mono = str.maketrans(alphabet, "".join(chr(0x1D670+i) for i in range(26)))
+        mixed = {ord(c): (small if i % 2 else mono)[ord(c)] for i,c in enumerate(alphabet)}
+        for style in (small, mono, mixed, {}):
+            files, expected = [], {}
+            for i, (stem, videos) in enumerate(groups):
+                credit = "" if stem.startswith("MONSTRUM") else "_TEAM_GΦAT"
+                suffix = "_srt.srt" if i % 3 == 0 else ".srt"
+                sub = (stem + credit).translate(style) + "_മലയാളം" + suffix
+                files.append((NS(id=100+i, video=NS(file_size=100)), sub, True))
+                for video in videos:
+                    vid = len(expected)
+                    expected[vid] = 100+i
+                    files.append((NS(id=vid, video=NS(file_size=100)), video, False))
+            self.assertEqual((len(expected), len(groups)), (44, 26))
+            posts = [dict(message_id=m.id, name=n, subtitle=s, state="pending",
+                          key=channel.batch_media_key(n,s)) for m,n,s in reversed(files)]
+            with patch.object(batch,"load_title_aliases",return_value={}), \
+                    patch.object(channel,"load_title_aliases",return_value={}), \
+                    patch.object(channel,"existing_video",return_value=None):
+                pairs, skipped = channel.match_range(posts)
+                self.assertEqual({v["message_id"]:s["message_id"] for v,s in pairs}, expected, str(skipped[:3]))
+                private, issues = batch.match_private_batch(files)
+                self.assertEqual({v[0].id:s[0].id for _,v,s in private}, expected, str(issues[:3]))
+
+    def test_styled_match_safety(self):
+        self.assertEqual(suggested_name("FFH_John_Wick_Chapter_4_2023_480p_Web_Rip.mkv"),
+                         "@Cine_budd_y.John.Wick.Chapter.4.2023.480p.Web_Rip.mkv")
+        for title in ("FFH.2023","FFHero.2023","The.FFH.Show.2023","John.Wick.2023"):
+            self.assertEqual(suggested_name(title+".mkv"), "@Cine_budd_y."+title+".mkv")
+        for video, sub in [
+                ("John.Wick.Chapter.3.2023", "ᴊᴏʜɴ_ᴡɪᴄᴋ_ᴄʜᴀᴘᴛᴇʀ_4"),
+                ("Girls.Hostel.S02E03", "ɢɪʀʟꜱ_ʜᴏꜱᴛᴇʟ_ᴇᴘ03"),
+                ("The.Sinner.S01E07", "ᴛʜᴇ_ꜱɪɴɴᴇʀ_S01ᴇᴘ08"),
+                ("Babylon.2022", "ʙᴀʙʏʟᴏɴ_2019"),
+                ("Babylon.2022", "ʙᴀʙʏʟᴏɴ_2022_ᴇxᴛᴇɴᴅᴇᴅ"),
+                ("Moon.Man.2022", "其他_MOON_MAN_2022")]:
+            m = NS(video=NS(file_size=100))
+            self.assertFalse(batch.match_direct_files([(m,video+".mkv",False),
+                             (m,sub+"_ᴛᴇᴀᴍ_ɢΦᴀᴛ_മലയാളം.srt",True)],{})[0],sub)
+
+    def test_yearless_style_conflicts(self):
+        m = NS(video=NS(file_size=100))
+        for stem, short in [("The.Super.Mario.Bros.Movie","The.Super.Mario.Bros"),
+                            ("Tu.Jhoothi.Main.Makkaar","Tu.Joothi.Main.Makkar"),
+                            ("John.Wick.Chapter.4","John.Wick.Chapter.4")]:
+            items = [(m, f"{stem}.{year}.mkv", False) for year in (2023, 1993)]
+            items.append((m, short + "_TEAM_GΦAT_മലയാളം.srt", True))
+            self.assertFalse(batch.match_direct_files(items, {})[0])
+        self.assertEqual(batch.batch_media_key("ＦＦＨ_Ｊｏｈｎ_Ｗｉｃｋ_Chapter_４_２０２３.mkv"),
+                         "john wick chapter 4:2023")
+
     def test_episode_guardrails(self):
         name = "[S03E01] SPARTACUS.War of the Damned.720p.Bluray.HEVC.Mkv.mkv"
         output = suggested_name(name)
