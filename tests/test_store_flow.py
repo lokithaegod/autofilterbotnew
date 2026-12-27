@@ -90,3 +90,42 @@ class StoreFlow(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.p.history(self.reader,p))
         self.msg.document.file_name="Example_2025_S01E01_720p.mkv"
         self.assertEqual(len(await self.p.history(self.reader,p)),1)
+
+    async def test_auto_source_mismatch(self):
+        with self.assertRaises(ValueError):
+            await self.p.history(self.reader,self.plan,[1234])
+
+    async def test_auto_reject_outgoing(self):
+        self.msg.outgoing = True
+        self.assertFalse(await self.p.history(self.reader,self.plan,[5]))
+
+    async def test_auto_disabled(self):
+        self.p.jobs.find_one.return_value = {"enabled":False}
+        await self.p.auto_tick(NS(history_reader=self.reader))
+        self.reader.get_users.assert_not_called()
+        self.reader.forward_messages.assert_not_called()
+
+    async def test_auto_complete(self):
+        active = dict(state="planned", plan=self.plan)
+        cfg = dict(enabled=True,account=123,destination=-1001,sources=[5])
+        self.msg.from_user = NS(id=5)
+        self.msg.outgoing = False
+        self.reader.get_me.return_value = NS(id=123)
+        self.p.jobs.find_one.side_effect = lambda q: cfg if q["_id"]=="autodelivery" else active
+        def update(q,data,**kwargs):
+            if q["_id"] == "active":
+                active.update(data["$set"])
+            return NS(matched_count=1)
+        self.p.jobs.update_one.side_effect = update
+        with patch.dict(os.environ,STORE_CHANNEL_ID="-1001"):
+            await self.p.auto_tick(NS(history_reader=self.reader))
+        self.reader.forward_messages.assert_awaited_once_with(-1001,5,10)
+        self.assertEqual(active["state"],"done")
+
+    async def test_auto_off_before_send(self):
+        self.p.jobs.find_one.side_effect = lambda q: ({"enabled":False} if q["_id"]=="autodelivery"
+                                                       else {"state":"running"})
+        with patch.dict(os.environ,STORE_CHANNEL_ID="-1001"):
+            await self.p.publish(self.reader,dict(automatic=True,plan=self.plan,
+                                  picks=[dict(self.row,chat=5,mid=10,uid="unique")]))
+        self.reader.forward_messages.assert_not_called()
