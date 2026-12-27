@@ -1,0 +1,59 @@
+"""Exercise the plugin with simulated Telegram and database boundaries."""
+import importlib.util
+import os
+import sys
+import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, MagicMock, patch
+
+
+def plugin():
+    spec = importlib.util.spec_from_file_location("store_plugin", "plugins/store_import.py")
+    module = importlib.util.module_from_spec(spec)
+    modules = {k:MagicMock() for k in ("pyrogram","pyrogram.errors","config","helpers.database")}
+    with patch.dict(sys.modules, modules):
+        spec.loader.exec_module(module)
+    return module
+
+
+class StoreFlow(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.p = plugin()
+        self.reader = AsyncMock()
+        self.reader.get_users.return_value = NS(id=5,is_bot=True)
+        self.row = dict(name="Movie.720p.mkv",size=800000000,quality=720,audio=["en"],subtitle_filter=True)
+        self.msg = NS(id=10,document=NS(file_name=self.row["name"],file_size=self.row["size"],
+                                        file_unique_id="unique"),has_protected_content=False)
+        async def history(*args,**kwargs):
+            yield self.msg
+        self.reader.get_chat_history = history
+        self.reader.get_messages.return_value = self.msg
+        self.reader.get_chat.return_value = NS(id=-1001,type=self.p.enums.ChatType.CHANNEL)
+        self.reader.forward_messages.return_value = NS(id=20)
+        self.plan = dict(title="example",kind="movie",original="en",rows=[self.row])
+        self.p.jobs.find_one.return_value = dict(state="running")
+        self.p.ledger.find.return_value = []
+
+    async def test_preview_and_publish(self):
+        job = dict(plan=self.plan)
+        job["picks"] = await self.p.scan(self.reader, job)
+        self.assertEqual(len(job["picks"]),1)
+        self.reader.forward_messages.assert_not_called()
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1001"):
+            await self.p.publish(self.reader,job)
+        self.reader.forward_messages.assert_awaited_once_with(-1001,5,10)
+
+    async def test_protected(self):
+        self.msg.has_protected_content = True
+        self.assertEqual(await self.p.history(self.reader,self.plan),[])
+
+    async def test_wrong_dest(self):
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1002"), self.assertRaises(ValueError):
+            await self.p.publish(self.reader,dict(picks=[]))
+        self.reader.forward_messages.assert_not_called()
+
+    async def test_paused(self):
+        self.p.jobs.find_one.return_value = dict(state="paused")
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1001"):
+            await self.p.publish(self.reader,dict(picks=[self.row]))
+        self.reader.forward_messages.assert_not_called()
