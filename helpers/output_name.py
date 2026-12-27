@@ -54,7 +54,7 @@ _HANDLE = re.compile(
     r"|@[a-z0-9]+(?:_(?!(?:19|20)\d{2}(?=$|[. _-])|s\d+e\d+|\d{3,4}p)[a-z0-9]+)*)"
     r"(?:\]|\))?"
 )
-_PREFIX = re.compile(rf"(?i)^(?:{_GROUP})[. _-]+")
+_PREFIX = re.compile(rf"(?i)^(?:ffh|{_GROUP})[. _-]+")
 _SCOPE = re.compile(r"(?i)^(?:(?:19|20)\d{2}|s\d+e\d+)(?:[. _-]|$)")
 _SUFFIX = re.compile(rf"(?i)[. _-]+(?:{_GROUP})$")
 

@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
 MOVIE_TITLE_ALIASES = {
+    ("tu jhoothi main makkar", "2023"): "tu jhoothi main makkaar",
+    ("独行月球 moon man", "2022"): "moon man",
     ("terminator 2", "1991"): "terminator 2 judgment day",
     ("terminator 2 judgement day", "1991"): "terminator 2 judgment day",
     ("ghandi", "1982"): "gandhi",
@@ -42,12 +44,32 @@ def normalize_title(title):
     return re.sub(r"\bspider man\b", "spiderman", title)
 
 
+# Only fold styled Latin letters and digits for matching. Preserve other scripts.
+_SMALL_CAPS = str.maketrans("ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘꞯʀꜱᴛᴜᴠᴡXʏᴢ", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_STYLED = re.compile(r"[\U0001d400-\U0001d6a3\U0001d7ce-\U0001d7ff０-９Ａ-Ｚａ-ｚ]")
+
+
+def fold_styled(text):
+    if text.isascii():
+        return text
+    return _STYLED.sub(lambda m: unicodedata.normalize("NFKC", m.group()), text.translate(_SMALL_CAPS))
+
+
+# Shortened subtitle titles can match only the listed year and a unique release.
+_SHORT_TITLES = {
+    "the super mario bros": "the super mario bros movie:2023",
+    "tu jhoothi main makkar": "tu jhoothi main makkaar:2023",
+    "tu joothi main makkar": "tu jhoothi main makkaar:2023",
+}
+
+
 def pairing_name(name):
     """Normalize Telegram separators for matching only. Keep original file identities."""
-    name = unicodedata.normalize("NFC", name)
+    name = fold_styled(unicodedata.normalize("NFC", name))
     name = re.sub(r"[\u200b\u200e\u200f\u2060\ufeff\u202a-\u202e\u2066-\u2069]", "", name)
     name = re.sub(r"[\u2010-\u2015\u2212]", "-", name)
     name = re.sub(r"[\s\u00b7\u2022\uff0e]+", " ", name).strip()
+    name = re.sub(r"(?i)(?<![a-z0-9])(?:team|ടീം)[. _-]*g[φф]at(?![a-z0-9])", "TeamGoat", name)
     return re.sub(r"(?i)(?:[._ -]+(srt|mkv|mp4|ass|ssa|vtt))(?:[._ -]*\(\d+\))?\.\1$", r".\1", name)
 
 
@@ -108,6 +130,9 @@ def media_key(name, subtitle=False, *, allow_yearless=False):
         title_part = stem[:tags.start()] if tags else stem
         years = list(YEAR.finditer(title_part.replace("_", ".")))
         if not years:
+            if subtitle:
+                title_part = re.sub(r"(?i)(?:[. _-]+(?:malayalam|മലയാളം|msone|mal|(?:team|ടീം)[. _-]*goat))+$",
+                                    "", title_part.strip(" ._-"))
             title = normalize_title(re.split(r"(?i)[. _-]+msone(?:[. _-]|$)", title_part, maxsplit=1)[0])
             year = KNOWN_SUBTITLE_YEARS.get(title) if subtitle else None
             return f"{title}:{year or '?'}" if title and (year or allow_yearless) else None
@@ -283,7 +308,7 @@ CUT_PATTERNS = {
 
 
 def release_cut(name):
-    normalized = normalize_title(name)
+    normalized = normalize_title(fold_styled(name))
     return {cut for cut, pattern in CUT_PATTERNS.items() if re.search(pattern, normalized)}
 
 
@@ -342,6 +367,10 @@ def subtitle_candidates(video_key, video_name, subtitles, video_keys):
                 same_spelling.append(item)
         if video_key == sub_key and identifier != "?":
             exact.append(item)
+        elif sub_id == "?" and _SHORT_TITLES.get(sub_title) == video_key:
+            if not any(key != video_key and key.rsplit(":", 1)[0] in (title, sub_title)
+                       for key in video_keys):
+                yearless.append(item)
         elif title == sub_title and "?" in (identifier, sub_id):
             known_years = {
                 year for key in video_keys
