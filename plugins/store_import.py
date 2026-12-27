@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from helpers.store_monitor import check
+from helpers.store_order import activate, enqueue, pending
 import re
 from uuid import uuid4
 
@@ -20,7 +21,7 @@ SOURCES = os.getenv("STORE_SOURCES", "IrisFileStore122Bot").split(",")
 jobs = Database.mergebot.store_jobs
 ledger = Database.mergebot.store_ledger
 lock = asyncio.Lock()
-commands = ["storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
+commands = ["storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
             "storestop", "storestatus", "storeretry"]
 
 
@@ -123,6 +124,8 @@ async def run(client, m):
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
     if cmd == "storehelp":
         return await m.reply_text(
+            "/storequeue — view queue or attach JSON to stage. Add new for priority.\n"
+            "/storenext — start the next batch when idle\n"
             "/storelatest — list new releases. Add all for all current listings.\n"
             "/storemonitor on or off — hourly listing updates\n"
             "/storechannel — verify destination\n"
@@ -132,6 +135,13 @@ async def run(client, m):
             "/storewatch or /storescan — wait or preview now\n"
             "/storepublish CODE — send approved files\n"
             "/storestatus /storepause /storeresume /storeretry /storestop")
+    if cmd == "storequeue" and not m.document:
+        items = await asyncio.to_thread(pending, jobs)
+        lines = [f"Active: {job['plan']['title'][:120]} ({job['state']})"] if job else []
+        for i, item in enumerate(items,1):
+            label = "NEW" if item["fresh"] else str(item["year"] or "?")
+            lines.append(f"{i}. {label} · {item['plan']['original']} · {item['plan']['title'][:120]}")
+        return await m.reply_text("\n".join(lines) or "Queue empty", parse_mode=enums.ParseMode.DISABLED)
     if cmd == "storelatest":
         await m.reply_text("Checking Movie, Series and Asian listings…")
         return await m.reply_text(await check(jobs, client, int(Config.OWNER), args == ["all"]))
@@ -177,6 +187,8 @@ async def run(client, m):
         def age(entry):
             return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
         status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        count = await asyncio.to_thread(jobs.count_documents, {"queued":True})
+        status += f"\nWaiting: {count} · /storequeue"
         if job:
             status += f"\nTransfer {job['state']} · {len(job['picks'])} selected · {job.get('progress','')}{age(job)}"
             if job["state"] == "preview" and job["picks"]:
@@ -185,8 +197,10 @@ async def run(client, m):
                 status += "\nInterrupted. Use /storewatch or /storeresume."
         return await m.reply_text(status)
     if cmd in ("storepause", "storestop"):
-        if not job or job["state"] not in ("running","watching","paused","failed"):
+        if not job or job["state"] not in ("running","watching","paused","failed","planned","preview"):
             return await m.reply_text("No active transfer")
+        if cmd == "storepause" and job["state"] in ("planned","preview"):
+            return await m.reply_text("Already waiting for owner input")
         await set_state("paused" if cmd == "storepause" else "stopped")
         return await m.reply_text("Stopped after current operation")
     if lock.locked():
@@ -194,6 +208,8 @@ async def run(client, m):
     async with lock:
         job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
         if cmd == "storeseries":
+            if job and job["state"] not in ("done","stopped"):
+                return await m.reply_text("Finish or /storestop the active batch first")
             # Limit direct packs to the owner-specified source message range.
             original, track, source, first, last, *title = args
             if (track not in (original, "ta") or not title or int(first) < 1
@@ -208,15 +224,16 @@ async def run(client, m):
             job = dict(_id="active", plan=plan, picks=[], state="planned")
             await asyncio.to_thread(jobs.replace_one, {"_id":"active"}, job, upsert=True)
             return await m.reply_text("Series range ready. Use /storescan")
-        if cmd == "storeplan":
+        if cmd in ("storeplan","storequeue"):
             if not m.document or m.document.file_size > 500000:
                 return await m.reply_text("Send the catalogue JSON with caption /storeplan")
             data = await m.download(in_memory=True)
             plan = json.loads(data.getvalue())
+            url, year = plan.get("url",""), plan.get("year")
             plan = {k: plan[k] for k in ("title","original","kind","rows")}
             if not isinstance(plan["title"], str) or not plan["title"].strip() or len(plan["rows"]) > 1000:
                 raise ValueError
-            plan["title"] = plan["title"].strip().casefold()
+            plan["title"] = plan["title"].strip().casefold()[:240]
             fields = ("name","size","display","episode","audio","quality","kbps","subtitle_filter")
             plan["rows"] = [{k: r[k] for k in fields if k in r} for r in plan["rows"]]
             old = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
@@ -224,9 +241,15 @@ async def run(client, m):
             if not picks:
                 return await m.reply_text("No eligible rows")
             plan["rows"] = picks
-            job = dict(_id="active", plan=plan, picks=picks, state="planned")
-            await asyncio.to_thread(jobs.replace_one, {"_id":"active"}, job, upsert=True)
-            header = "Complete normal Telegram access for these files, then /storescan"
+            await asyncio.to_thread(enqueue, jobs, plan, url, year, args == ["new"])
+            if cmd == "storequeue" or (job and job["state"] not in ("done","stopped")):
+                return await m.reply_text("Queued. /storequeue shows the order. /storenext starts when idle.")
+        if cmd in ("storeplan","storenext"):
+            job = await asyncio.to_thread(activate, jobs)
+            if not job:
+                return await m.reply_text("No waiting plans or batch already active. Check /storequeue")
+            picks = job["picks"]
+            header = f"{job['plan']['title'][:120]} · Complete normal access, then /storescan"
         elif not job:
             return await m.reply_text("Upload a catalogue with /storeplan first")
         elif not getattr(client, "history_reader", None):
@@ -269,11 +292,22 @@ async def run(client, m):
             except Exception:
                 await set_state("failed")
                 raise
+            final = await asyncio.to_thread(jobs.find_one, {"_id":"active"})
+            if final and final["state"] == "done":
+                following = await asyncio.to_thread(activate, jobs)
+                if following:
+                    await m.reply_text("Batch complete. Next priority plan is ready.")
+                    return await show_plan(m, following["picks"],
+                                           f"{following['plan']['title'][:120]} · Complete normal access, then /storescan")
             return await m.reply_text("Check /storestatus")
-        import io
-        report = io.BytesIO("\n".join(f'{r["name"]}  {r["size"]} bytes' for r in picks).encode() or b"Empty")
-        report.name = "selection.txt"
-        await m.reply_document(report, caption=f"{len(picks)} files. {header}")
+        await show_plan(m, picks, header)
+
+
+async def show_plan(m, picks, header):
+    import io
+    report = io.BytesIO("\n".join(f'{r["name"]}  {r["size"]} bytes' for r in picks).encode() or b"Empty")
+    report.name = "selection.txt"
+    await m.reply_document(report, caption=f"{len(picks)} files. {header}", parse_mode=enums.ParseMode.DISABLED)
 
 
 @Client.on_message(filters.private & filters.command(commands), group=-81)

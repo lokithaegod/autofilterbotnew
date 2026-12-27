@@ -33,3 +33,11 @@ Use /storelatest all for the current public Movie, Series and Asian listing card
 The public latest pages are bounded and can include overlapping titles. Listings without category metadata may require manual removal of anime. Private content, earlier catalogue pages, paid access and advertisement checks are outside this scanner. If a category fails to load, its previous snapshot is retained. A static listing without server-rendered cards reports unavailable. Complete normal access on the website for each selected title.
 
 Run python -m unittest discover -s tests -p 'test_store*.py' before deploying. For the existing loki host, tools/store-deploy.sh requires a clean tracked checkout, a fast-forward from the existing production branch to the expected fetched SHA, and the running cinebuddy.service. It runs offline tests before restarting. A test failure leaves the previous process running with the updated checkout on disk. Check the service manually on any failure.
+
+## Priority and archive order
+
+Send a catalogue JSON document with caption /storequeue to stage it. Repeat for multiple titles, then use /storequeue without an attachment for the top ten and /storenext to activate the first. /storeplan still starts immediately when idle and queues otherwise. A completed publication prepares the next selection automatically. Access checks, preview and publication approval remain per batch. /storestop abandons the current batch and /storenext continues. A paused batch retains its slot.
+
+The initial public feed snapshot is the baseline. Later additions or episode updates are prioritized by detection time using the content URL included by the updated capture script. Caption /storequeue new marks a priority entry manually for older exports or first-run releases. An active transfer finishes before the next priority decision. MongoDB retains waiting plans and the active batch through restarts.
+
+Archive plans use descending year, then original audio (en, ko, ja, zh, es, fr, ml, ta, hi, others), then case-insensitive title with numeric sorting. Include the year at the end of the title or set a numeric year in the plan. Missing years sort last. The raw listing report lacks language when the site omits it. The full language order applies to prepared plans. This queue does not fetch the entire historic catalogue and does not automate ads.
