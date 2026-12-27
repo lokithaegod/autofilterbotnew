@@ -114,18 +114,18 @@ func profilePanel(ctx context.Context, user int64) (string, inlineRows, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	expiry, err := _app.DB.PremiumExpiry(ctx, user)
+	start, expiry, err := _app.DB.PremiumTerm(ctx, user)
 	if err != nil {
 		return "", nil, err
 	}
 	status := "Free member · /donate"
 	if expiry.After(time.Now()) {
-		status = "⭐ Verified supporter until " + requestTime(expiry) + " IST"
+		status = premiumTermText(start, expiry, time.Now())
 	} else if !expiry.IsZero() {
 		status = "Membership expired " + requestTime(expiry) + " IST · /donate"
 	}
 	active := 0
-	rows := inlineRows{}
+	rows := inlineRows{{renewButton()}}
 	for _, f := range list {
 		mode, label := "mute", "🔔 Mute"
 		if f.Muted {

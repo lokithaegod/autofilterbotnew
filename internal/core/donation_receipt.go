@@ -58,12 +58,8 @@ func SubmitDonationReceipt(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_, err := msg.Reply(bot, "This screenshot is already in use or has been reviewed.", nil)
 		return err
 	}
-	details := fmt.Sprintf("Donation receipt\nSubscriber ID: %d", msg.From.Id)
-	keyboard := premiumButtons(
-		gotgbot.InlineKeyboardButton{Text: "Approve 30 Days", CallbackData: "premium|approve|" + ref},
-		gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + ref},
-		customerChatButton(msg.From.Id, msg.From.Username),
-	)
+	details := fmt.Sprintf("Donation receipt\nSubscriber ID: %d\nVerify the amount received before approving the matching term.", msg.From.Id)
+	keyboard := premiumReviewButtons(ref, msg.From.Id, msg.From.Username)
 	delivered := false
 	for _, admin := range _app.Admins {
 		_, err := bot.CopyMessage(admin, msg.Chat.Id, msg.MessageId, &gotgbot.CopyMessageOpts{

@@ -53,11 +53,7 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 		for _, admin := range _app.Admins {
 			text := fmt.Sprintf("New Premium Request\nSubscriber: %s\nUPI reference: %s", msg.From.FirstName, args[1])
 			_, err := bot.SendMessage(admin, text, &gotgbot.SendMessageOpts{
-				ReplyMarkup: premiumButtons(
-					gotgbot.InlineKeyboardButton{Text: "Approve 30 Days", CallbackData: "premium|approve|" + args[1]},
-					gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + args[1]},
-					customerChatButton(msg.From.Id, msg.From.Username),
-				),
+				ReplyMarkup: premiumReviewButtons(args[1], msg.From.Id, msg.From.Username),
 			})
 			delivered = delivered || err == nil
 		}
@@ -132,16 +128,28 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		return sendPremiumCard(bot, msg.Chat.Id, "Premium is active\nValid until "+premiumExpiryText(expiry), "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
 	default:
-		expiry, err := _app.DB.PremiumExpiry(work, msg.From.Id)
+		start, expiry, err := _app.DB.PremiumTerm(work, msg.From.Id)
 		if err != nil {
 			return err
 		}
 		if !expiry.After(now) {
-			return sendPremiumCard(bot, msg.Chat.Id, "Premium Membership\n30 days of access", "PREMIUM_REQUEST_PHOTO",
-				premiumButtons(gotgbot.InlineKeyboardButton{Text: "Request Premium", CallbackData: "premium|request"}))
+			return sendPremiumCard(bot, msg.Chat.Id, premiumPitch, "PREMIUM_REQUEST_PHOTO",
+				premiumButtons(renewButton(), donationSupportButton()))
 		}
-		return sendPremiumCard(bot, msg.Chat.Id, "Premium is active\nValid until "+premiumExpiryText(expiry), "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
+		return sendPremiumCard(bot, msg.Chat.Id, premiumTermText(start, expiry, now), "PREMIUM_APPROVED_PHOTO", premiumActiveButtons())
 	}
+}
+
+func premiumTermText(start, expiry, now time.Time) string {
+	status := "⭐ Premium is active"
+	if !start.IsZero() {
+		label := "Term started"
+		if start.After(now) {
+			label = "Renewal starts"
+		}
+		status += "\n" + label + " " + premiumExpiryText(start)
+	}
+	return status + "\nValid until " + premiumExpiryText(expiry)
 }
 
 func premiumExpiryText(expiry time.Time) string {
@@ -188,15 +196,19 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = cb.Answer(bot, nil)
 		return openDonationReceipt(bot, cb.From.Id)
 	}
-	if len(parts) != 3 || (!premiumReference.MatchString(parts[2]) && !receiptKeyPattern.MatchString(parts[2])) ||
-		(parts[1] != "approve" && parts[1] != "decline") || !privateAdminOnly(bot, ctx) {
+	if len(parts) != 3 {
+		return nil
+	}
+	plan, approve := planForAction(parts[1])
+	if (!premiumReference.MatchString(parts[2]) && !receiptKeyPattern.MatchString(parts[2])) ||
+		(!approve && parts[1] != "decline") || !privateAdminOnly(bot, ctx) {
 		return nil
 	}
 	_, _ = cb.Answer(bot, nil)
 	work, cancel := context.WithTimeout(_app.Ctx, 15*time.Second)
 	defer cancel()
-	approve := parts[1] == "approve"
-	userID, expiry, payload, err := _app.DB.ResolvePremiumRequest(work, parts[2], approve, time.Now())
+	now := time.Now()
+	userID, expiry, payload, err := _app.DB.ResolvePremiumRequest(work, parts[2], approve, plan.months, now)
 	if err != nil {
 		_, sendErr := bot.SendMessage(cb.From.Id, "Could not confirm the decision. Tap again to check.", nil)
 		return sendErr
@@ -207,7 +219,11 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	status := "Premium request declined."
 	if approve {
-		status = "Premium is active\nValid until " + premiumExpiryText(expiry)
+		start, current, e := _app.DB.PremiumTerm(work, userID)
+		if e != nil || !current.Equal(expiry) {
+			start = time.Time{}
+		}
+		status = premiumTermText(start, expiry, now) + "\nApproved · " + plan.label
 	}
 	var deliveryErr error
 	if approve {
@@ -241,7 +257,7 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 func premiumActiveButtons() gotgbot.InlineKeyboardMarkup {
 	return premiumButtons(
-		gotgbot.InlineKeyboardButton{Text: "Search Files", CallbackData: "premium|search"},
+		gotgbot.InlineKeyboardButton{Text: "Search Files", CallbackData: "premium|search"}, renewButton(),
 	)
 }
 

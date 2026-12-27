@@ -73,23 +73,17 @@ func PublishDonation(bot *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func sendDonationPost(bot *gotgbot.Bot, chatID int64, retryPayload string, channel bool) (*gotgbot.Message, error) {
-	caption := "⭐ Support Cine Buddy with a donation\n\nThere is no minimum donation amount. Give whatever you can. Choose an amount to pay with Razorpay, or scan the Navi QR.\n\nUPI ID: " + donationUPIID + "\nPhone: 7907566586\n\nAfter donating, tap Submit Payment Screenshot and upload your receipt for review. Once approved, you get 30 days of access to the premium Malayalam muxed files."
+	caption := premiumPitch + "\n\nPay with Razorpay or scan the UPI QR. Early renewals start when your current plan ends.\n\nUPI ID: " + donationUPIID + "\nPhone: 7907566586\n\nAfter donating, tap Submit Payment Screenshot and upload your receipt for review. Your plan starts after approval if you have no active membership."
 	receipt := gotgbot.InlineKeyboardButton{Text: "Submit Payment Screenshot", CallbackData: "premium|receipt"}
 	if channel {
 		receipt.CallbackData = ""
 		receipt.Url = "https://t.me/" + bot.Username + "?start=" + donationReceiptStart
 	}
-	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-		{{Text: "Pay with Razorpay", Url: donationRazorpayURL}},
-		{
-			{Text: "₹1", Url: donationPageURL + "?method=razorpay&amount=1"},
-			{Text: "₹5", Url: donationPageURL + "?method=razorpay&amount=5"},
-			{Text: "₹10", Url: donationPageURL + "?method=razorpay&amount=10"},
-			{Text: "₹50", Url: donationPageURL + "?method=razorpay&amount=50"},
-		},
-		{{Text: "Enter Your Amount", Url: donationRazorpayURL}},
-		{receipt},
-	}}
+	buttons := gotgbot.InlineKeyboardMarkup{InlineKeyboard: append(donationPlanRows(),
+		[]inlineButton{{Text: "❤️ Enter Your Amount", Url: donationRazorpayURL}},
+		[]inlineButton{{Text: "₹1", Url: donationPageURL + "?method=razorpay&amount=1"}, {Text: "₹5", Url: donationPageURL + "?method=razorpay&amount=5"}, {Text: "₹10", Url: donationPageURL + "?method=razorpay&amount=10"}},
+		[]inlineButton{receipt},
+	)}
 	if retryPayload != "" {
 		caption = "🔒 This Malayalam muxed file is available to verified supporters.\n\n" + caption + "\n\nOnce your access is active, tap Open This File to get it."
 		buttons.InlineKeyboard = append(buttons.InlineKeyboard, []gotgbot.InlineKeyboardButton{

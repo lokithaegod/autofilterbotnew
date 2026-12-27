@@ -43,11 +43,7 @@ func (c *Client) RedeemPremiumCode(ctx context.Context, userID int64, code strin
 		ExpiresAt time.Time `bson:"expires_at"`
 	}
 	filter := bson.M{"_id": userID, "pending_hash": premiumCodeHash(code)}
-	base := bson.M{"$max": bson.A{now, "$expires_at"}}
-	update := mongo.Pipeline{
-		{{Key: "$set", Value: bson.M{"expires_at": bson.M{"$add": bson.A{base, premiumDuration.Milliseconds()}}}}},
-		{{Key: "$unset", Value: "pending_hash"}},
-	}
+	update := append(membershipUpdate(now, 0), bson.D{{Key: "$unset", Value: "pending_hash"}})
 	err := c.db.Collection("PremiumMemberships").FindOneAndUpdate(ctx, filter, update,
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&result)
 	if errors.Is(err, mongo.ErrNoDocuments) {
@@ -57,14 +53,21 @@ func (c *Client) RedeemPremiumCode(ctx context.Context, userID int64, code strin
 }
 
 func (c *Client) PremiumExpiry(ctx context.Context, userID int64) (time.Time, error) {
+	_, expiry, err := c.PremiumTerm(ctx, userID)
+	return expiry, err
+}
+
+func (c *Client) PremiumTerm(ctx context.Context, userID int64) (time.Time, time.Time, error) {
+
 	var result struct {
+		Start     time.Time `bson:"term_start"`
 		ExpiresAt time.Time `bson:"expires_at"`
 	}
 	err := c.db.Collection("PremiumMemberships").FindOne(ctx, bson.M{"_id": userID}).Decode(&result)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return time.Time{}, nil
+		return time.Time{}, time.Time{}, nil
 	}
-	return result.ExpiresAt, err
+	return result.Start, result.ExpiresAt, err
 }
 
 func (c *Client) SavePremiumFileSelection(ctx context.Context, userID int64, payload string) error {
@@ -91,7 +94,10 @@ func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, referen
 
 // ResolvePremiumRequest finalizes a request exactly once. Approval and the
 // membership extension commit together.
-func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, approve bool, now time.Time) (int64, time.Time, string, error) {
+func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, approve bool, months int, now time.Time) (int64, time.Time, string, error) {
+	if months != 0 && (!approve || (months != 3 && months != 6 && months != 12)) {
+		return 0, time.Time{}, "", errors.New("invalid premium term")
+	}
 	session, err := c.client.StartSession()
 	if err != nil {
 		return 0, time.Time{}, "", err
@@ -110,14 +116,14 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, ap
 		}
 		err := c.db.Collection("PremiumRequests").FindOneAndUpdate(sc,
 			bson.M{"_id": premiumCodeHash(reference), "status": "pending"},
-			bson.M{"$set": bson.M{"status": status, "resolved_at": now}}).Decode(&resolved)
+			bson.M{"$set": bson.M{"status": status, "resolved_at": now, "plan_months": months}}).Decode(&resolved)
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return resolution{}, nil
 		}
 		if err != nil || !approve {
 			return resolved, err
 		}
-		expiry, err := c.extendPremiumMembership(sc, resolved.UserID, now)
+		expiry, err := c.extendPremiumMembership(sc, resolved.UserID, now, months)
 		resolved.Expiry = expiry
 		return resolved, err
 	})
@@ -128,14 +134,24 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, ap
 	return resolved.UserID, resolved.Expiry, resolved.Payload, nil
 }
 
-func (c *Client) extendPremiumMembership(ctx context.Context, userID int64, now time.Time) (time.Time, error) {
+// Use calendar months in IST, clamping the last day of a short month.
+// Existing codes and flexible donations retain their exact 30-day term.
+func membershipUpdate(now time.Time, months int) mongo.Pipeline {
+	base := bson.M{"$max": bson.A{now, "$expires_at"}}
+	expiry := bson.M{"$add": bson.A{base, premiumDuration.Milliseconds()}}
+	if months > 0 {
+		expiry = bson.M{"$dateAdd": bson.M{"startDate": base, "unit": "month", "amount": months, "timezone": "+05:30"}}
+	}
+	return mongo.Pipeline{{{Key: "$set", Value: bson.M{
+		"term_start": base, "expires_at": expiry,
+	}}}}
+}
+
+func (c *Client) extendPremiumMembership(ctx context.Context, userID int64, now time.Time, months int) (time.Time, error) {
 	var membership struct {
 		ExpiresAt time.Time `bson:"expires_at"`
 	}
-	base := bson.M{"$max": bson.A{now, "$expires_at"}}
-	update := mongo.Pipeline{
-		{{Key: "$set", Value: bson.M{"expires_at": bson.M{"$add": bson.A{base, premiumDuration.Milliseconds()}}}}},
-	}
+	update := membershipUpdate(now, months)
 	err := c.db.Collection("PremiumMemberships").FindOneAndUpdate(ctx, bson.M{"_id": userID},
 		update, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&membership)
 	return membership.ExpiresAt, err
@@ -204,7 +220,7 @@ func (c *Client) ClaimShareablePremiumCode(ctx context.Context, userID int64, co
 		if err != nil || claim.MatchedCount == 0 {
 			return time.Time{}, err
 		}
-		return c.extendPremiumMembership(sc, userID, now)
+		return c.extendPremiumMembership(sc, userID, now, 0)
 	})
 	if err != nil {
 		return time.Time{}, err

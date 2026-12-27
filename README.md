@@ -62,6 +62,9 @@ Commands depend on the chat and the account's permissions. Run private admin too
 
 ### Common workflows
 
+- **Premium renewals** use the existing `/donate` payment and receipt flow. After verifying the payment, an admin selects ₹30 for 3 months, ₹50 for 6 months, ₹100 for 1 year, or 30 days for a smaller donation. New terms start on approval or at the current expiry, whichever comes later. Calendar terms use IST and clamp to the last day of shorter months. Codes retain 30 days.
+- **Expiry reminders** run inside the bot at 9 AM and 6 PM IST on the three calendar days before expiry. A restart can catch up before noon or 9 PM respectively. A window missed entirely while the service is offline is skipped. Renewing moves reminders to the new expiry.
+
 - **Review a requested title** in a private admin chat. Open `/requests` and tap **Alias** beside a title. Suggestions come from saved aliases and the cached filename sample. **Google** opens a search for the title and year when tapped. Pick a suggestion or use **Add / Edit** and reply with the indexed title or `alternate name | indexed title`. Review the file count with the request filters. Only **Approve** saves the global mapping. A zero-match warning lets you save for a future upload. Review buttons expire after 15 minutes or on restart. Use **Check availability** on the request to check fulfillment separately.
 
 - **Search by title, year, and audio** with `/find Hunger Games year:2023 lang:tam`.

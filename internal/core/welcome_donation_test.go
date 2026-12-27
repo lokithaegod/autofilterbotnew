@@ -37,7 +37,7 @@ func TestWelcomeDonationCallback(t *testing.T) {
 					}
 					text := r.FormValue("caption") + r.FormValue("text")
 					buttons := r.FormValue("reply_markup")
-					if !strings.Contains(text, "30 days") || !strings.Contains(buttons, donationRazorpayURL) || !strings.Contains(buttons, "premium|receipt") {
+					if !strings.Contains(text, "30 ദിവസത്തെ") || !strings.Contains(text, "₹100") || !strings.Contains(buttons, "amount=30") || !strings.Contains(buttons, donationSupportURL) || !strings.Contains(buttons, donationRazorpayURL) || !strings.Contains(buttons, "premium|receipt") {
 						t.Error("existing donation details or payment actions missing")
 					}
 					delivered = true
