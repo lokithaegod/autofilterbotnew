@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import time
+from helpers import store_search
 from helpers.store_monitor import check
 from helpers.store_auto import ready_files
 from helpers.store_order import activate, enqueue, pending
@@ -22,11 +23,27 @@ SOURCES = os.getenv("STORE_SOURCES", "IrisFileStore122Bot").split(",")
 jobs = Database.mergebot.store_jobs
 ledger = Database.mergebot.store_ledger
 lock = asyncio.Lock()
-commands = ["storefiles", "storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
+search_lock = asyncio.Lock()
+commands = ["storesearch", "storefiles", "storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
             "storestop", "storestatus", "storeretry"]
 
 
 async def history(reader, plan, allowed=None):
+    if plan.get("source") == store_search.BOT.lower() and "peer" in plan:
+        peer = plan["peer"]
+        if allowed is not None and peer not in allowed:
+            raise ValueError("Enable ProSearch in STORE_SOURCES and renew /storeauto on")
+        if (await reader.get_me()).id != plan["account"]:
+            raise ValueError("Session changed")
+        messages = await reader.get_messages(peer, [r["mid"] for r in plan["rows"]])
+        expected = {r["mid"]: r for r in plan["rows"]}
+        verified = []
+        for msg in messages:
+            if msg and not msg.outgoing and msg.from_user and msg.from_user.id == peer:
+                item = store_search.parse(plan, msg)
+                if item and item == expected.get(msg.id):
+                    verified.append(item)
+        return verified
     found = {}
     for handle in SOURCES:
         if plan.get("source") and handle.strip().lower() != plan["source"]:
@@ -193,6 +210,8 @@ async def auto_tick(client):
         dest = await destination_chat(reader)
         if dest.id != settings["destination"]:
             return await auto_status("Channel changed", enabled=False)
+        if plan.get("peer") and plan["peer"] not in settings["sources"]:
+            return await auto_status("Add ProSearchM11Bot to STORE_SOURCES and renew /storeauto on")
         before = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
         rows = await history(reader, plan, settings["sources"])
         picks, note = ready_files(plan, rows, before)
@@ -243,9 +262,45 @@ async def auto_worker(client):
         await asyncio.sleep(60)
 
 
+async def search_command(client, m, args):
+    async def report(note):
+        await asyncio.to_thread(jobs.update_one, {"_id":"search"},
+                                {"$set":{"progress":note,"at":time.time()}}, upsert=True)
+
+    reader = getattr(client, "history_reader", None)
+    if not reader:
+        return await m.reply_text("User session unavailable")
+    if search_lock.locked():
+        return await m.reply_text("Search busy. See /storestatus")
+    try:
+        plan = store_search.request(args)
+    except ValueError:
+        return await m.reply_text("/storesearch movie ml 2026 Dridam · movie, series or drama")
+    async with search_lock:
+        await report("Searching @ProSearchM11Bot")
+        await m.reply_text("Searching @ProSearchM11Bot. See /storestatus for progress.")
+        try:
+            await asyncio.wait_for(store_search.search(reader, plan, report), 900)
+            old = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
+            plan["rows"] = select(plan, old)
+            if plan["rows"]:
+                await asyncio.to_thread(enqueue, jobs, plan)
+                note = f"{len(plan['rows'])} queued. See /storequeue or /storenext."
+            else:
+                note = "No eligible new files"
+        except Exception as exc:
+            note = "Search stopped · " + type(exc).__name__ + ". Check ProSearch chat before retrying."
+            if isinstance(exc, ValueError) and str(exc).startswith("Access prompt"):
+                note = "Join or verification requested. Check ProSearch chat, then retry."
+        await report(note)
+        await m.reply_text(note)
+
+
 async def run(client, m):
     cmd, *args = m.command
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
+    if cmd == "storesearch":
+        return await search_command(client, m, args)
     if cmd == "storefiles":
         if args not in (["on"], ["off"]):
             return await m.reply_text("Use /storefiles on or off. Automatic delivery also needs /storeauto on.")
@@ -261,6 +316,7 @@ async def run(client, m):
         return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
+            "/storesearch movie ml 2026 Dridam — query ProSearch and queue matches\n"
             "/storefiles on or off — read website file lists\n"
             "/storeauto on or off — automatic delivery of prepared plans\n"
             "/storequeue — view queue or attach JSON to stage. Add new for priority.\n"
@@ -326,6 +382,8 @@ async def run(client, m):
         def age(entry):
             return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
         status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        search = await asyncio.to_thread(jobs.find_one, {"_id":"search"}) or {}
+        status += f"\nProSearch · {search.get('progress','idle')}{age(search)}"
         web = await asyncio.to_thread(jobs.find_one, {"_id":"webfiles"}) or {}
         status += f"\nFile lists {'on' if web.get('enabled') else 'off'} · {web.get('progress','idle')}{age(web)}"
         auto = await auto_config()
