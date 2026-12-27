@@ -45,7 +45,7 @@ def output_name(name, extension="mkv"):
 # Underscores can separate a known handle from the movie title.
 _GROUP = (
     r"(?:team|ടീം)[. _-]*goat|movie[. _-]*mirror|ricky[. _-]*channel|"
-    r"cinema[. _-]*company|(?:cinema|movie|cc)[. _-]*links?|wmr|cc"
+    r"cinema[. _-]*company|(?:cinema|movie|cc)[. _-]*links?|wmr|cc|dramaost"
 )
 _HANDLE = re.compile(
     rf"(?i)(?:\[|\()?(?:@(?:cine_budd_y|{_GROUP}|cinema|m)(?=$|[. _\-\])])"

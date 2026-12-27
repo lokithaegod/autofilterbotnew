@@ -66,3 +66,14 @@ class ReleasePrefixTests(unittest.TestCase):
         old = "@Cine_budd_y_@OtherChannel_The_Village_2004_720p.mkv"
         self.assertEqual(suggested_name(old), "@Cine_budd_y.The.Village.2004.720p.mkv")
         self.assertEqual(media_key(old), "the village:2004")
+
+    def test_dramaost_episode_names(self):
+        for number in range(3, 7):
+            episode = f"E{number:02}.The.King.Of.Pigs.2022.720p.WEB-DL.mkv"
+            expected = "@Cine_budd_y." + episode
+            for prefix in ("@Cine_budd_y.DramaOST.", "dramaost_", "@DramaOST_", "[DramaOST]"):
+                name = suggested_name(prefix + episode)
+                self.assertEqual(name, expected)
+                self.assertEqual(mux_caption(name), expected + "\n\n(Malayalam subtitle ✅)")
+        for title in ("DramaOST.2022", "DramaOSTs.E03", "My.DramaOST.Story.2022"):
+            self.assertEqual(suggested_name(title + ".mkv"), "@Cine_budd_y." + title + ".mkv")
