@@ -26,6 +26,13 @@ const (
 func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 	m := ctx.Message
 	user := m.From
+	split := ctx.Args()
+	if len(split) > 1 && split[1] == demoRef {
+		if user == nil || m.Chat.Type != "private" || m.Chat.Id != user.Id || !containsI64(_app.Admins, user.Id) {
+			return nil
+		}
+		return sendDemoReceipt(bot, user.Id)
+	}
 
 	go func() {
 		err := _app.DB.SaveUser(user.Id)
@@ -34,7 +41,6 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 	}()
 
-	split := ctx.Args()
 	if len(split) < 2 {
 		return sendRandomWelcome(bot, ctx)
 	}
@@ -158,7 +164,7 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 			return nil
 		}
 
-		recordActivity(chatID,"file",f.FileName,"")
+		recordActivity(chatID, "file", f.FileName, "")
 		if callback := ctx.CallbackQuery; callback != nil && callback.Message != nil &&
 			strings.HasPrefix(callback.Data, legacyDownloadPrefix) {
 			_, err := bot.DeleteMessage(chatID, callback.Message.GetMessageId(), nil)
