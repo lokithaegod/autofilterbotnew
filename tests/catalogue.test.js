@@ -20,3 +20,21 @@ require('node:buffer').resolveObjectURL(download).text().then(text=>{
   assert.equal(result.rows[0].kbps,1199);
   assert.equal(result.rows[0].subtitle_filter,true);
 });
+const controls = [720,1080,2160,480].map(q=>({
+  getClientRects:()=>[{}],innerText:q+'p (3)',
+  click(){
+    document.body.innerText = 'Available Downloads\n'+['EN','TA','HI'].map(lang=>
+      'Example.'+lang+'.'+q+'p.mkv\n'+q+'p\n980 MB\nSUB\n'+lang).join('\n')+'\nDownload subtitles';
+  }
+}));
+document.querySelectorAll = ()=>controls;
+answers.push('Example 1991','en','movie');
+buttons['New title'].onclick();
+global.setTimeout = (cb,ms)=>{if(ms<3000) queueMicrotask(cb);};
+buttons['Scan qualities'].onclick();
+setImmediate(async()=>{
+  buttons.Export.onclick();
+  const obj=JSON.parse(await require('node:buffer').resolveObjectURL(download).text());
+  assert.equal(obj.rows.length,8);
+  assert.deepEqual(obj.rows.map(r=>r.audio[0]),['en','ta','en','ta','en','ta','en','ta']);
+});
