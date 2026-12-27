@@ -16,9 +16,11 @@ def discover(start, end):
     # Date windows keep the public query bounded without a result-count limit.
     query = f"""
     SELECT DISTINCT ?film ?title ?code ?released ?links WHERE {{
-      ?film wdt:P577 ?released .
+      {{ SELECT ?film ?released WHERE {{
+      ?film wdt:P577 ?released . hint:Prior hint:rangeSafe true .
       FILTER(?released >= "{start}T00:00:00Z"^^xsd:dateTime &&
              ?released < "{end}T00:00:00Z"^^xsd:dateTime)
+      }} }}
       VALUES ?type {{ wd:Q11424 wd:Q24869 wd:Q202866 }}
       ?film wdt:P31 ?type ; wdt:P364 ?language ; rdfs:label ?title ;
             wikibase:sitelinks ?links .
@@ -54,31 +56,101 @@ def candidates(results, year, today):
                    recent=released.isoformat() if year == today.year else "", alpha=name.casefold())
 
 
+def error_label(exc):
+    response = getattr(exc,"response",None)
+    return f"HTTP {response.status_code}" if response is not None else type(exc).__name__
+
+
+def window(start,end):
+    """Split a timed-out query once. Never fan out rate limits or denials."""
+    try:
+        return discover(start,end)
+    except Exception as exc:
+        status = getattr(getattr(exc,"response",None),"status_code",None)
+        if (end-start).days < 2 or (status not in (502,504) and type(exc).__name__ != "ReadTimeout"):
+            raise
+        middle = start+(end-start)//2
+        time.sleep(2)
+        left = discover(start,middle)
+        time.sleep(1)
+        return left + discover(middle,end)
+
+
+def backup(db, year, today):
+    from helpers.store_fallback import malayalam
+    total = 0
+    for released,name in malayalam(year):
+        if released > today or re.search(r"[@<>/]",name):
+            continue
+        try:
+            request(["movie","ml",str(year),name])
+        except ValueError:
+            continue
+        alpha = name.casefold()
+        key = f"wiki_ml_{year}_{alpha}"
+        if db.find_one({"film":True,"year":year,"original":"ml","alpha":alpha}):
+            continue
+        db.update_one({"_id":key},{"$setOnInsert":dict(film=True,year=year,original="ml",
+            name=name,alpha=alpha,priority=0,recent=released.isoformat(),due=0)},upsert=True)
+        total += 1
+    return total
+
+
 def refresh(db, today, state):
-    """Load the current year daily. Open one older year only after first passes finish."""
+    """Keep completed months on failure and retry only unfinished work."""
     live = state.get("date") != today.isoformat()
     year = today.year if live else state.get("archive", today.year-1)
     if year < 1900:
         return
-    batch = {}
-    for month in range(1,13):
+    run = f"{today if live else 'archive'}-{year}"
+    month_from = state.get("next_month",1) if state.get("run")==run else 1
+    for month in range(month_from,13):
         start = date(year,month,1)
         if start > today:
             break
         end = min(today+timedelta(days=1), date(year+month//12,month%12+1,1))
         if not (db.find_one(STATE) or {}).get("enabled"):
             return
-        for row in candidates(discover(start,end),year,today):
+        db.update_one(STATE,{"$set":{"progress":f"Wikidata · {start:%Y-%m}","at":time.time(),
+                                     "run":run,"next_month":month,"list_year":year}})
+        try:
+            results = window(start,end)
+        except Exception as exc:
+            code = error_label(exc)
+            headers = getattr(getattr(exc,"response",None),"headers",{})
+            delay = str(headers.get("Retry-After",""))
+            seconds = max(900,int(delay) if delay.isdigit() else 0)
+            if live and state.get("backup_day") != today.isoformat():
+                try:
+                    added = backup(db,year,today)
+                    code += f" · Wikipedia ML +{added}"
+                    if added:
+                        db.update_one(STATE,{"$set":{"backup_day":today.isoformat()}})
+                except Exception as other:
+                    code += " · Wikipedia "+error_label(other)
+            count = db.count_documents({"film":True,"year":year})
+            db.update_one(STATE,{"$set":{"count":count,"refresh_error":f"{start:%Y-%m} · {code}",
+                "refresh_retry":time.time()+seconds,"progress":"Partial list" if count else "List refresh failed",
+                "at":time.time()}})
+            return
+        batch = {}
+        for row in candidates(results,year,today):
             key = row["_id"]
             if key not in batch or row["priority"] < batch[key]["priority"]:
                 batch[key] = row
-        time.sleep(0.3)
-    for key, movie in batch.items():
-        movie.pop("_id")
-        db.update_one({"_id":key}, {"$set":movie, "$setOnInsert":{"due":0}}, upsert=True)
+        for key,movie in batch.items():
+            movie.pop("_id")
+            if movie["original"]=="ml":
+                alias = f"wiki_ml_{year}_{movie['alpha']}"
+                if db.find_one({"_id":alias}):
+                    key = alias
+            db.update_one({"_id":key},{"$set":movie,"$setOnInsert":{"due":0}},upsert=True)
+        count = db.count_documents({"film":True,"year":year})
+        db.update_one(STATE,{"$set":{"next_month":month+1,"count":count,"at":time.time()}})
+        time.sleep(0.5)
     db.update_one(STATE, {"$set":{"date":today.isoformat(), "list_year":year,
-        "archive":state.get("archive",year-1) if live else year-1,
-        "count":len(batch), "refresh_retry":0, "refresh_error":""}})
+        "archive":state.get("archive",year-1) if live else year-1, "run":"","next_month":1,
+        "count":db.count_documents({"film":True,"year":year}),"refresh_retry":0,"refresh_error":""}})
 
 
 def take(db, now):

@@ -351,14 +351,23 @@ async def daily_tick(client):
     if active and active["state"] not in ("done","stopped"):
         return await daily_note("Waiting for active batch")
     fresh = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}})
-    if state.get("date") != today.isoformat() or (not fresh and state.get("archive",today.year-1) >= 1900):
-        if state.get("refresh_retry",0) > time.time():
-            return
-        await daily_note("Refreshing movie lists")
-        try:
-            await asyncio.to_thread(daily.refresh, jobs, today, state)
-        except Exception as exc:
-            return await daily_note("List refresh failed", refresh_error=type(exc).__name__, refresh_retry=time.time()+3600)
+    incomplete = state.get("date") != today.isoformat() or state.get("run")
+    if incomplete or (not fresh and state.get("archive",today.year-1) >= 1900):
+        if state.get("refresh_retry",0) <= time.time():
+            await daily_note("Refreshing movie lists")
+            try:
+                await asyncio.to_thread(daily.refresh, jobs, today, state)
+            except Exception as exc:
+                return await daily_note("List refresh failed", refresh_error=daily.error_label(exc),
+                                        refresh_retry=time.time()+900)
+            state = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
+            if not state.get("enabled"):
+                return
+        if state.get("refresh_error"):
+            # Only start Malayalam while other months are outstanding.
+            first = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}},sort=daily.ORDER)
+            if not first or first["year"] != state.get("list_year") or first["priority"] != 0:
+                return
     reader = getattr(client,"history_reader",None)
     if not reader:
         return await daily_note("User session unavailable")
@@ -562,6 +571,8 @@ async def run(client, m):
         d = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
         status += f"\nDaily {'on' if d.get('enabled') else 'off'} · {d.get('progress','idle')}{age(d)}"
         status += f"\nList {d.get('list_year','—')} · {d.get('date','—')} · {d.get('count',0)} movies · {d.get('refresh_error','')}"
+        if d.get("refresh_error"):
+            status += f"\nList retry in {max(0,int(d.get('refresh_retry',0)-time.time()))}s + worker interval"
         search = await asyncio.to_thread(jobs.find_one, {"_id":"search"}) or {}
         status += f"\nProSearch · {search.get('progress','idle')}{age(search)}"
         web = await asyncio.to_thread(jobs.find_one, {"_id":"webfiles"}) or {}
