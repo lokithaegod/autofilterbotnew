@@ -30,15 +30,7 @@ func offerButtons() []gotgbot.InlineKeyboardButton {
 
 // Only the reviewing admin selects a tier after verifying the actual payment.
 func reviewButtons(ref string, user int64, username string) gotgbot.InlineKeyboardMarkup {
-	var choices []gotgbot.InlineKeyboardButton
-	for i, tier := range supportTiers {
-		label := fmt.Sprintf("₹%d+ · %d days", tier.minAmount, tier.days)
-		if i == 0 {
-			label = "Below ₹30 · 30 days"
-		}
-		choices = append(choices, gotgbot.InlineKeyboardButton{Text: label, CallbackData: "premium|grant" + strconv.Itoa(tier.days) + "|" + ref})
-	}
-	return premiumButtons(append(choices, gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + ref}, customerChatButton(user, username))...)
+	return premiumButtons(gotgbot.InlineKeyboardButton{Text: "💳 Enter verified amount", CallbackData: "premium|amount|" + ref}, gotgbot.InlineKeyboardButton{Text: "Decline", CallbackData: "premium|decline|" + ref}, customerChatButton(user, username))
 }
 func grantDays(action string) (int, bool) {
 	switch action {

@@ -89,15 +89,38 @@ func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, referen
 	return err == nil, err
 }
 
+type PaymentReview struct {
+	Admin, User, Paise int64
+	Previous           time.Time
+}
+
+func (c *Client) PendingPayment(ctx context.Context, ref string) (PaymentReview, error) {
+	var row struct {
+		User int64 `bson:"user_id"`
+	}
+	err := c.db.Collection("PremiumRequests").FindOne(ctx, bson.M{"_id": premiumCodeHash(ref), "status": "pending"}).Decode(&row)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return PaymentReview{}, nil
+	}
+	if err != nil {
+		return PaymentReview{}, err
+	}
+	previous, err := c.PremiumExpiry(ctx, row.User)
+	return PaymentReview{User: row.User, Previous: previous}, err
+}
+
 // ResolvePremiumRequest finalizes a request exactly once. Approval and the
 // membership extension commit together.
-func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, days int, now time.Time) (int64, time.Time, string, error) {
+func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, days int, now time.Time, review PaymentReview) (int64, time.Time, string, error) {
 	switch days {
 	case 0, 30, 60, 90, 200:
 	default:
 		return 0, time.Time{}, "", errors.New("unsupported premium term")
 	}
 	approve := days > 0
+	if review.Admin <= 0 || (approve && (review.Paise < 100 || review.User <= 0)) {
+		return 0, time.Time{}, "", errors.New("missing verified payment")
+	}
 	session, err := c.client.StartSession()
 	if err != nil {
 		return 0, time.Time{}, "", err
@@ -116,12 +139,19 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, da
 		}
 		err := c.db.Collection("PremiumRequests").FindOneAndUpdate(sc,
 			bson.M{"_id": premiumCodeHash(reference), "status": "pending"},
-			bson.M{"$set": bson.M{"status": status, "resolved_at": now, "granted_days": days}}).Decode(&resolved)
+			bson.M{"$set": bson.M{"status": status, "resolved_at": now, "granted_days": days, "reviewed_by": review.Admin, "approved_amount_paise": review.Paise}}).Decode(&resolved)
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return resolution{}, nil
 		}
 		if err != nil || !approve {
 			return resolved, err
+		}
+		previous, err := c.PremiumExpiry(sc, resolved.UserID)
+		if err != nil {
+			return resolved, err
+		}
+		if resolved.UserID != review.User || !previous.Equal(review.Previous) {
+			return resolved, errors.New("membership changed since preview")
 		}
 		expiry, err := c.extendPremiumMembership(sc, resolved.UserID, now, time.Duration(days)*24*time.Hour)
 		resolved.Expiry = expiry

@@ -52,6 +52,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	})
 
 	d.AddHandlerToGroup(handlers.NewMessage(message.Supergroup, Autofilter), autofilterHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewMessage(isPaymentReply, paymentReply), autofilterHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(isDonationReceipt, SubmitDonationReceipt), autofilterHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, PrivateLastFile), autofilterHandlerGroup)
 
