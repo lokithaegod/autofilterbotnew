@@ -89,6 +89,7 @@
     if (!plan?.rows.length) throw Error('Capture rows first');
     const a=document.createElement('a');
     const {page,...output}=plan;
+    if (/^\/content\//.test(location.pathname || '')) output.url=location.origin+location.pathname;
     a.href=URL.createObjectURL(new Blob([JSON.stringify(output)],{type:'application/json'}));
     a.download='catalogue.json';
     a.click();
