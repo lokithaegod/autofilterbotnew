@@ -73,7 +73,7 @@ func TestRenewalStore(t *testing.T) {
 	expiry := slot.Add(72 * time.Hour)
 	for i, d := range []int{30, 60, 90, 200, 0} {
 		ref := string(rune('A' + i))
-		if ok, e := db.SubmitPremiumRequest(ctx, 2, ref); e != nil || !ok {
+		if ok, e := db.SubmitPremiumRequest(ctx, 2, ref, "tester"); e != nil || !ok {
 			t.Fatal(e)
 		}
 		review, e := db.PendingPayment(ctx, ref)
@@ -105,5 +105,31 @@ func TestRenewalStore(t *testing.T) {
 	claim(slot.Add(81*time.Hour), 0)
 	if _, _, _, e := db.ResolvePremiumRequest(ctx, "bad", 500, slot, PaymentReview{}); e == nil {
 		t.Fatal("accepted invalid term")
+	}
+
+	if err := db.EnsureRevenueIndex(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"approved", "declined", "pending"} {
+		row := bson.M{"status": status, "resolved_at": slot, "user_id": 2}
+		if status != "approved" {
+			row["approved_amount_paise"] = 5000
+		}
+		if _, e := db.db.Collection("PremiumRequests").InsertOne(ctx, row); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var rows []PaidReceipt
+	if err := db.WalkPayments(ctx, func(p PaidReceipt) { rows = append(rows, p) }); err != nil || len(rows) != 4 || rows[0].Username != "tester" {
+		t.Fatal(err, rows)
+	}
+	totals, e := db.ApprovalTotals(ctx, 2, slot, slot)
+	if e != nil || totals != (PaidTotals{12000, 12000, 12000}) {
+		t.Fatal(totals, e)
+	}
+	for _, want := range []bool{true, false} {
+		if ok, e := db.ClaimRevenueReport(ctx, 99, "202612"); e != nil || ok != want {
+			t.Fatal(ok, e)
+		}
 	}
 }

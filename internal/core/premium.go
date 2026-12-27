@@ -42,7 +42,7 @@ func managePremium(bot *gotgbot.Bot, ctx *ext.Context) error {
 		if len(args) != 2 || !premiumReference.MatchString(args[1]) {
 			return reply("Send /premiumrequest followed by your 12-digit transaction reference.")
 		}
-		accepted, err := _app.DB.SubmitPremiumRequest(work, msg.From.Id, args[1])
+		accepted, err := _app.DB.SubmitPremiumRequest(work, msg.From.Id, args[1], msg.From.Username)
 		if err != nil {
 			return err
 		}
@@ -263,6 +263,7 @@ func finishPayment(bot *gotgbot.Bot, ctx *ext.Context, d paymentDraft) error {
 	_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup: premiumButtons(chatButton)})
 	if approve {
 		status += fmt.Sprintf("\nUser %d · %s", userID, amountLabel(d.review.Paise))
+		status += approvalRevenue(userID)
 		_, _, _ = bot.EditMessageReplyMarkup(&gotgbot.EditMessageReplyMarkupOpts{ChatId: cb.From.Id, MessageId: d.original, ReplyMarkup: premiumButtons(chatButton)})
 	}
 	if deliveryErr != nil {
