@@ -58,9 +58,23 @@ def episode_year(name):
     return years[-1] if years else None
 
 
+def strip_forwarded_credit(stem):
+    """Remove a forwarded subtitle credit without folding Unicode in the title."""
+    title, mark, credit = stem.rpartition("©")
+    if not mark:
+        return stem
+    credit = unicodedata.normalize("NFKC", credit).strip(" ._-")
+    if not re.fullmatch(r"(?i)@?(?:team|ടീം)[. _-]*goat", credit):
+        return stem
+    # Telegram forwards can retain the original extension before the credit.
+    return re.sub(r"(?i)[. _-]+(?:srt|ass|ssa|vtt|sub)$", "", title.rstrip(" ._-"))
+
+
 def media_key(name, subtitle=False, *, allow_yearless=False):
     name = pairing_name(name)
     stem = re.sub(r"(?i)(?:\.(?:srt|ass|ssa|vtt|sub))+$", "", name) if subtitle else MEDIA_SUFFIXES.sub("", name)
+    if subtitle:
+        stem = strip_forwarded_credit(stem)
     stem = strip_release_prefix(stem)
     episodes = list(EPISODE.finditer(stem))
     if episodes:
