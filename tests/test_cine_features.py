@@ -99,6 +99,26 @@ class Safety(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(batch.assume_season_one(name), name)
         self.assertEqual(batch.batch_media_key(f"{title}.720p.S1E4.mkv"), "through the darkness:s1e4")
 
+    @patch.object(channel, "SUBTITLE_EXTENSIONS", {"srt"})
+    @patch.object(channel, "SUBTITLE_VIDEO_EXTENSIONS", {"mkv"})
+    def test_episode_only_channel_and_private(self):
+        sub = "S01E03.The.King.Of.Pigs.2022.TeamGoat.Malayalam_srt_©_𝐓𝐄𝐀𝐌_𝐆𝐎𝐀𝐓.srt"
+        for marker in ("E03", "EP03", "Episode 3", "[E03]", "S01.EP03"):
+            name = f"DramaOST.{marker}.The.King.Of.Pigs.2022.720p.WEB-DL.mkv"
+            files = [(NS(id=i, video=NS(file_size=100, file_name=n, file_unique_id=str(i)),
+                         empty=False, chat=NS(id=1, username=channel.SOURCE)), n, bool(i))
+                     for i, n in enumerate([name, sub])]
+            with self.subTest(marker=marker), patch.object(batch, "load_title_aliases", return_value={}), \
+                    patch.object(channel, "load_title_aliases", return_value={}), \
+                    patch.object(channel, "existing_video", return_value=None):
+                posts = [channel.channel_media(m) for m, _, _ in files]
+                self.assertEqual(posts[0]["key"], "the king of pigs:s1e3")
+                self.assertEqual(channel.match_range(posts), ([(posts[0], posts[1])], []))
+                self.assertEqual(batch.match_private_batch(files)[0], [("S01E03", *files)])
+        for marker in ("E03-04", "EP03-EP04", "E03.E04"):
+            self.assertIsNone(batch.batch_media_key(f"Series.{marker}.mkv"))
+        self.assertEqual(batch.batch_media_key("Series.S02.EP03.mkv"), "series:s2e3")
+
     def test_episode_guardrails(self):
         name = "[S03E01] SPARTACUS.War of the Damned.720p.Bluray.HEVC.Mkv.mkv"
         output = suggested_name(name)

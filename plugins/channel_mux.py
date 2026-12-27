@@ -20,7 +20,7 @@ from helpers.database import Database
 from helpers.channel_review import Review
 from helpers.channel_progress import ChannelProgress, bar
 from helpers.destination import Duplicate, destination_lock, history
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, episode_year, media_key, owner_thumbnail, release_cut, subtitle_candidates, apply_title_alias, load_title_aliases
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, episode_year, media_key, assume_season_one, batch_media_key, owner_thumbnail, release_cut, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
@@ -69,7 +69,7 @@ def channel_media(message):
     post_id = f"{message.chat.id}:file:{identity}" if identity else f"{message.chat.id}:{message.id}"
     return {
         "_id": post_id, "source": SOURCE, "chat_id": message.chat.id, "message_id": message.id,
-        "name": name, "subtitle": subtitle, "key": media_key(name, subtitle, allow_yearless=True),
+        "name": name, "subtitle": subtitle, "key": batch_media_key(name, subtitle),
         "state": "oversized" if (media.file_size or 0) > MAX_FILE_BYTES else "pending",
         "attempts": 0, "file_size": media.file_size, "file_unique_id": identity,
     }
@@ -126,7 +126,7 @@ async def review_exclusions(client, videos):
         if video["subtitle"] or video["state"] == "oversized":
             continue
         number = video["message_id"]
-        if not video.get("file_size") or not media_key(video["name"], allow_yearless=True):
+        if not video.get("file_size") or not batch_media_key(video["name"]):
             excluded[number] = "Cannot verify destination copy without a title and file size"
         else:
             checks[number] = (video["name"], video["file_size"])
@@ -238,6 +238,12 @@ async def review_range(client, message, links, *, manual=False):
             combined = True
         review = Review(start, end, source.id, videos, subtitles, selected, reasons, blocked, manual_ids)
         text, markup = review_message(review)
+        inferred = [str(vid) for vid, sid in selected.items()
+                    if any(assume_season_one(post["name"]) != post["name"]
+                           for post in (videos[vid], subtitles[sid]))]
+        if inferred:
+            ids = ", ".join(inferred[:8]) + ("…" if len(inferred) > 8 else "")
+            text = f"Check Season 1 assumption for video posts {ids} before approval.\n" + text
         await paced_send(chat_id, message.reply_text, text, parse_mode=enums.ParseMode.DISABLED,
                          reply_markup=markup)
         reviews[user_id] = review

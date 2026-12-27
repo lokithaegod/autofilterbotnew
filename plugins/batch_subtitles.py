@@ -18,7 +18,7 @@ from helpers.channel_review import Review
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from contextlib import nullcontext
 from helpers.destination import Duplicate, destination_lock, history
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, pairing_name, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, pairing_name, EPISODE_ONLY, assume_season_one, batch_media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers import operations as ops
@@ -33,7 +33,6 @@ from helpers.track_presets import presets
 
 
 logger = logging.getLogger(__name__)
-EPISODE_ONLY = re.compile(r"(?i)(?<![a-z0-9])e(\d{1,4})(?![a-z0-9])")
 batches = {}
 
 
@@ -118,24 +117,6 @@ async def collect_batch_file(message):
     identity = media.file_unique_id or message.id
     batch.files.setdefault(identity, (message, name, ext in SUBTITLE_EXTENSIONS))
     return True
-
-
-def assume_season_one(name):
-    if EPISODE.search(episode_markers(name)) or EPISODE_RANGE.search(name):
-        return name
-    matches = list(EPISODE_ONLY.finditer(name))
-    if len(matches) != 1:
-        return name
-    match = matches[0]
-    return f"{name[:match.start()]}S01E{match[1]}{name[match.end():]}"
-
-
-def batch_media_key(name, subtitle=False):
-    name = pairing_name(name)
-    normalized = assume_season_one(name)
-    if normalized == name and not EPISODE.search(episode_markers(name)) and EPISODE_ONLY.search(name):
-        return None
-    return media_key(normalized, subtitle, allow_yearless=True)
 
 
 def match_episodes(files, aliases=None, reasons=None):

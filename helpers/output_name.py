@@ -27,6 +27,8 @@ def episode_markers(name):
     def alternate(match):
         return f"S{int(match[1] or match[3]):02d}E{int(match[2] or match[4]):02d}"
 
+    name = re.sub(r"(?i)(?<![a-z0-9])s(\d{1,3})[ ._-]*ep(?:isode)?[ ._-]*(\d{1,4})(?!\d)",
+                  r"S\1E\2", name)
     name = _ALT_EPISODE.sub(alternate, name)
     # Unwrap episode labels before the generic bracketed release group cleanup.
     return re.sub(r"(?i)\[\s*(s\d{1,3}[ ._-]*e\d{1,4}[^\]]*)\]", r".\1.", name)

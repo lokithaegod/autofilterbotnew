@@ -9,7 +9,7 @@ from pyrogram.errors import FloodWait, RPCError
 
 from config import Config
 from helpers.database import Database, getUserMergeSettings
-from helpers.output_name import EPISODE, EPISODE_RANGE, MEDIA_SUFFIXES, RELEASE_DETAILS, strip_release_prefix
+from helpers.output_name import EPISODE, EPISODE_RANGE, MEDIA_SUFFIXES, RELEASE_DETAILS, strip_release_prefix, episode_markers
 
 
 DESTINATION_CHANNEL_ID = -1001639304104
@@ -58,9 +58,23 @@ def episode_year(name):
     return years[-1] if years else None
 
 
+def strip_forwarded_credit(stem):
+    """Remove a forwarded subtitle credit without folding Unicode in the title."""
+    title, mark, credit = stem.rpartition("©")
+    if not mark:
+        return stem
+    credit = unicodedata.normalize("NFKC", credit).strip(" ._-")
+    if not re.fullmatch(r"(?i)@?(?:team|ടീം)[. _-]*goat", credit):
+        return stem
+    # Telegram forwards can retain the original extension before the credit.
+    return re.sub(r"(?i)[. _-]+(?:srt|ass|ssa|vtt|sub)$", "", title.rstrip(" ._-"))
+
+
 def media_key(name, subtitle=False, *, allow_yearless=False):
     name = pairing_name(name)
     stem = re.sub(r"(?i)(?:\.(?:srt|ass|ssa|vtt|sub))+$", "", name) if subtitle else MEDIA_SUFFIXES.sub("", name)
+    if subtitle:
+        stem = strip_forwarded_credit(stem)
     stem = strip_release_prefix(stem)
     episodes = list(EPISODE.finditer(stem))
     if episodes:
@@ -103,6 +117,28 @@ def media_key(name, subtitle=False, *, allow_yearless=False):
     title = normalize_title(title)
     title = MOVIE_TITLE_ALIASES.get((title, identifier), title)
     return f"{title}:{identifier}" if title else None
+
+
+EPISODE_ONLY = re.compile(r"(?i)(?<![a-z0-9])e(?:p(?:isode)?[ ._-]*)?(\d{1,4})(?![a-z0-9])")
+
+
+def assume_season_one(name):
+    if (EPISODE.search(episode_markers(name)) or EPISODE_RANGE.search(name)
+            or re.search(r"(?i)(?<![a-z0-9])(?:season|s)[._ -]*\d+", name)):
+        return name
+    matches = list(EPISODE_ONLY.finditer(name))
+    if len(matches) != 1 or re.match(r"[ ._]*-[ ._]*\d+(?![a-z0-9])", name[matches[0].end():], re.I):
+        return name
+    match = matches[0]
+    return f"{name[:match.start()]}S01E{match[1]}{name[match.end():]}"
+
+
+def batch_media_key(name, subtitle=False):
+    name = pairing_name(name)
+    normalized = assume_season_one(name)
+    if normalized == name and not EPISODE.search(episode_markers(name)) and EPISODE_ONLY.search(name):
+        return None
+    return media_key(normalized, subtitle, allow_yearless=True)
 
 
 def load_title_aliases(source):
