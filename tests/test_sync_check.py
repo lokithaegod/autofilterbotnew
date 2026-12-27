@@ -25,6 +25,7 @@ with patch.dict(sys.modules, {
     from helpers.sync_check import Video, Candidate, RATES, sample_starts
     from helpers.subtitle_preview import CHUNK_SIZE, timestamp, srt_cues, media_command
     from helpers.mux_integrity import probe_media
+    from helpers import release_check
 
 
 class Timing(unittest.TestCase):
@@ -76,6 +77,40 @@ class Timing(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
 class SyncFlow(unittest.IsolatedAsyncioTestCase):
+    async def test_release_comparison(self):
+        self.srt.write_text("".join(f"{i}\n{timestamp(t)} --> {timestamp(t+1250)}\nLine {i}\n\n"
+                                    for i,t in enumerate(range(2000,179000,3000),1)))
+        self.sub.document.file_size = self.srt.stat().st_size
+        variant = Path("eng.mkv")
+        subprocess.run(["ffmpeg","-v","error","-i",str(self.source),"-i",str(self.srt),
+                        "-map","0","-map","1","-c","copy","-metadata:s:s:0","language=eng",str(variant)],check=True)
+        second = NS(**{**vars(self.movie),"id":102, "video":NS(file_name="Movie.2001.1080p.mkv",
+                      file_unique_id="xyz",file_size=variant.stat().st_size)})
+        await ui.sync_command(self, self.cmd)
+        for item in (self.movie, second, self.sub):
+            self.assertTrue(await ui.collect(item))
+        self.assertEqual(self.downloads, 0)
+        with patch.object(ui, "cached_video", side_effect=[None, str(variant.absolute())]):
+            report = await self.click("releases")
+        self.assertIn("Likely fit", report)
+        self.assertIn("Unverified", report)
+        self.assertIn("23.976 fps", report)
+        self.assertLess(report.index("#2 "),report.index("#1 "))
+        self.assertEqual(self.downloads,1)
+        self.assertFalse(self.sent)
+        await self.click("files")
+        self.assertIn("releases", ui.sessions[42].actions)
+
+    async def test_shift_and_year(self):
+        rank_release = release_check.rank_release
+        video = Video("Boss.2025.720p.mkv", RATES["24"], None, 180000, "1280×720")
+        cues = [(i, i+1000, str(i)) for i in range(1000,165000,2500)]
+        sub = Candidate("Boss.2025.srt", cues)
+        self.assertEqual(rank_release(video, sub, cues)[0],0)
+        shifted = [(a+1350,b+1350,t) for a,b,t in cues]
+        self.assertEqual(rank_release(video, sub, shifted)[0],3)
+        self.assertEqual(rank_release(video, Candidate("Boss.2021.srt", cues), cues)[0],3)
+
     @classmethod
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()

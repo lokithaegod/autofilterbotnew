@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import time
+import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -17,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 LINK_LIFETIME = 24 * 60 * 60
+FALLBACK_DELAY = 30
 METADATA_TIMEOUT = 180
 METADATA_QUEUE_TIMEOUT = 300
 MAX_METADATA = 4 * 1024 * 1024
@@ -134,6 +136,7 @@ class TorrentService:
         self.reserve = int(os.environ.get("TORRENT_DISK_RESERVE_BYTES", str(10 * 1024**3)))
         self.trackers = os.environ.get("TORRENT_TRUSTED_TRACKERS", "")
         self.secret = secrets.token_urlsafe(32)
+        self.resolvers = asyncio.Semaphore(1)
         self.metadata_cache = {}
         self.entries = {}
         self.tokens = {}
@@ -283,8 +286,39 @@ class TorrentService:
                     raise TorrentError("Aria2 status request failed after three attempts.") from exc
                 await asyncio.sleep(1 + attempt)
 
-    async def _lookup(self, uri, folder, progress, cache_key, attempt):
+    def remember(self, uri, torrent, cache_key):
         owner, _ = cache_key
+        if uri != "magnet:?xt=urn:btih:" + torrent.digest:
+            raise TorrentError("Magnet metadata does not match the requested info hash.")
+        if owner is not None:
+            # Only verified, sanitized metadata. Bound entries and total bytes.
+            self.metadata_cache[cache_key] = (time.monotonic() + 600, torrent)
+            while (len(self.metadata_cache) > 8 or
+                   sum(len(t.data) for _, t in self.metadata_cache.values()) > 8 * 1024**2):
+                del self.metadata_cache[next(iter(self.metadata_cache))]
+
+    async def fallback(self, uri, folder):
+        async with self.resolvers:
+            workspace = folder / "metadata-only"
+            workspace.mkdir(mode=0o700)
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", str(Path(__file__).with_name("magnet_resolver.py").resolve()),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, env={"PATH": os.defpath}, cwd=workspace)
+            try:
+                trackers = [t.strip() for t in self.trackers.split(",") if t.strip()]
+                request = json.dumps([uri, trackers, str(workspace.resolve())]).encode()
+                data, _ = await proc.communicate(request)
+                if data:
+                    return await asyncio.to_thread(parse_torrent, data)
+            finally:
+                if proc.returncode is None:
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.wait()
+
+    async def _lookup(self, uri, folder, progress, cache_key, attempt):
+        fallback = None
         gid = await self.add("addUri", [uri], options={
             **self.options(folder), "bt-metadata-only": "true", "bt-save-metadata": "true",
             "follow-torrent": "false",
@@ -303,14 +337,7 @@ class TorrentService:
                         if files[0].stat().st_size > MAX_METADATA:
                             raise TorrentError("Magnet metadata exceeds the 4 MiB limit.")
                         torrent = await asyncio.to_thread(parse_torrent, files[0].read_bytes())
-                        if not uri.endswith(torrent.digest):
-                            raise TorrentError("Magnet metadata does not match the requested info hash.")
-                        if owner is not None:
-                            # Only verified, sanitized metadata. Bound entries and total bytes.
-                            self.metadata_cache[cache_key] = (time.monotonic() + 600, torrent)
-                            while (len(self.metadata_cache) > 8 or
-                                   sum(len(t.data) for _, t in self.metadata_cache.values()) > 8 * 1024**2):
-                                del self.metadata_cache[next(iter(self.metadata_cache))]
+                        self.remember(uri, torrent, cache_key)
                         return torrent, peer_counts(status)
                     if status["status"] in {"error", "removed"}:
                         raise TorrentError("Aria2 could not retrieve metadata. Try sending the .torrent file.")
@@ -318,6 +345,17 @@ class TorrentService:
                     if active_since is None and status["status"] == "active":
                         active_since = now
                         deadline.reschedule(asyncio.get_running_loop().time() + METADATA_TIMEOUT)
+                    if active_since is not None and now-active_since >= FALLBACK_DELAY:
+                        if fallback is None:
+                            fallback = asyncio.create_task(self.fallback(uri, folder))
+                            next_update = now
+                        elif fallback.done():
+                            # A missing or incompatible binding leaves aria2 running.
+                            with suppress(Exception):
+                                candidate = fallback.result()
+                                if candidate:
+                                    self.remember(uri, candidate, cache_key)
+                                    return candidate, None
                     if progress and now >= next_update:
                         next_update = now + 15
                         state = {
@@ -331,6 +369,8 @@ class TorrentService:
                         text = (f"{state} · {elapsed}s of {budget}s · Attempt {attempt}/2\n"
                                 f"Peer connections · {int(status.get('connections') or 0)}\n"
                                 f"Trusted trackers configured · {trackers}")
+                        if fallback and not fallback.done():
+                            text += "\nTrying libtorrent metadata alongside aria2"
                         # Telegram edits must never abort a healthy metadata fetch.
                         with suppress(Exception):
                             async with asyncio.timeout(5):
@@ -341,6 +381,9 @@ class TorrentService:
                 raise TorrentError("Aria2 queue stayed busy for 5 minutes. Try again later.") from exc
             raise MetadataExpired() from exc
         finally:
+            if fallback:
+                fallback.cancel()
+                await asyncio.gather(fallback, return_exceptions=True)
             await self.remove(gid)
 
     def allocate(self, owner, torrent, indexes, extra):
@@ -353,7 +396,8 @@ class TorrentService:
         if len(self.active) >= self.limit:
             raise TorrentError("All transfer slots are busy. Try again later.")
         cached = next((entry for entry in self.entries.values()
-                       if entry["owner"] == owner and entry["digest"] == block
+                       if getattr(torrent, "etag", True) and entry["owner"] == owner
+                       and entry["digest"] == block
                        and entry["expires"] > time.time()
                        and set(map(str, indexes)) <= entry["files"].keys()), None)
         reserved = sum(self.active.values())
@@ -381,6 +425,8 @@ class TorrentService:
         try:
             started = last_data = next_report = time.monotonic()
             previous = 0
+            refreshes = 0
+            paused_for_refresh = False
             async with asyncio.timeout(12 * 3600):
                 while True:
                     status = await self.tell_status(gid, [
@@ -392,13 +438,26 @@ class TorrentService:
                     if done > previous or int(status.get("downloadSpeed") or 0) or state != "active":
                         last_data = now
                     previous = done
+                    if paused_for_refresh and state == "paused":
+                        await self.rpc("unpause", gid)
+                        paused_for_refresh = False
+                    if state == "active" and now-last_data >= 120 and refreshes < 2 and not paused_for_refresh:
+                        # Keep the same GID, output selection and partial pieces.
+                        refreshes += 1
+                        last_data = now
+                        next_report = now
+                        try:
+                            await self.rpc("pause", gid)
+                            paused_for_refresh = True
+                        except TorrentError:
+                            pass
                     if now >= next_report or state == "complete":
                         next_report = now + 15
                         sending = None
                         if state == "active":
                             sending = await self.sending_peers(gid) if int(status.get("connections") or 0) else 0
                         await progress(dict(status, elapsed=int(now-started), idle=int(now-last_data),
-                                            sending=sending))
+                                            sending=sending, refreshes=refreshes))
                     if status["status"] == "complete":
                         break
                     if status["status"] in {"error", "removed"}:
@@ -553,6 +612,8 @@ def download_text(name, status, elapsed, idle, sending):
     if sending is not None:
         text += f" · {sending} sending"
     text += f"\nElapsed {duration_text(elapsed)}"
+    if status.get("refreshes"):
+        text += f"\nPeer refresh attempts {status['refreshes']}/2"
     if state == "active" and not speed and idle >= 30 and not sending:
         reason = "Looking for peers" if not sum(peers) else "Waiting for peers to send data"
         text += f"\nNo data for {duration_text(idle)} · {reason}"

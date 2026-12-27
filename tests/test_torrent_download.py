@@ -95,7 +95,9 @@ async def test_aria2_magnet_and_selected_file(tmp_path, monkeypatch):
     metadata, files = fixture_torrent(seed)
     torrent = parse_torrent(metadata)
     peer_port = free_port()
-    session = lt.session({"listen_interfaces": f"127.0.0.1:{peer_port}", "enable_dht": False, "enable_lsd": False})
+    # No interface-change notifications or router discovery on the local test seed.
+    session = lt.session({"enable_ip_notifier": False, "listen_interfaces": f"127.0.0.1:{peer_port}",
+                          "enable_dht": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False})
     handle = session.add_torrent({
         "ti": lt.torrent_info(metadata), "save_path": str(seed), "flags": lt.torrent_flags.seed_mode,
     })
