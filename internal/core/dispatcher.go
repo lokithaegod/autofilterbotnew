@@ -52,6 +52,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	})
 
 	d.AddHandlerToGroup(handlers.NewMessage(message.Supergroup, Autofilter), autofilterHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewMessage(isRevenueSearch, revenueHandler), autofilterHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(isPaymentReply, paymentReply), autofilterHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(isDonationReceipt, SubmitDonationReceipt), autofilterHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewMessage(message.Private, PrivateLastFile), autofilterHandlerGroup)
@@ -65,6 +66,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 		d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(prefix),seriesCallback),callbackQueryGroup)
 	}
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("watch|"),seriesProfile),callbackQueryGroup)
+	d.AddHandlerToGroup(handlers.NewCommand("revenue", revenueHandler), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("premiumstats", PremiumStats), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("reportfile|"), ReportFile), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsub", CheckForceSub), commandHandlerGroup)
@@ -125,6 +127,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
  d.AddHandlerToGroup(handlers.NewCommand("duplicates", DuplicateFileReport), commandHandlerGroup)
 
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("cmd"), StaticCommands), callbackQueryGroup)
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("rev|"), revenueHandler), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("premium|"), premiumRequestCallback), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("close"), Close), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("navg"), Navigate), callbackQueryGroup)

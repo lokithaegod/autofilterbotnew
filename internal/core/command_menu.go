@@ -42,6 +42,7 @@ var adminBotCommands = append(append([]gotgbot.BotCommand{},privateBotCommands..
  gotgbot.BotCommand{Command:"alive",Description:"Check uptime and bot status"},
  gotgbot.BotCommand{Command:"health",Description:"Test MongoDB and Telegram API health"},
  gotgbot.BotCommand{Command:"premiumstats",Description:"Premium members and approved donations"},
+ gotgbot.BotCommand{Command:"revenue",Description:"Premium revenue and subscriber payments"},
  gotgbot.BotCommand{Command:"stats",Description:"Private bot usage statistics"},
  gotgbot.BotCommand{Command:"settings",Description:"Manage bot settings"},
  gotgbot.BotCommand{Command:"addalias",Description:"Add alternate title | indexed title"},
@@ -93,6 +94,7 @@ func AdminMenu(bot *gotgbot.Bot,ctx *ext.Context) error {
  keyboard:=gotgbot.InlineKeyboardMarkup{InlineKeyboard:[][]gotgbot.InlineKeyboardButton{
   {{Text:"📊 Analytics",CallbackData:"insight|1"},{Text:"Alias ideas",CallbackData:"insight|ideas"}},
   {{Text:"📊 Dashboard",CallbackData:"admenu|dashboard"},{Text:"💓 Alive",CallbackData:"admenu|alive"}},
+  {{Text:"💰 Revenue",CallbackData:"rev|home|now|0|0"}},
   {{Text:"📈 Stats",CallbackData:"admenu|stats"},{Text:"⚙️ Settings",CallbackData:"admenu|settings"}},
   {{Text:"🩺 Health details",CallbackData:"admenu|health"},{Text:"🎬 Requests",CallbackData:"rq|list|1|pending|0|"}},
   {{Text:"📥 Index help",CallbackData:"admenu|index"},{Text:"📣 Broadcast help",CallbackData:"admenu|broadcast"}},

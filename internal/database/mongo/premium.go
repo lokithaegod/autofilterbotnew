@@ -74,7 +74,7 @@ func (c *Client) SavePremiumFileSelection(ctx context.Context, userID int64, pay
 }
 
 // SubmitPremiumRequest reserves a payment reference for one subscriber.
-func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, reference string) (bool, error) {
+func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, reference, username string) (bool, error) {
 	var selection struct{ Payload string }
 	err := c.db.Collection("PremiumFileSelections").FindOne(ctx, bson.M{"_id": userID}).Decode(&selection)
 	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
@@ -82,7 +82,7 @@ func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, referen
 	}
 	filter := bson.M{"_id": premiumCodeHash(reference), "user_id": userID, "status": "pending"}
 	_, err = c.db.Collection("PremiumRequests").UpdateOne(ctx, filter,
-		bson.M{"$setOnInsert": bson.M{"created_at": time.Now(), "payload": selection.Payload}}, options.Update().SetUpsert(true))
+		bson.M{"$setOnInsert": bson.M{"created_at": time.Now(), "payload": selection.Payload, "payer_username": username}}, options.Update().SetUpsert(true))
 	if mongo.IsDuplicateKeyError(err) {
 		return false, nil
 	}
