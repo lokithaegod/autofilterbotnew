@@ -59,6 +59,7 @@ class Daily(unittest.TestCase):
 class Delivery(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.p = plugin()
+        self.p.channel_records = AsyncMock(side_effect=lambda *args: [])
         self.p.FloodWait = type("FloodWait",(Exception,),{})
         self.reader = AsyncMock()
         self.client = NS(history_reader=self.reader, send_message=AsyncMock())

@@ -19,6 +19,7 @@ def plugin():
 class StoreFlow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.p = plugin()
+        self.p.channel_records = AsyncMock(side_effect=lambda *args: [])
         self.reader = AsyncMock()
         self.reader.get_users.return_value = NS(id=5,is_bot=True)
         self.row = dict(name="Movie.720p.mkv",size=800000000,quality=720,audio=["en"],subtitle_filter=True)
