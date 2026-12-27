@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from helpers import store_search, store_daily as daily
+from helpers import store_inventory, store_search, store_daily as daily
 from helpers.store_monitor import check
 from helpers.store_auto import ready_files
 from helpers.store_order import activate, enqueue, pending
@@ -104,11 +104,37 @@ async def destination_chat(reader):
     return dest
 
 
-async def publish(reader, job):
+async def channel_records(reader, dest, plan, rows, client):
+    async def report(note):
+        key = {"_id":"inventory"}
+        data = {"progress":note,"at":time.time()}
+        if note.startswith("Blocked"):
+            previous = await asyncio.to_thread(jobs.find_one,key) or {}
+            if previous.get("error") != note or time.time()-previous.get("alert",0)>3600:
+                await client.send_message(int(Config.OWNER), "CineBuddy · delivery paused · "+note)
+                data.update(error=note,alert=time.time())
+        await asyncio.to_thread(jobs.update_one,key,{"$set":data},upsert=True)
+
+    return await store_inventory.check(reader, Database.mergebot.store_inventory,
+                                       dest.id, plan, rows, report)
+
+
+async def publish(reader, job, client=None):
     dest = await destination_chat(reader)
+    if (await asyncio.to_thread(jobs.find_one, {"_id":"active"}))["state"] != "running":
+        return
+    if not job["picks"]:
+        return await set_state("done")
+    plan = job["plan"]
+    existing = await channel_records(reader,dest,plan,job["picks"],client)
+    existing.extend(await asyncio.to_thread(lambda:list(ledger.find({"title":plan["title"],"state":"sent"}))))
+    sent = skipped = 0
     for index, item in enumerate(job["picks"]):
         if (await asyncio.to_thread(jobs.find_one, {"_id": "active"}))["state"] != "running":
             return
+        if store_inventory.collision(plan,item,existing):
+            skipped += 1
+            continue
         await progress(f"Checking {index+1}/{len(job['picks'])}")
         msg = await reader.get_messages(item["chat"], item["mid"])
         media = msg.document or msg.video
@@ -139,8 +165,11 @@ async def publish(reader, job):
             await asyncio.sleep(exc.value)
             raise ValueError("Flood wait finished. Use /storeretry")
         await asyncio.to_thread(ledger.update_one, key, {"$set": {"state": "sent", "post": post.id}})
-        await progress(f"Sent {index+1}/{len(job['picks'])}")
+        existing.append(item)
+        sent += 1
+        await progress(f"Sent {sent} · skipped {skipped}")
         await asyncio.sleep(1)
+    await progress(f"Sent {sent} · skipped {len(job['picks'])-sent}")
     await set_state("done")
 
 
@@ -213,8 +242,16 @@ async def auto_tick(client):
         if plan.get("peer") and plan["peer"] not in settings["sources"]:
             return await auto_status("Add ProSearchM11Bot to STORE_SOURCES and renew /storeauto on")
         before = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
-        rows = await history(reader, plan, settings["sources"])
+        checked = await channel_records(reader,dest,plan,plan["rows"],client)
+        checked.extend(r for r in before if r.get("state") == "sent")
+        filtered = [r for r in plan["rows"] if r.get("display") or
+                    not store_inventory.collision(plan,r,checked)]
+        removed = len(plan["rows"])-len(filtered)
+        plan = dict(plan,rows=filtered)
+        rows = await history(reader, plan, settings["sources"]) if filtered else []
         picks, note = ready_files(plan, rows, before)
+        if removed:
+            note += f" · skipped {removed} existing or under 100 MB apart"
         await auto_status(note)
         if picks is None:
             if plan.get("peer") and not job.get("notified"):
@@ -238,10 +275,10 @@ async def auto_tick(client):
                      "picks":picks,"approved":False,"progress":note,"at":time.time()}})
         if not claim.matched_count or not picks:
             return
-        await publish(reader, dict(job, picks=picks, automatic=True))
+        await publish(reader, dict(job, picks=picks, automatic=True),client)
         state = await asyncio.to_thread(jobs.find_one, {"_id":"active"})
         if state["state"] == "done":
-            await auto_status(f"Delivered {len(picks)} files")
+            await auto_status(state.get("progress","Done") + f" · {removed} prefiltered")
 
 
 async def show_plan_to_owner(client, job, rows, before):
@@ -354,6 +391,10 @@ async def daily_tick(client):
             old = await asyncio.to_thread(lambda:list(ledger.find({"title":plan["title"]})))
             if not plan["rows"] and not missing_files:
                 await alert("No eligible file. Retry in 7 days.")
+            if plan["rows"]:
+                dest = await destination_chat(reader)
+                existing = await channel_records(reader,dest,plan,plan["rows"],client)
+                plan["rows"] = [r for r in plan["rows"] if not store_inventory.collision(plan,r,existing)]
             plan["rows"] = select(plan,old)
             await progress_movie("Checking selection")
             if plan["rows"]:
@@ -516,6 +557,8 @@ async def run(client, m):
         def age(entry):
             return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
         status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        inventory = await asyncio.to_thread(jobs.find_one, {"_id":"inventory"}) or {}
+        status += f"\nChannels · {inventory.get('progress','idle')}{age(inventory)}"
         d = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
         status += f"\nDaily {'on' if d.get('enabled') else 'off'} · {d.get('progress','idle')}{age(d)}"
         status += f"\nList {d.get('list_year','—')} · {d.get('date','—')} · {d.get('count',0)} movies · {d.get('refresh_error','')}"
@@ -634,7 +677,7 @@ async def run(client, m):
             await asyncio.to_thread(jobs.update_one, {"_id":"active"},
                                     {"$set":{"state":"running","approved":True}})
             try:
-                await publish(client.history_reader, job)
+                await publish(client.history_reader, job,client)
             except Exception:
                 await set_state("failed")
                 raise
