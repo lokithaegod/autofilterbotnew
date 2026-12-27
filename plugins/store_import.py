@@ -3,6 +3,8 @@ import asyncio
 import json
 import logging
 import os
+import time
+from helpers.store_monitor import check
 import re
 from uuid import uuid4
 
@@ -18,7 +20,7 @@ SOURCES = os.getenv("STORE_SOURCES", "IrisFileStore122Bot").split(",")
 jobs = Database.mergebot.store_jobs
 ledger = Database.mergebot.store_ledger
 lock = asyncio.Lock()
-commands = ["storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
+commands = ["storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
             "storestop", "storestatus", "storeretry"]
 
 
@@ -46,7 +48,8 @@ async def history(reader, plan):
                 ep = re.search(r"S\d{1,3}E\d{1,4}", name, re.I)
                 q = re.search(r"(?<!\d)(480|720|1080|2160)p", name, re.I)
                 title = " ".join(re.findall(r"[^\W_]+", name.casefold()))
-                if ep and q and title.startswith(plan["series_pattern"] + " "):
+                if ep and q and re.fullmatch(re.escape(plan["series_pattern"]) + r"(?: (?:19|20)\d{2})?",
+                                              " ".join(re.findall(r"[^\W_]+", name[:ep.start()].casefold()))):
                     found[key] = dict(name=name, size=media.file_size, uid=key,
                                       chat=peer.id, mid=msg.id, audio=plan["tracks"],
                                       episode=ep[0], quality=int(q[1]))
@@ -65,17 +68,22 @@ async def scan(reader, job):
     rows = await history(reader, plan)
     picks = select(dict(plan, rows=rows), old)
     await asyncio.to_thread(jobs.update_one, {"_id": "active"},
-                            {"$set": {"approved": False, "picks": picks, "state": "preview", "code": uuid4().hex[:8]}})
+                            {"$set": {"at":time.time(), "progress":"Preview ready", "approved": False, "picks": picks, "state": "preview", "code": uuid4().hex[:8]}})
     return picks
 
 
 async def publish(reader, job):
     dest = await reader.get_chat(DEST)
-    if dest.type != enums.ChatType.CHANNEL or dest.id != int(os.environ["STORE_CHANNEL_ID"]):
+    pin = os.getenv("STORE_CHANNEL_ID")
+    if not pin:
+        settings = await asyncio.to_thread(jobs.find_one, {"_id":"destination"})
+        pin = (settings or {}).get("channel_id")
+    if not pin or dest.type != enums.ChatType.CHANNEL or dest.id != int(pin):
         raise ValueError("Check STORE_CHANNEL_ID")
-    for item in job["picks"]:
+    for index, item in enumerate(job["picks"]):
         if (await asyncio.to_thread(jobs.find_one, {"_id": "active"}))["state"] != "running":
             return
+        await progress(f"Checking {index+1}/{len(job['picks'])}")
         msg = await reader.get_messages(item["chat"], item["mid"])
         media = msg.document or msg.video
         if (not media or msg.has_protected_content or media.file_unique_id != item["uid"]
@@ -96,17 +104,43 @@ async def publish(reader, job):
             await asyncio.sleep(exc.value)
             raise ValueError("Flood wait finished. Use /storeretry")
         await asyncio.to_thread(ledger.update_one, key, {"$set": {"state": "sent", "post": post.id}})
+        await progress(f"Sent {index+1}/{len(job['picks'])}")
         await asyncio.sleep(1)
     await set_state("done")
 
 
+async def progress(text):
+    await asyncio.to_thread(jobs.update_one, {"_id":"active"},
+                            {"$set":{"progress":text,"at":time.time()}})
+
+
 async def set_state(state):
-    await asyncio.to_thread(jobs.update_one, {"_id": "active"}, {"$set": {"state": state}})
+    await asyncio.to_thread(jobs.update_one, {"_id": "active"}, {"$set": {"state": state, "at":time.time()}})
 
 
 async def run(client, m):
     cmd, *args = m.command
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
+    if cmd == "storehelp":
+        return await m.reply_text(
+            "/storelatest — list new releases. Add all for all current listings.\n"
+            "/storemonitor on or off — hourly listing updates\n"
+            "/storechannel — verify destination\n"
+            "/storeplan — attach catalogue.json with this caption\n"
+            "/storeids IrisFileStore122Bot — recent source IDs\n"
+            "/storeseries en en IrisFileStore122Bot 101 115 Example Show\n"
+            "/storewatch or /storescan — wait or preview now\n"
+            "/storepublish CODE — send approved files\n"
+            "/storestatus /storepause /storeresume /storeretry /storestop")
+    if cmd == "storelatest":
+        await m.reply_text("Checking Movie, Series and Asian listings…")
+        return await m.reply_text(await check(jobs, client, int(Config.OWNER), args == ["all"]))
+    if cmd == "storemonitor":
+        if args not in (["on"], ["off"]):
+            return await m.reply_text("Use /storemonitor on or /storemonitor off")
+        await asyncio.to_thread(jobs.update_one, {"_id":"feed"},
+                                {"$set":{"enabled":args == ["on"]}}, upsert=True)
+        return await m.reply_text("Hourly private catalogue reports " + args[0])
     if cmd == "storeids":
         reader = getattr(client, "history_reader", None)
         if not reader or len(args)!=1 or args[0].lower() not in [s.strip().lower() for s in SOURCES]:
@@ -127,9 +161,29 @@ async def run(client, m):
         if not reader:
             return await m.reply_text("User session unavailable")
         dest = await reader.get_chat(DEST)
-        return await m.reply_text(f"@{DEST} · STORE_CHANNEL_ID={dest.id}")
+        if dest.type != enums.ChatType.CHANNEL:
+            return await m.reply_text("Unexpected destination type")
+        if args == [str(dest.id)] and not os.getenv("STORE_CHANNEL_ID"):
+            await asyncio.to_thread(jobs.update_one, {"_id":"destination"},
+                                    {"$setOnInsert":{"channel_id":dest.id}}, upsert=True)
+        settings = await asyncio.to_thread(jobs.find_one, {"_id":"destination"})
+        pinned = os.getenv("STORE_CHANNEL_ID") or (settings or {}).get("channel_id")
+        if pinned:
+            result = "verified" if str(pinned) == str(dest.id) else "ID mismatch. Posting disabled."
+            return await m.reply_text(f"@{DEST} · {dest.id} · {result}")
+        return await m.reply_text(f"Verify @{DEST} and pin once with /storechannel {dest.id}")
     if cmd == "storestatus":
-        return await m.reply_text(f'{job["state"]} · {len(job["picks"])} selected' if job else "No plan")
+        feed = await asyncio.to_thread(jobs.find_one, {"_id":"feed"}) or {}
+        def age(entry):
+            return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
+        status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        if job:
+            status += f"\nTransfer {job['state']} · {len(job['picks'])} selected · {job.get('progress','')}{age(job)}"
+            if job["state"] == "preview" and job["picks"]:
+                status += f"\n/storepublish {job['code']}"
+            if job["state"] in ("watching","running") and not lock.locked():
+                status += "\nInterrupted. Use /storewatch or /storeresume."
+        return await m.reply_text(status)
     if cmd in ("storepause", "storestop"):
         if not job or job["state"] not in ("running","watching","paused","failed"):
             return await m.reply_text("No active transfer")
@@ -165,7 +219,8 @@ async def run(client, m):
             plan["title"] = plan["title"].strip().casefold()
             fields = ("name","size","display","episode","audio","quality","kbps","subtitle_filter")
             plan["rows"] = [{k: r[k] for k in fields if k in r} for r in plan["rows"]]
-            picks = select(plan)
+            old = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
+            picks = select(plan, old)
             if not picks:
                 return await m.reply_text("No eligible rows")
             plan["rows"] = picks
@@ -188,6 +243,7 @@ async def run(client, m):
                 if active["state"] != "watching":
                     return
                 rows = await history(client.history_reader, job["plan"])
+                await progress(f"Scan {attempt+1}/30 · {len(rows)} matches")
                 if all(any(match(r, x["name"], x["size"]) for x in rows)
                        for r in job["plan"]["rows"]):
                     break
