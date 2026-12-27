@@ -42,6 +42,7 @@ def select(plan, sent=()):
     kind, original = plan["kind"], plan["original"].lower()
     if kind not in ("movie", "series", "drama") or not re.fullmatch("[a-z]{2}", original) or original == "un":
         raise ValueError("Check category and original audio")
+    languages = list(dict.fromkeys([original, "ta", "multi"]))
     groups = defaultdict(dict)
     old = defaultdict(list)
     used = set()
@@ -50,7 +51,7 @@ def select(plan, sent=()):
             name, size, q = r["name"], r["size"], r["quality"]
             if not VIDEO.fullmatch(name) or q not in QUALITY or type(size) is not int or size <= 0:
                 continue
-            if kind == "movie" and r.get("subtitle_filter") is not True:
+            if kind == "movie" and r.get("subtitle_filter") is not True and r.get("multi") is not True:
                 continue
             episode = "" if kind == "movie" else r["episode"].upper()
             if episode and not re.fullmatch(r"S\d{1,3}E\d{1,4}", episode):
@@ -60,7 +61,7 @@ def select(plan, sent=()):
             key = name.casefold(), size
             if existing:
                 used.add(key)
-            for lang in sorted(set(r["audio"]) & {original, "ta"}):
+            for lang in sorted(set(r["audio"]) & set(languages)):
                 group = episode, lang, q
                 if existing:
                     old[group].append(size)
@@ -68,17 +69,17 @@ def select(plan, sent=()):
                     groups[group][key] = r
     chosen = []
     for ep in sorted({g[0] for g in groups}, key=lambda e: tuple(map(int, re.findall(r"\d+", e)))):
-        for lang in dict.fromkeys([original, "ta"]):
+        for lang in languages:
             for q in QUALITY:
                 if q == 480 and any(old[ep, lang, h] for h in QUALITY[:-1]):
                     continue
                 prior = old[ep, lang, q]
-                cap = 4 - len(prior) if lang == original else None
+                cap = 4 - len(prior) if lang != "ta" or original == "ta" else None
                 if cap is not None and cap <= 0:
                     continue
                 eligible = []
                 for key, row in groups[ep, lang, q].items():
-                    tracks = set(row["audio"]) & {original, "ta"}
+                    tracks = set(row["audio"]) & set(languages)
                     if key in used or (lang != original and original in tracks):
                         continue
                     if all(abs(row["size"] - n) >= GAP for a in tracks for n in old[ep, a, q]):
@@ -86,7 +87,7 @@ def select(plan, sent=()):
                 for row in spaced(eligible, cap):
                     chosen.append(row)
                     used.add((row["name"].casefold(), row["size"]))
-                    for a in set(row["audio"]) & {original, "ta"}:
+                    for a in set(row["audio"]) & set(languages):
                         old[ep, a, q].append(row["size"])
     return chosen
 
