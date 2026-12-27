@@ -57,3 +57,36 @@ class StoreFlow(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, STORE_CHANNEL_ID="-1001"):
             await self.p.publish(self.reader,dict(picks=[self.row]))
         self.reader.forward_messages.assert_not_called()
+
+    async def test_replaying_after_restart(self):
+        job = dict(plan=self.plan)
+        job["picks"] = await self.p.scan(self.reader, job)
+        self.p.ledger.update_one.return_value.upserted_id = None
+        self.p.ledger.find_one.return_value = {"state":"sent"}
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1001"):
+            await self.p.publish(self.reader,job)
+        self.reader.forward_messages.assert_not_called()
+
+    async def test_pending_delivery(self):
+        job = dict(plan=self.plan)
+        job["picks"] = await self.p.scan(self.reader, job)
+        self.p.ledger.update_one.return_value.upserted_id = None
+        self.p.ledger.find_one.return_value = {"state":"pending"}
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1001"), self.assertRaises(ValueError):
+            await self.p.publish(self.reader,job)
+        self.reader.forward_messages.assert_not_called()
+
+    async def test_changed_file(self):
+        job = dict(plan=self.plan)
+        job["picks"] = await self.p.scan(self.reader, job)
+        self.msg.document.file_unique_id = "different"
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1001"), self.assertRaises(ValueError):
+            await self.p.publish(self.reader,job)
+        self.reader.forward_messages.assert_not_called()
+
+    async def test_similar_title_excluded(self):
+        p = dict(series_pattern="example",tracks=["en"])
+        self.msg.document.file_name="Example_Two_S01E01_720p.mkv"
+        self.assertFalse(await self.p.history(self.reader,p))
+        self.msg.document.file_name="Example_2025_S01E01_720p.mkv"
+        self.assertEqual(len(await self.p.history(self.reader,p)),1)
