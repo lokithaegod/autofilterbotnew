@@ -9,7 +9,7 @@ with patch.dict(sys.modules, {name: MagicMock() for name in (
     "PIL", "pyrogram.errors", "config", "helpers.database", "helpers.mux_integrity",
 )}):
     from helpers.destination import matches
-    from helpers.direct_mux import media_key
+    from helpers.direct_mux import media_key, subtitle_candidates
 
 
 class ReleasePrefixTests(unittest.TestCase):
@@ -77,3 +77,24 @@ class ReleasePrefixTests(unittest.TestCase):
                 self.assertEqual(mux_caption(name), expected + "\n\n(Malayalam subtitle ✅)")
         for title in ("DramaOST.2022", "DramaOSTs.E03", "My.DramaOST.Story.2022"):
             self.assertEqual(suggested_name(title + ".mkv"), "@Cine_budd_y." + title + ".mkv")
+
+    def test_forwarded_episode_subtitles(self):
+        suffix = "_TeamGoat_Malayalam_srt_©_𝐓𝐄𝐀𝐌_𝐆𝐎𝐀𝐓.srt"
+        names = ["S01E09House_of_the_dragon", "S01E11_Little_Women_2022", "S01E12_Little_Women_2022"]
+        subs = [(media_key(n + suffix, True), n + suffix, i) for i, n in enumerate(names)]
+        for quality in ("720p", "1080p"):
+            videos = [f"House_of_the_Dragon_S01E09_{quality}_10bit_WEBRip_2CH_x265_HEVC_PSA.mkv",
+                      f"S01E11.Little Women 2022.{quality}.WEB-DL.mkv",
+                      f"S01E12.Little Women 2022.{quality}.WEB-DL.mkv"]
+            keys = {media_key(v) for v in videos}
+            for i, video in enumerate(videos):
+                with self.subTest(video=video):
+                    self.assertEqual(subtitle_candidates(media_key(video), video, subs, keys), [i])
+
+    def test_credit_cleanup_preserves_conflicts(self):
+        video = "Little.Women.2022.S01E11.mkv"
+        key = media_key(video)
+        for stem in ("S02E11.Little.Women", "S01E12.Little.Women", "S01E11.Little.Women.2019",
+                     "S01E11.Other.Show", "S01E11.Little.Women.Extended", "S01E11E12.Little.Women"):
+            name = stem + "_Malayalam_srt_©_TEAM_GOAT.srt"
+            self.assertEqual(subtitle_candidates(key, video, [(media_key(name, True), name, 1)], {key}), [])
