@@ -192,6 +192,15 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, _ = cb.Answer(bot, nil)
 	action, ref := parts[1], parts[2]
+	if ref == demoRef {
+		switch action {
+		case "amount":
+			return promptPayment(bot, cb.From.Id, ref, cb.Message.GetMessageId())
+		case "decline":
+			return paymentNotice(bot, cb.From.Id, "🧪 TEST · Declined. No changes made.")
+		}
+		return nil
+	}
 	if !premiumReference.MatchString(ref) && !receiptKeyPattern.MatchString(ref) {
 		return paymentAction(bot, ctx, action, ref)
 	}
@@ -207,6 +216,10 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 func finishPayment(bot *gotgbot.Bot, ctx *ext.Context, d paymentDraft) error {
 	cb := ctx.CallbackQuery
+	if d.ref == demoRef {
+		_, _, _ = cb.Message.EditReplyMarkup(bot, nil)
+		return paymentNotice(bot, cb.From.Id, fmt.Sprintf("🧪 TEST · Approval simulated for %s · %d days. No premium changed.", amountLabel(d.review.Paise), d.days))
+	}
 	days := d.days
 	d.review.Admin = cb.From.Id
 	work, cancel := context.WithTimeout(_app.Ctx, 15*time.Second)
