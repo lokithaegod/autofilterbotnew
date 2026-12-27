@@ -11,7 +11,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from helpers.display_progress import stage_progress
 from helpers.manual_preview import cached_video
-from helpers.release_check import check_release
+from helpers.release_check import ReleaseProgress, check_release
 from helpers.media_cleanup import run_manual_mux
 from helpers.mux_integrity import probe_media, verified_download
 from helpers.output_name import output_name
@@ -140,6 +140,7 @@ class Check(ReferenceFlow):
                     row(("English → Malayalam sync", "reference"))
             lines.append("Only this session collects files. It expires after 10 minutes of inactivity.")
         elif self.screen == "ranked":
+            lines.append(f"██████████ {len(self.ranking)}/{len(self.ranking)} processed")
             lines.append("Original timing vs English cues · estimates only. SRT has no reliable FPS. Pick a video to review.")
             for rank, score, i, detail in self.ranking:
                 media = video_media(([self.movie] + self.more_movies)[i])
@@ -305,13 +306,11 @@ class Check(ReferenceFlow):
             for i, movie in enumerate(movies):
                 if not self.current():
                     return
-                try:
-                    await self.control.edit(f"Checking video {i+1}/{len(movies)} · /subtitle stop to cancel")
-                except (RPCError, OSError):
-                    pass
+                media = video_media(movie)
+                progress = ReleaseProgress(self.control, media, i, len(movies))
                 try:
                     rank, score, detail = await check_release(
-                        client, movie, video_media(movie), sub, self.folder, cached_video(self.uid, movie))
+                        client, movie, media, sub, self.folder, cached_video(self.uid, movie), progress)
                 except Exception as exc:
                     logger.warning("Release check failed (%s)", type(exc).__name__)
                     rank, score, detail = 4, 0, "⚪ Could not verify this video"

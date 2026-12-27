@@ -77,6 +77,29 @@ class Timing(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
 class SyncFlow(unittest.IsolatedAsyncioTestCase):
+    async def test_release_progress(self):
+        total = 20 * 1024**2
+        progress = release_check.ReleaseProgress(self.control, NS(file_name="Boss.mkv", file_size=total), 1, 7)
+        with patch.object(release_check, "edit_mux_progress", AsyncMock()) as edit, \
+                patch.object(release_check, "monotonic", side_effect=[0, 2, 10, 11, 12]):
+            await progress.download(0, total)
+            await progress.download(total//4, total)
+            self.assertEqual(edit.await_count, 1)
+            await progress.download(total//2, 0)
+            text = edit.await_args.args[1]
+            for value in ("2/7", "1/7 checked", "Boss.mkv", "█████░░░░░ 50.0%",
+                          "1.00 MiB/s", "ETA 0m 10s", "/subtitle stop"):
+                self.assertIn(value, text)
+            await progress.download(total, total)
+            self.assertIn("100.0%", edit.await_args.args[1])
+            await progress.download(0, total)
+            self.assertIn(" 0.0%", edit.await_args.args[1])
+            edit.side_effect = TimeoutError
+            await progress.show("Checking")
+            edit.side_effect = asyncio.CancelledError
+            with self.assertRaises(asyncio.CancelledError):
+                await progress.show("Checking")
+
     async def test_release_comparison(self):
         self.srt.write_text("".join(f"{i}\n{timestamp(t)} --> {timestamp(t+1250)}\nLine {i}\n\n"
                                     for i,t in enumerate(range(2000,179000,3000),1)))
@@ -90,8 +113,14 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
         for item in (self.movie, second, self.sub):
             self.assertTrue(await ui.collect(item))
         self.assertEqual(self.downloads, 0)
-        with patch.object(ui, "cached_video", side_effect=[None, str(variant.absolute())]):
+        with patch.object(ui, "cached_video", side_effect=[None, str(variant.absolute())]), \
+                patch.object(release_check, "edit_mux_progress", AsyncMock()) as edit:
             report = await self.click("releases")
+        statuses = [call.args[1] for call in edit.await_args_list]
+        self.assertTrue(any("Downloading video" in t and "100.0%" in t for t in statuses))
+        self.assertTrue(any("Cached video" in t and "2/2" in t for t in statuses))
+        self.assertTrue(any("Reading English" in t for t in statuses))
+        self.assertIn("2/2 processed", report)
         self.assertIn("Likely fit", report)
         self.assertIn("Unverified", report)
         self.assertIn("23.976 fps", report)
@@ -165,6 +194,8 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
     async def download_media(self, message, file_name, **kwargs):
         if message is self.movie:
             self.downloads += 1
+            if kwargs.get("progress"):
+                await kwargs["progress"](message.video.file_size, message.video.file_size)
             shutil.copy(self.source, file_name)
         else:
             shutil.copy(self.srt, file_name)
