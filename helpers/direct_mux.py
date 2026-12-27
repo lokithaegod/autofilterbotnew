@@ -42,7 +42,24 @@ def normalize_title(title):
     return re.sub(r"\bspider man\b", "spiderman", title)
 
 
+def pairing_name(name):
+    """Normalize Telegram separators for matching only. Keep original file identities."""
+    name = unicodedata.normalize("NFC", name)
+    name = re.sub(r"[\u200b\u200e\u200f\u2060\ufeff\u202a-\u202e\u2066-\u2069]", "", name)
+    name = re.sub(r"[\u2010-\u2015\u2212]", "-", name)
+    name = re.sub(r"[\s\u00b7\u2022\uff0e]+", " ", name).strip()
+    return re.sub(r"(?i)(?:[._ -]+(srt|mkv|mp4|ass|ssa|vtt))(?:[._ -]*\(\d+\))?\.\1$", r".\1", name)
+
+
+def episode_year(name):
+    stem = pairing_name(name)
+    # Exclude the episode marker itself and numbers inside codec/quality tags.
+    years = re.findall(r"(?i)(?<!\d)(?:19|20)\d{2}(?![a-z0-9])", EPISODE.sub(".", stem))
+    return years[-1] if years else None
+
+
 def media_key(name, subtitle=False, *, allow_yearless=False):
+    name = pairing_name(name)
     stem = re.sub(r"(?i)(?:\.(?:srt|ass|ssa|vtt|sub))+$", "", name) if subtitle else MEDIA_SUFFIXES.sub("", name)
     stem = strip_release_prefix(stem)
     episodes = list(EPISODE.finditer(stem))
@@ -54,14 +71,17 @@ def media_key(name, subtitle=False, *, allow_yearless=False):
             return None
         before = stem[:episode.start()].strip(" ._-[]()")
         title = before or stem[episode.end():]
+        if subtitle:
+            title = re.sub(r"(?i)(?<=malayalam)[. _-]*\(\d+\)$", "", title)
         title = re.sub(r"[()\[\]]", ".", title).strip(" ._-")
         title = RELEASE_DETAILS.split(title, maxsplit=1)[0]
         title = re.split(r"(?i)(?:^|[. _-])(?:10bit|hdr10|aac|h[. _-]?26[45]|amzn|dsnp)(?=$|[. _-])",
                          title, maxsplit=1)[0]
         if subtitle:
             title = re.sub(r"(?i)(?:[. _-]+(?:malayalam|മലയാളം|msone|mal))+$", "", title.strip(" ._-"))
+            title = re.sub(r"(?i)(?<=\w)team[. _-]*goat$", "", title)
         title = strip_release_prefix(title, episode_title=True)
-        title = re.sub(r"[. _-]+(?:19|20)\d{2}[. _-]*$", "", title)
+        title = re.sub(r"(?:[. _-]+|(?<=[^\W\d_]))(?:19|20)\d{2}[. _-]*$", "", title)
         if normalize_title(title) in ("malayalam", "മലയാളം", "msone", "teamgoat", "team goat"):
             return None
         identifier = f"s{int(episode[1])}e{int(episode[2])}"
@@ -139,12 +159,21 @@ def subtitle_candidates(video_key, video_name, subtitles, video_keys):
     title, identifier = video_key.rsplit(":", 1)
     video_cut = release_cut(video_name)
     exact, yearless, fuzzy = [], [], []
+    series_year = episode_year(video_name) if identifier.startswith("s") else None
+    compact = title.replace(" ", "")
+    same_spelling = []
     for sub_key, sub_name, item in subtitles:
         if not sub_key:
             continue
         sub_title, sub_id = sub_key.rsplit(":", 1)
         if video_cut != release_cut(sub_name):
             continue
+        if identifier.startswith("s") and identifier == sub_id:
+            if series_year and episode_year(sub_name) not in (None, series_year):
+                continue
+            if (title != sub_title and len(compact) >= 6 and compact == sub_title.replace(" ", "")
+                    and sub_key not in video_keys):
+                same_spelling.append(item)
         if video_key == sub_key and identifier != "?":
             exact.append(item)
         elif title == sub_title and "?" in (identifier, sub_id):
@@ -166,6 +195,12 @@ def subtitle_candidates(video_key, video_name, subtitles, video_keys):
                 for key in video_keys
             ):
                 fuzzy.append(item)
+    if same_spelling and not exact:
+        # Word boundaries can disappear on forward. Refuse competing series.
+        if any(key != video_key and key.replace(" ", "") == video_key.replace(" ", "")
+               for key in video_keys):
+            return []
+        return same_spelling
     return exact or yearless or fuzzy
 
 

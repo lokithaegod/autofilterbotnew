@@ -20,7 +20,7 @@ from helpers.database import Database
 from helpers.channel_review import Review
 from helpers.channel_progress import ChannelProgress, bar
 from helpers.destination import Duplicate, destination_lock, history
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, release_cut, subtitle_candidates, apply_title_alias, load_title_aliases
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, episode_year, media_key, owner_thumbnail, release_cut, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers.mux_caption import mux_caption
 from helpers.output_name import suggested_name
@@ -86,7 +86,8 @@ async def unique_subtitles(client, candidates, messages):
     for post in candidates.values():
         size = post.get("file_size")
         if post["subtitle"] and post["key"] and size and 0 < size <= 2_000_000:
-            key = (post["key"], frozenset(release_cut(post["name"])), size, Path(post["name"]).suffix.lower())
+            key = (post["key"], episode_year(post["name"]), frozenset(release_cut(post["name"])),
+                   size, Path(post["name"]).suffix.lower())
             groups.setdefault(key, []).append(post)
     unique = dict(candidates)
     budget = 32_000_000

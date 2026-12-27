@@ -18,7 +18,7 @@ from helpers.channel_review import Review
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from contextlib import nullcontext
 from helpers.destination import Duplicate, destination_lock, history
-from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
+from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, pairing_name, media_key, owner_thumbnail, subtitle_candidates, apply_title_alias, load_title_aliases
 from helpers.display_progress import edit_mux_progress, stage_progress
 from helpers.ffmpeg_helper import MergeSubNew
 from helpers import operations as ops
@@ -131,31 +131,34 @@ def assume_season_one(name):
 
 
 def batch_media_key(name, subtitle=False):
+    name = pairing_name(name)
     normalized = assume_season_one(name)
     if normalized == name and not EPISODE.search(episode_markers(name)) and EPISODE_ONLY.search(name):
         return None
     return media_key(normalized, subtitle, allow_yearless=True)
 
 
-def match_episodes(files, aliases=None):
+def match_episodes(files, aliases=None, reasons=None):
     eligible, issues = [], []
     for item in files:
         name = item[1]
-        normalized = episode_markers(assume_season_one(name))
+        normalized = episode_markers(assume_season_one(pairing_name(name)))
         if len(EPISODE.findall(normalized)) != 1 or EPISODE_RANGE.search(normalized):
+            if reasons is not None and not item[2]:
+                reasons[item[0].id] = "Missing or ambiguous episode number"
             issues.append(f"Missing or ambiguous episode number · {name[:140]}")
             continue
         eligible.append(item)
-    pairs, unmatched = match_direct_files(eligible, aliases or {})
+    pairs, unmatched = match_direct_files(eligible, aliases or {}, reasons)
     labeled = []
     for _, video, subtitle in pairs:
-        season, episode = map(int, EPISODE.search(episode_markers(assume_season_one(video[1]))).groups())
+        season, episode = map(int, EPISODE.search(episode_markers(assume_season_one(pairing_name(video[1])))).groups())
         labeled.append(((season, episode), video, subtitle))
     labeled.sort(key=lambda pair: pair[0])
     return [(f"S{s:02d}E{e:02d}", v, sub) for (s, e), v, sub in labeled], issues + unmatched
 
 
-def match_direct_files(files, aliases=None):
+def match_direct_files(files, aliases=None, reasons=None):
     aliases = load_title_aliases("trymoviesgsllery") if aliases is None else aliases
     videos, subtitles, issues = [], [], []
     for item in files:
@@ -165,6 +168,8 @@ def match_direct_files(files, aliases=None):
         if (media.file_size or 0) > MAX_FILE_BYTES:
             issues.append(f"Over 2 GB · {name[:180]}")
         elif key is None:
+            if reasons is not None and not is_subtitle:
+                reasons[message.id] = "Missing title or ambiguous episode number"
             issues.append(f"Missing title or ambiguous episode number · {name[:180]}")
         else:
             (subtitles if is_subtitle else videos).append((key, name, item))
@@ -178,19 +183,22 @@ def match_direct_files(files, aliases=None):
             used.add(id(matches[0]))
         else:
             reason = "No compatible subtitle" if not matches else "Multiple subtitle matches"
+            if reasons is not None:
+                reasons[video[0].id] = (f"{len(matches)} possible subtitles · {key}" if matches
+                                        else f"No compatible subtitle · {key} · check title, year and edition")
             issues.append(f"{reason} · {name[:180]}")
     issues.extend(f"No matched video · {name[:180]}" for _, name, item in subtitles if id(item) not in used)
     return pairs, issues
 
 
-def match_private_batch(files):
+def match_private_batch(files, reasons=None):
     episodes, movies = [], []
     for item in files:
-        name = item[1]
+        name = pairing_name(item[1])
         (episodes if EPISODE.search(episode_markers(name)) or EPISODE_ONLY.search(name) or EPISODE_RANGE.search(name) else movies).append(item)
     aliases = load_title_aliases("trymoviesgsllery")
-    episode_pairs, episode_issues = match_episodes(episodes, aliases)
-    movie_pairs, movie_issues = match_direct_files(movies, aliases)
+    episode_pairs, episode_issues = match_episodes(episodes, aliases, reasons)
+    movie_pairs, movie_issues = match_direct_files(movies, aliases, reasons)
     return episode_pairs + movie_pairs, episode_issues + movie_issues
 
 
@@ -569,10 +577,12 @@ def private_markup(review):
 async def start_private_review(batch, status):
     batch.stage = "reviewing"
     try:
-        automatic, _ = await asyncio.to_thread(match_private_batch, tuple(batch.files.values()))
+        reasons = {}
+        automatic, _ = await asyncio.to_thread(match_private_batch, tuple(batch.files.values()), reasons)
         if batches.get(status.chat.id) is not batch:
             return
         review = private_review(batch, automatic)
+        review.reasons.update(reasons)
         text, markup = private_markup(review)
         prompt = await send_batch_reply(status, text, reply_markup=markup, parse_mode=enums.ParseMode.DISABLED)
         batch.control, batch.review, batch.stage = prompt.id, review, "pairing"

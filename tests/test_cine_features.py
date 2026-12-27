@@ -31,6 +31,47 @@ with patch.dict(sys.modules, {k:MagicMock() for k in (
 
 
 class Safety(unittest.IsolatedAsyncioTestCase):
+    def test_screenshot_pairs_private_and_channel(self):
+        dragon = "House_of_the_Dragon_S01E08_720p_10bit_WEBRip_2CH_x265_HEVC_PSA_mkv.mkv"
+        women = "S01E03 Little Women 2022.1080p.WEB-DL.mkv.mkv"
+        for suffix, subtitle, other in (
+            ("plain", "[S01E08]House of the dragon TeamGoat.Malayalam.srt",
+             "S01E03 Little Women. 2022 TeamGoat.Malayalam.srt.srt"),
+            ("forward", "[S01E08]House of the dragon\u00a0TeamGoat.Malayalam_srt.srt",
+             "S01E03_Little_Women_2022_TeamGoat_Malayalam (1).srt"),
+            ("compact", "[S01E08]HouseOfTheDragonTeamGoat.Malayalam.srt",
+             "S01E03.LittleWomen2022.TeamGoat.Malayalam.srt"),
+        ):
+            names = [dragon, dragon.replace("720p","1080p"), women,
+                     "S01E03 Little Women2022.720p.WEB-DL.mkv",
+                     subtitle, other, "S01E10_Little_Women_2022_TeamGoat_Malayalam.srt"]
+            items = [(NS(video=NS(file_size=100),id=i), n, i>=4) for i,n in enumerate(names)]
+            with self.subTest(suffix=suffix), patch.object(batch,"load_title_aliases",return_value={}):
+                pairs, _ = batch.match_private_batch(items)
+                review = batch.private_review(NS(files=dict(enumerate(items)),review=None),pairs)
+                self.assertEqual(review.selected, {0:4,1:4,2:5,3:5})
+            posts = [dict(message_id=i,name=n,subtitle=i>=4,state="pending",
+                          key=channel.media_key(n,i>=4,allow_yearless=True)) for i,n in enumerate(names)]
+            with self.subTest(channel=suffix), patch.object(channel,"load_title_aliases",return_value={}), \
+                    patch.object(channel,"existing_video",return_value=None):
+                pairs, skipped = channel.match_range(posts)
+                self.assertFalse(skipped)
+                self.assertEqual([s["message_id"] for _,s in pairs],[4,4,5,5])
+
+    def test_episode_matching_rejects_conflicts(self):
+        msg = NS(id=12, video=NS(file_size=100))
+        video = (msg, "S01E03 Little Women2022.720p.mkv", False)
+        for name in ("Little Women 2019.S01E03", "Little Women.S02E03", "LittleWomen.S01E04",
+                     "Little Women.S01E03-E04", "Little Women.S01E03.Extended", "Other.S01E03"):
+            with self.subTest(name=name):
+                pairs, _ = batch.match_direct_files([video,(msg,name+".srt",True)],{})
+                self.assertFalse(pairs)
+        reasons = {}
+        sub = (msg,"Little Women.S01E03.Malayalam.srt",True)
+        pairs, _ = batch.match_direct_files([video,sub,sub],{},reasons)
+        self.assertFalse(pairs)
+        self.assertIn("2 possible subtitles",reasons[12])
+
     def test_episode_first_all_routes(self):
         title = "Through.The.Darkness"
         video = f"S01E04.{title}.2022.720p.x265.WEB-DL.mkv.mkv"
