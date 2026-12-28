@@ -64,6 +64,8 @@ def parse(plan, msg):
     tags = set(words(" ".join(audio) or tail).split())
     tracks = {LANGS.get(tag, tag) for tag in tags} & {plan["original"], "ta"}
     multi = bool(re.search(r"\bmulti(?:audio|lang(?:uage)?)?\b", words(tail+" "+caption)))
+    if plan.get("all_audio") and not tracks and not multi:
+        tracks = {"zz"}  # Unrestricted language pool, still require ESUB.
     esub = bool(re.search(r"\b(?:e|eng|english)\s*sub(?:title)?s?\b", words(tail+" "+caption)))
     if not multi and (not tracks or not esub):
         return
