@@ -43,3 +43,18 @@ class Latest(unittest.TestCase):
         self.assertEqual(len(select(p)),1)
         self.assertIsNone(parse(p,message("Dridam.2026.720p.French.mkv")))
         self.assertIsNone(parse(p,message("Dridam.2025.720p.French.ESub.mkv")))
+
+    def test_denied(self):
+        from urllib.error import HTTPError
+        db = MagicMock()
+        db.find_one.return_value = {}
+        with patch.object(ph,"latest",side_effect=[HTTPError("url",403,"Forbidden",{},None) for _ in range(3)]):
+            data = ph.refresh(db,100)
+        self.assertEqual(data["next_scan"],3700)
+        self.assertEqual(data["summary"].count("HTTP 403"),3)
+        self.assertIn("/storelist saved",data["summary"])
+        db.find_one.return_value = dict(pending=[ph.card("movie","Example Added 2026")])
+        with patch.object(ph,"latest",side_effect=[HTTPError("url",403,"Forbidden",{},None),{},{}]):
+            data = ph.refresh(db,200)
+        self.assertEqual(len(data["pending"]),1)
+        self.assertNotIn("/storelist saved",data["summary"])
