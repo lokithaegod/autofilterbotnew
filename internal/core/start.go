@@ -137,25 +137,12 @@ func sendStartPayload(bot *gotgbot.Bot, ctx *ext.Context, chatID int64, payload 
 			return nil
 		}
 
-		var (
-			warn    string
-			delTime = _app.Config.GetFileAutoDelete()
-		)
-		if delTime != 0 {
-			warn = fmt.Sprintf("<blockquote>⚠️ 𝖳𝗁𝗂𝗌 𝖥𝗂𝗅𝖾 𝖶𝗂𝗅𝗅 𝖻𝖾 𝖠𝗎𝗍𝗈𝗆𝖺𝗍𝗂𝖼𝖺𝗅𝗅𝗒 𝖣𝖾𝗅𝖾𝗍𝖾𝖽 𝗂𝗇 %d 𝖬𝗂𝗇𝗎𝗍𝖾𝗌. 𝖥𝗈𝗋𝗐𝖺𝗋𝖽 𝗂𝗍 𝗍𝗈 𝖠𝗇𝗈𝗍𝗁𝖾𝗋 𝖢𝗁𝖺𝗍 𝗈𝗋 𝖲𝖺𝗏𝖾𝖽 𝖬𝖾𝗌𝗌𝖺𝗀𝖾𝗌.</blockquote>", delTime)
-		}
+		delTime := _app.Config.GetFileAutoDelete()
 
-		msg, err := f.Send(bot, chatID, &model.SendFileOpts{
-			Caption: _app.FormatText(ctx, _app.Config.GetFileCaption(), map[string]any{
-				"file_size": functions.FileSizeToString(f.FileSize),
-				"file_name": f.FileName,
-				"warn":      warn,
-			}),
-			Keyboard: [][]gotgbot.InlineKeyboardButton{
-				{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}},
-				{{Text: "⚑ Report a File", CallbackData: "reportfile|menu|" + d.FileUniqueId}},
-			},
-		})
+		msg, err := f.Send(bot, chatID, deliveryOptions(ctx, f, delTime, [][]gotgbot.InlineKeyboardButton{
+			{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}},
+			{{Text: "⚑ Report a File", CallbackData: "reportfile|menu|" + d.FileUniqueId}},
+		}))
 		if err != nil {
 			_app.Log.Warn("start: send file failed", zap.Error(err))
 			_, _ = bot.SendMessage(chatID, "Telegram could not deliver this file. You can report it below.", &gotgbot.SendMessageOpts{

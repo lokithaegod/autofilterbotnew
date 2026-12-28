@@ -7,7 +7,10 @@ import (
 	"unicode/utf8"
 )
 
-const channelInvite = `🎬 കൂടുതൽ സിനിമകൾക്കും സീരീസുകൾക്കുമായി <a href="https://t.me/Cine_budd_y">നമ്മുടെ ചാനലിൽ ജോയിൻ ചെയ്യൂ</a>`
+const channelInvite = `🎬 കൂടുതൽ സിനിമകൾക്കും സീരീസുകൾക്കുമായി നമ്മുടെ ചാനലുകളിൽ ജോയിൻ ചെയ്യൂ 👇
+
+⚜️ <b>Join <a href="https://t.me/Cine_budd_y">@Cine_budd_y</a></b>
+⚜️ <b>Join <a href="https://t.me/cinebuddy2nd">@cinebuddy2nd</a></b>`
 
 var captionTag = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
 
@@ -40,4 +43,8 @@ func withChannelInvite(caption string) string {
 		return caption
 	}
 	return html.EscapeString(string(text[:room-1])) + "…\n\n" + suffix
+}
+
+func fileDetails(name, size string) string {
+	return "📦 <b>File Name — " + html.EscapeString(name) + "</b>\n\n📂 <b>File Size — " + html.EscapeString(size) + "</b>"
 }

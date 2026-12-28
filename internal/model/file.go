@@ -42,8 +42,10 @@ type File struct {
 }
 
 type SendFileOpts struct {
-	Caption  string
-	Keyboard [][]gotgbot.InlineKeyboardButton
+	Caption   string
+	SizeLabel string
+	Warning   string
+	Keyboard  [][]gotgbot.InlineKeyboardButton
 }
 
 const (
@@ -54,7 +56,9 @@ const (
 		`<a href="https://t.me/Cine_budd_y/722">CLICK HERE</a> 📝`
 )
 
-func (f *File) deliveryCaption(caption string) string {
+func (f *File) deliveryCaption(caption string) string { return f.formatDelivery(caption, "", "") }
+
+func (f *File) formatDelivery(caption, size, warning string) string {
 	// The dedicated mux channel is authoritative. A caption or a branded
 	// filename on a regular upload is not sufficient to label it as muxed.
 	if f.ChatId == PremiumChannelID && (f.FileType == FileTypeDocument || f.FileType == FileTypeVideo) {
@@ -65,10 +69,16 @@ func (f *File) deliveryCaption(caption string) string {
 		const suffix = "\n\n(Malayalam subtitle ✅)"
 		if name != "" && captiontags.IsVideoUpload(name, f.FileType == FileTypeVideo) &&
 			utf8.RuneCountInString(name+suffix) <= 1024 {
+			if size != "" {
+				return fileDetails(name, size) + suffix + "\n" + warning
+			}
 			return html.EscapeString(name) + suffix
 		}
 	}
 
+	if caption == "" && size != "" {
+		caption = fileDetails(f.FileName, size) + "\n" + warning
+	}
 	if f.Caption == nil {
 		return caption
 	}
@@ -97,9 +107,11 @@ func (f *File) deliveryCaption(caption string) string {
 func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbot.Message, error) {
 	caption := ""
 	if opts != nil {
-		caption = opts.Caption
+		caption = f.formatDelivery(opts.Caption, opts.SizeLabel, opts.Warning)
+	} else {
+		caption = f.deliveryCaption("")
 	}
-	caption = withChannelInvite(f.deliveryCaption(caption))
+	caption = withChannelInvite(caption)
 	switch f.FileType {
 	case FileTypeDocument:
 		sendOpts := &gotgbot.SendDocumentOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
