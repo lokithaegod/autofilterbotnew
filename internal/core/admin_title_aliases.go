@@ -13,7 +13,7 @@ import (
 	"go.uber.org/zap"
 )
 
-var aliasEpisodeSuffix = regexp.MustCompile(`(?i)\s+(s[0-9]{1,2}e[0-9]{1,3}|[0-9]{1,2}x[0-9]{1,3})$`)
+var aliasEpisodeSuffix = regexp.MustCompile(`(?i)\s+(` + functions.SeasonEpisodeTag + `)$`)
 
 func normalizeTitleAlias(s string) string {
 	return strings.Join(strings.Fields(autofilter.Sanitize(s)), " ")

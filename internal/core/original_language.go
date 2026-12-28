@@ -22,7 +22,7 @@ type originalTitle struct {
 	series      bool
 }
 
-var queryEpisodeSuffix = regexp.MustCompile(`(?i)\s+(?:s[0-9]{1,2}[ ._-]*e[0-9]{1,3}|[0-9]{1,2}x[0-9]{1,3}|e[0-9]{1,3})$`)
+var queryEpisodeSuffix = regexp.MustCompile(`(?i)\s+` + functions.EpisodeTag + `$`)
 
 func normalizedMetadataTitle(title string) string {
 	return strings.Join(strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {

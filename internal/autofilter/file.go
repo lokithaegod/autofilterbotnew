@@ -25,7 +25,7 @@ func UnbrandedName(name string) string {
 
 // Only render the verified Fringe abbreviation as a readable title.
 // The indexed filename and Telegram file ID remain unchanged.
-var fringeShortName = regexp.MustCompile(`(?i)^fri([._ -]+s[0-9]{1,2}[ ._-]*e[0-9]{1,3}(?:[^a-z0-9]|$))`)
+var fringeShortName = regexp.MustCompile(`(?i)^fri[._ -]+` + functions.SeasonEpisodeTag + `(?:[^a-z0-9]|$)`)
 
 func displayFileName(name string) string {
 	name = UnbrandedName(name)
@@ -35,7 +35,7 @@ func displayFileName(name string) string {
 	return name
 }
 
-var seasonEpisodeLabel = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s([0-9]{1,2})[ ._-]*e([0-9]{1,3})|([0-9]{1,2})x([0-9]{1,3}))(?:[^a-z0-9]|$)`)
+var seasonEpisodeLabel = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])` + functions.CapturedSeasonEpisode + `(?:[^a-z0-9]|$)`)
 var episodeOnlyLabel = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])e([0-9]{1,3})(?:[^a-z0-9]|$)`)
 
 func episodeButtonCode(name string) string {
