@@ -55,3 +55,14 @@ class Reports(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(count,1)
         self.assertIn(b"Example (2026)",docs[0].read())
         self.assertTrue(any("ratings" in text for text in events))
+
+    def test_language_filter(self):
+        items = [[key,b'movie',key,b'',b'0',b'2026',b'',b'',b'Animation'] for key in (b'tt1',b'tt2',b'tt3',b'tt4')]
+        with patch.object(im,'rows',side_effect=[items,[[b'tt4',b'7',b'100']]]), patch.object(im,'lookup',return_value={b'tt1':{'ml','ta'},b'tt2':{'de'},b'tt4':{'ko'}}):
+            docs,count = im.report(2026,codes=im.languages(['ML','ko','ta','ml']))
+        self.assertEqual(count,2)
+        self.assertEqual(docs[0].getvalue().decode().splitlines()[2:],['tt4 (2026)','tt1 (2026)'])
+        self.assertIn('unknown',docs[1].name)
+        self.assertIn(b'tt3',docs[1].read())
+        with self.assertRaises(ValueError):
+            im.languages(['bad'])
