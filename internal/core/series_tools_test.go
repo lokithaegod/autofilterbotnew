@@ -145,14 +145,14 @@ func TestBadGeniusMixedMenu(t *testing.T) {
 		}
 	}
 	first := seriesKeyboard(r, -1, 0, "ExampleBot", cfg)
-	if first[0][0].Text != "Season 01 · 2 episodes" || first[1][0].Text != "🎬 Normal Files · 11" || first[12][1].CallbackData != "series|mixed|-2|1" {
+	if !strings.HasPrefix(first[0][0].Text, "S01E01") || !strings.HasPrefix(first[1][0].Text, "S01E02") || first[2][0].Text != "🎬 Normal Files · 11" || first[13][1].CallbackData != "series|mixed|-2|1" {
 		t.Fatal(first)
 	}
 	second := seriesKeyboard(r, -2, 1, "ExampleBot", cfg)
-	if second[3][0].CallbackData != "series|mixed|-2|0" {
+	if second[4][0].CallbackData != "series|mixed|-2|0" {
 		t.Fatal(second)
 	}
-	got := append(slices.Clone(first[2:12]), second[2])
+	got := append(slices.Clone(first[3:13]), second[3])
 	for i, row := range movies.Process(7, "ExampleBot", cfg) {
 		if got[i][0].Url != row[0].Url {
 			t.Fatal(i, got)
@@ -161,9 +161,53 @@ func TestBadGeniusMixedMenu(t *testing.T) {
 	if seriesKeyboard(r, -2, 2, "ExampleBot", cfg) != nil {
 		t.Fatal("invalid regular page accepted")
 	}
-	for _, row := range seriesKeyboard(r, 0, 0, "ExampleBot", cfg) {
-		if strings.Contains(row[0].Text, "Normal Files") || strings.Contains(row[0].Text, "2017") {
+	for _, row := range first {
+		if strings.Contains(row[0].Text, "Season 01") || row[0].Text == "📺 Seasons" {
 			t.Fatal(row)
 		}
+	}
+}
+
+func TestMerikuttySingleSeason(t *testing.T) {
+	f := testDirectFile
+	cfg := &config.Config{}
+	r := &autofilter.SearchResult{UniqueId: "m", FromUser: 7, ChatID: 7, Files: []autofilter.Files{
+		{f("3", "Merikutty.Joseph.Case.Ep.3.Third.Case.S01E03.mkv"), f("pack", "Merikutty.Joseph.Case.S01.720p.MMAX.mkv")},
+		{f("1", "Merikutty.Joseph.Case.Ep.1.The.First.Case.S01E01.Ep..mkv"), f("2", "Merikutty Joseph Case Episode 2 Second Case S01E02.mkv"), f("pack2", "Merikutty.Joseph.Case.S01.1080p.MMAX.mkv")}}}
+	groups := freeSeriesGroups(r)
+	if len(groups) != 1 || groups[0].title != "merikutty joseph case" || len(groups[0].episodes) != 3 {
+		t.Fatal(groups)
+	}
+	rows := seriesKeyboard(r, -1, 0, "ExampleBot", cfg)
+	for i, code := range []string{"S01E01", "S01E02", "S01E03"} {
+		if !strings.HasPrefix(rows[i][0].Text, code) || rows[i][0].Url == "" {
+			t.Fatal(rows)
+		}
+	}
+	if rows[3][0].Text != "🎬 Normal Files · 2" || rows[4][0].Url == "" || rows[5][0].Url == "" {
+		t.Fatal(rows)
+	}
+	r.Files = append(r.Files, autofilter.Files{f("4", "Merikutty.Joseph.Case.Ep.1.The.Return.S02E01.mkv")})
+	rows = seriesKeyboard(r, -1, 0, "ExampleBot", cfg)
+	if rows[0][0].Text != "Season 01 · 3 episodes" || rows[1][0].Text != "Season 02 · 1 episode" {
+		t.Fatal(rows)
+	}
+	r.Files = append(r.Files, autofilter.Files{f("5", "Another.Series.Ep.1.The.Return.S01E01.mkv")})
+	if len(freeSeriesGroups(r)) != 3 {
+		t.Fatal("unrelated series merged")
+	}
+}
+func TestSingleSeasonNextPage(t *testing.T) {
+	r := &autofilter.SearchResult{UniqueId: "show", Files: []autofilter.Files{{}}}
+	for _, n := range []string{"01", "02", "03", "04", "05", "06", "07", "08", "09"} {
+		r.Files[0] = append(r.Files[0], testDirectFile(n, "Show.S01E"+n+".mkv"))
+	}
+	rows := seriesKeyboard(r, -1, 0, "ExampleBot", &config.Config{})
+	if rows[8][0].CallbackData != "series|show|0|1" {
+		t.Fatal(rows)
+	}
+	next := seriesKeyboard(r, 0, 1, "ExampleBot", &config.Config{})
+	if !strings.HasPrefix(next[0][0].Text, "S01E09") || next[1][0].CallbackData != "series|show|0|0" {
+		t.Fatal(next)
 	}
 }

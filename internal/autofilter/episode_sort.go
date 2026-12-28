@@ -14,6 +14,20 @@ const unknownSeason = -1
 
 var titleDivider = regexp.MustCompile(`[^a-z0-9]+`)
 
+// Some releases put "Ep.1.The.First.Case" before the actual S01E01.
+// Remove that episode title only when the two episode numbers agree.
+var embeddedEpisodeTitle = regexp.MustCompile(`(?i)[ ._-]+ep(?:isode)?[ ._-]*([0-9]{1,3})(?:[ ._-]|$)`)
+
+func seriesTitlePrefix(prefix string, episode int) string {
+	if m := embeddedEpisodeTitle.FindStringSubmatchIndex(prefix); m != nil && m[0] > 0 {
+		n, _ := strconv.Atoi(prefix[m[2]:m[3]])
+		if n == episode {
+			return prefix[:m[0]]
+		}
+	}
+	return prefix
+}
+
 type episodeKey struct {
 	title   string
 	season  int
@@ -43,7 +57,11 @@ func parseEpisode(name string) episodeKey {
 	if err != nil || episode == 0 {
 		return episodeKey{}
 	}
-	title := strings.TrimSpace(titleDivider.ReplaceAllString(lower[:loc[0]], " "))
+	prefix := lower[:loc[0]]
+	if season != unknownSeason {
+		prefix = seriesTitlePrefix(prefix, episode)
+	}
+	title := strings.TrimSpace(titleDivider.ReplaceAllString(prefix, " "))
 	if title == "" {
 		return episodeKey{}
 	}

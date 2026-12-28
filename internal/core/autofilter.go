@@ -268,8 +268,10 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	} else if groups, movies := splitSeriesResults(files); len(groups) > 0 {
 		if (len(groups)>1 && groups[0].title==groups[len(groups)-1].title) || (len(movies)>0 && !hasMixedMovieFranchise(search.title,files)) {
 			buttons = seriesKeyboard(result, -1, 0, bot.Username, _app.Config)
-		} else {
-			buttons=append([][]gotgbot.InlineKeyboardButton{seasonsRow(uniqueId)},buttons...)
+		} else if len(groups)>1 {
+            buttons=append([][]gotgbot.InlineKeyboardButton{seasonsRow(uniqueId)},buttons...)
+        } else if result.ChatID == result.FromUser {
+            buttons=append(buttons,followSeriesRow(uniqueId,0))
 		}
 	}
 

@@ -96,6 +96,10 @@ func seriesLink(id string, group, page int) string {
 	return fmt.Sprintf("series|%s|%d|%d", id, group, page)
 }
 
+func followSeriesRow(id string, group int) []inlineButton {
+	return []inlineButton{action("🔔 Follow series", fmt.Sprintf("followtv|%s|%d", id, group))}
+}
+
 func seasonsRow(id string) []inlineButton {
 	return []inlineButton{action("📺 Seasons", seriesLink(id, -1, 0))}
 }
@@ -139,6 +143,12 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 	if group < -1 || group >= len(groups) || page < 0 {
 		return nil
 	}
+	// A single season needs no picker. Preserve the overview's movie rows
+	// and keep episode pagination separate from movie pagination.
+	single := len(groups) == 1
+	if single && group == -1 {
+		group = 0
+	}
 	count := len(groups)
 	if group >= 0 {
 		count = len(groups[group].entries)
@@ -148,7 +158,7 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 		return nil
 	}
 	rows := inlineRows{}
-	if group >= 0 {
+	if group >= 0 && !single {
 		g := groups[group]
 		rows = append(rows, []inlineButton{action(fmt.Sprintf("📺 %s · S%02d", shortText(g.title, 36), g.number), "ignore")})
 	}
@@ -178,7 +188,7 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 	if len(nav) > 0 {
 		rows = append(rows, nav)
 	}
-	if group >= 0 {
+	if group >= 0 && !single {
 		rows = append(rows, seasonsRow(r.UniqueId))
 	} else if len(movies) > 0 {
 		extra := regularMovieRows(r, movies, moviePage, username, opts)
@@ -188,7 +198,7 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 		rows = append(rows, extra...)
 	}
 	if r.ChatID == r.FromUser && (group >= 0 || groups[0].title == groups[len(groups)-1].title) {
-		rows = append(rows, []inlineButton{action("🔔 Follow series", fmt.Sprintf("followtv|%s|%d", r.UniqueId, max(group, 0)))})
+		rows = append(rows, followSeriesRow(r.UniqueId, max(group, 0)))
 	}
 	if len(r.PremiumFiles) > 0 {
 		rows = append(rows, []inlineButton{action("⭐ Premium Malayalam Muxed Files", "navg|"+r.UniqueId+"_-1")})
