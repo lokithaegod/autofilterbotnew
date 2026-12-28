@@ -12,6 +12,7 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/model"
 )
 
+var standaloneSRT = regexp.MustCompile(`(?i)(?:^|[ ._-])srt\s*$`)
 var releaseYear = regexp.MustCompile(`^(?:19|20)[0-9]{2}$`)
 
 type movieSearch struct {
@@ -103,6 +104,9 @@ func collectSearchFiles(ctx context.Context, cursor database.Cursor, maxFiles, p
 			var file model.File
 			if err := cursor.Decode(&file); err != nil {
 				return nil, err
+			}
+			if standaloneSRT.MatchString(file.FileName) || standaloneSRT.MatchString(file.OriginalFileName) {
+				continue
 			}
 			batch = append(batch, file)
 			if file.Caption == nil {

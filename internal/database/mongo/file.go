@@ -267,7 +267,7 @@ func (c *Client) SearchMovieCandidates(ctx context.Context, query, year string, 
 	if !filterAudio {
 		opts.SetLimit(500)
 	}
-	return c.fileCollection.Find(ctx, bson.D{{Key: "$and", Value: bson.A{filter, visibleFiles()}}}, opts)
+	return c.fileCollection.Find(ctx, bson.D{{Key: "$and", Value: bson.A{filter, visibleFiles(), excludeSRT()}}}, opts)
 }
 
 // episodeTitleConstraint excludes matches found only in an episode name or
@@ -315,4 +315,10 @@ func movieSearchFilter(query, year string) bson.D {
 // fileIdFilter creates a bson filter to match by file_id.
 func fileIdFilter(id string) bson.D {
 	return bson.D{{Key: "file_id", Value: id}}
+}
+
+// Filter before the candidate limit, leaving admin file management untouched.
+func excludeSRT() bson.M {
+	pattern := bson.M{"$not": bson.M{"$regex": `(?i)(?:^|[ ._-])srt\s*$`}}
+	return bson.M{"file_name": pattern, "original_file_name": pattern}
 }

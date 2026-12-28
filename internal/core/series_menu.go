@@ -109,13 +109,18 @@ const regularMovieGroup = -2
 const regularMoviePageSize = 10
 
 func regularMovieRows(r *autofilter.SearchResult, movies autofilter.Files, page int, username string, opts autofilter.ProcessFilesOptions) inlineRows {
-	total := (len(movies) + regularMoviePageSize - 1) / regularMoviePageSize
+	pages, keys := audioPages([]autofilter.Files{movies}, r.OriginalLanguage, "", regularMoviePageSize)
+	total := len(pages)
 	if page < 0 || page >= total {
 		return nil
 	}
-	start := page * regularMoviePageSize
-	rows := inlineRows{{action(fmt.Sprintf("🎬 Normal Files · %d", len(movies)), "ignore")}}
-	rows = append(rows, movies[start:min(start+regularMoviePageSize, len(movies))].Process(r.ChatID, username, opts)...)
+	label := fmt.Sprintf("🎬 Normal Files · %d", len(movies))
+	if keys[page] != "unknown" || keys[0] != keys[total-1] {
+		label = audioSectionName(keys[page], r.OriginalLanguage) + " 👇"
+	}
+	rows := inlineRows{{action(label, "ignore")}}
+	rows = append(rows, pages[page].Process(r.ChatID, username, opts)...)
+	rows = append(rows, audioSwitches(pages, keys, page, r.OriginalLanguage, func(i int) string { return seriesLink(r.UniqueId, regularMovieGroup, i) })...)
 	if total > 1 {
 		var nav []inlineButton
 		if page > 0 {

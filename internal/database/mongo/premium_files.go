@@ -29,7 +29,7 @@ func (c *Client) savePremiumFile(f *model.File) error {
 }
 
 func (c *Client) SearchPremiumFiles(ctx context.Context, title, year string, limit int64) (*mongo.Cursor, error) {
-	filters := bson.A{movieSearchFilter(title, year), bson.M{"chat_id": model.PremiumChannelID, "hidden": bson.M{"$ne": true}}}
+	filters := bson.A{movieSearchFilter(title, year), excludeSRT(), bson.M{"chat_id": model.PremiumChannelID, "hidden": bson.M{"$ne": true}}}
 	if filter := episodeTitleConstraint(title); filter != nil {
 		filters = append(filters, filter)
 	}

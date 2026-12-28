@@ -51,7 +51,7 @@ func TestCatalogAndButtonsShareAudioClassification(t *testing.T) {
 		{"tel", "all", []string{"video"}},
 		{"kan", "all", nil},
 		{"tam", "all", []string{"legacy"}},
-		{"tel", "sub", []string{"document"}},
+		{"tel", "sub", nil},
 	} {
 		if got := getIDs(matchingSubtitleFiles(pages, "all", tt.code, "all", tt.kind)); !slices.Equal(got, tt.want) {
 			t.Errorf("%s/%s got %v, want %v", tt.code, tt.kind, got, tt.want)

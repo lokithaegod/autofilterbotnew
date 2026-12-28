@@ -29,7 +29,7 @@ type CatalogFilter struct {
 }
 
 func (c *Client) CatalogCursor(ctx context.Context, f CatalogFilter, limit int64) (database.Cursor,error) {
- terms:=bson.A{visibleFiles()}
+ terms:=bson.A{visibleFiles(),excludeSRT()}
  if f.Since > 0 {terms=append(terms,bson.M{"time":bson.M{"$gte":f.Since}})}
  if f.Query!="" || f.Year!="" {
   if f.Query!="" {
