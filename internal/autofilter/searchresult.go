@@ -12,6 +12,8 @@ type SearchResult struct {
 	ChatID           int64  `json:"chat_id,omitempty"`
 	FranchiseTitle   string `json:"franchise_title,omitempty"`
 	OriginalLanguage string `json:"original_language,omitempty"`
+	// AudioSections holds the audio group of each free movie page.
+	AudioSections []string `json:"audio_sections,omitempty"`
 	// Files are the files fetched from the database.
 	Files        []Files `json:"files,omitempty"`
 	PremiumFiles []Files `json:"premium_files,omitempty"`

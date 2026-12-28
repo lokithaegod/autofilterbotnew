@@ -228,7 +228,10 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		uniqueId = functions.RandString(15)
 	)
 
-	if len(premiumPages) == 0 && (!hasEpisodes(files) || hasMixedMovieFranchise(search.title,files)) {
+	var audioSections []string
+    if useMovieAudioPages(search.title,files) {
+        files,audioSections=audioPages(files,originalLanguage,search.audio,options.GetMaxPerPage())
+    } else if len(premiumPages) == 0 && (!hasEpisodes(files) || hasMixedMovieFranchise(search.title,files)) {
         groups,groupErr:=directMovieGroupsFromDB(files)
         if groupErr!=nil {
             _app.Log.Warn("autofilter: movie language tags unavailable",zap.Error(groupErr))
@@ -256,7 +259,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	result := &autofilter.SearchResult{
 		UniqueId: uniqueId, Query: query, FromUser: fromUser.Id,
 		ChatID: inputMessage.GetChat().Id, OriginalLanguage: originalLanguage, FranchiseTitle: search.title,
-		Files: files, PremiumFiles: premiumPages,
+		Files: files, PremiumFiles: premiumPages, AudioSections: audioSections,
 	}
 	if len(premiumPages) > 0 {
 		unlocked := false
@@ -265,7 +268,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			unlocked = err == nil && expiry.After(time.Now())
 		}
 		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config, unlocked)
-	} else if groups, movies := splitSeriesResults(files); len(groups) > 0 {
+	} else if len(audioSections)>0 {
+        buttons=movieAudioKeyboard(result,0,bot.Username,_app.Config)
+    } else if groups, movies := splitSeriesResults(files); len(groups) > 0 {
 		if (len(groups)>1 && groups[0].title==groups[len(groups)-1].title) || (len(movies)>0 && !hasMixedMovieFranchise(search.title,files)) {
 			buttons = seriesKeyboard(result, -1, 0, bot.Username, _app.Config)
 		} else if len(groups)>1 {

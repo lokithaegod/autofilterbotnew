@@ -80,18 +80,22 @@ func Navigate(bot *gotgbot.Bot, ctx *ext.Context) error {
 		chatId  = c.Message.GetChat().Id
 	)
 
-	if !hasEpisodes(files) {
-		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: "🎬 Movie cards", CallbackData: cardsCallback(r.UniqueId, 0)}})
+	if len(r.AudioSections) == len(files) {
+		buttons = movieAudioKeyboard(r, pageIndex, bot.Username, _app.Config)
+	} else {
+		if !hasEpisodes(files) {
+			buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: "🎬 Movie cards", CallbackData: cardsCallback(r.UniqueId, 0)}})
+		}
+		if groups := freeSeriesGroups(r); len(groups) > 1 {
+			buttons = append(buttons, seasonsRow(r.UniqueId))
+		} else if len(groups) == 1 && r.ChatID == r.FromUser {
+			buttons = append(buttons, followSeriesRow(r.UniqueId, 0))
+		}
+		buttons = append(buttons, headerRow(r.UniqueId, pageIndex))
+		buttons = append(buttons, filterButtons(r.UniqueId)...)
+		buttons = append(buttons, searchFileRows(r.UniqueId, r.OriginalLanguage, pageFiles, pageIndex == len(files)-1, chatId, bot.Username, _app.Config)...)
+		buttons = append(buttons, premiumAwareFooter(r, len(r.PremiumFiles)+pageIndex))
 	}
-	if groups := freeSeriesGroups(r); len(groups) > 1 {
-		buttons = append(buttons, seasonsRow(r.UniqueId))
-	} else if len(groups) == 1 && r.ChatID == r.FromUser {
-		buttons = append(buttons, followSeriesRow(r.UniqueId, 0))
-	}
-	buttons = append(buttons, headerRow(r.UniqueId, pageIndex))
-	buttons = append(buttons, filterButtons(r.UniqueId)...)
-	buttons = append(buttons, searchFileRows(r.UniqueId, r.OriginalLanguage, pageFiles, pageIndex == len(files)-1, chatId, bot.Username, _app.Config)...)
-	buttons = append(buttons, premiumAwareFooter(r, len(r.PremiumFiles)+pageIndex))
 
 	_, _, err = c.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{
 		ChatId:    chatId,
