@@ -41,8 +41,16 @@ func publishMoviePoster(bot *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func confirmPoster(bot *gotgbot.Bot, cb *gotgbot.CallbackQuery, admin bool) error {
-	m, ok := cb.Message.(*gotgbot.Message)
-	if !admin || !ok || m.Chat.Type != "private" || m.Chat.Id != cb.From.Id || m.From == nil || m.From.Id != bot.Id || cb.Data != posterPublishAction || m.ReplyMarkup == nil {
+	// Telegram updates decode to a Message value. Also accept the pointer
+	// form used by internally constructed callbacks, never inaccessible messages.
+	var m *gotgbot.Message
+	switch msg := cb.Message.(type) {
+	case gotgbot.Message:
+		m = &msg
+	case *gotgbot.Message:
+		m = msg
+	}
+	if !admin || m == nil || m.Chat.Type != "private" || m.Chat.Id != cb.From.Id || m.From == nil || m.From.Id != bot.Id || cb.Data != posterPublishAction || m.ReplyMarkup == nil {
 		_, err := cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Use your private admin preview.", ShowAlert: true})
 		return err
 	}

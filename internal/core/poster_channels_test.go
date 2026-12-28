@@ -98,3 +98,22 @@ func TestPosterPublishScope(t *testing.T) {
 		}
 	}
 }
+
+func TestPosterTelegramUpdate(t *testing.T) {
+	const payload = `{"update_id":1,"callback_query":{"id":"tap","from":{"id":42},"data":"poster|publish","message":{"date":1700000000,"message_id":12,"chat":{"type":"private","id":42},"from":{"id":77,"is_bot":true},"caption":"Movie Name : Test","photo":[{"file_id":"test"}],"reply_markup":{"inline_keyboard":[[{"text":"📥 Download Movie","url":"https://t.me/AutofilterMGbot?start=search_Test"}],[{"text":"📢 Publish to Both","callback_data":"poster|publish"}]]}}}}`
+	var u gotgbot.Update
+	if err := json.Unmarshal([]byte(payload), &u); err != nil {
+		t.Fatal(err)
+	}
+	c := &posterClient{t: t}
+	bot := &gotgbot.Bot{User: gotgbot.User{Id: 77, Username: "AutofilterMGbot"}, BotClient: c}
+	cb := u.CallbackQuery
+	cb.From.Id = 43
+	if err := confirmPoster(bot, cb, true); err != nil || c.edited || len(c.destinations) != 0 {
+		t.Fatal("foreign preview accepted")
+	}
+	cb.From.Id = 42
+	if err := confirmPoster(bot, cb, true); err != nil || !reflect.DeepEqual(c.destinations, []int64{-101, -102}) {
+		t.Fatalf("decoded %T destinations %v err %v", cb.Message, c.destinations, err)
+	}
+}
