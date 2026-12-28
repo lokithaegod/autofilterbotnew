@@ -446,8 +446,9 @@ async def daily_tick(client):
         retry = "Moving to next title." if manual or phono else "Retry in 7 days."
         if not movie:
             return await daily_note("First pass complete or waiting for a reserved search")
-        plan = store_search.request([movie.get("kind","movie"),movie["original"],str(movie["year"]),movie["name"]])
-        if phono and movie["original"] == "zz":
+        mixed = bool(manual and not phono and movie["original"] == "all")
+        plan = store_search.request([movie.get("kind","movie"),"zz" if mixed else movie["original"],str(movie["year"]),movie["name"]])
+        if mixed or (phono and movie["original"] == "zz"):
             plan["all_audio"] = True
         if manual or phono:
             plan["query"] = movie["name"]
@@ -560,6 +561,30 @@ async def search_command(client, m, args):
         await m.reply_text(note)
 
 
+async def start_mixed(client, m, titles, year):
+    reader = getattr(client, "history_reader", None)
+    if not reader:
+        return await m.reply_text("User session unavailable. List unchanged.")
+    peer = await reader.get_users(store_search.BOT)
+    if not peer.is_bot:
+        return await m.reply_text("Check ProSearch. List unchanged.")
+    dest = await destination_chat(reader)
+    account = (await reader.get_me()).id
+    async with lock:
+        job = await asyncio.to_thread(jobs.find_one, {"_id":"active"})
+        if ((job and job.get("state") not in ("done","stopped"))
+                or await asyncio.to_thread(jobs.find_one, {"queued":True})):
+            return await m.reply_text("Finish pending deliveries first. Check /storequeue. List unchanged.")
+        state = await asyncio.to_thread(jobs.find_one, daily.STATE, {"position":1,"names":1,"owner_list":1}) or {}
+        if state.get("owner_list") and state.get("position",0) < len(state.get("names",[])):
+            return await m.reply_text("Unfinished saved list. Resume with /storelist saved or finish it before importing another part.")
+        await asyncio.to_thread(store_titles.install,jobs,titles,"all",year)
+        await auto_status("Mixed list",enabled=True,sources=[peer.id],account=account,destination=dest.id)
+        await daily_note("Mixed list ready",enabled=True,peer=peer.id,account=account,destination=dest.id)
+    list_ready.set()
+    return await m.reply_text(f"{len(titles)} unique valid titles · all languages. Searching ProSearch and sending eligible files to @{DEST}. /storestatus")
+
+
 async def run(client, m):
     cmd, *args = m.command
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
@@ -597,6 +622,8 @@ async def run(client, m):
                 titles,lang,year = await store_titles.upload(m)
             except ValueError as exc:
                 return await m.reply_text(str(exc)[:200],parse_mode=enums.ParseMode.DISABLED)
+            if lang == "all":
+                return await start_mixed(client,m,titles,year)
             await asyncio.to_thread(store_titles.install,jobs,titles,lang,year)
             return await m.reply_text(f"{len(titles)} titles · {lang} {year}. Only this list will be searched. "
                 "Existing deliveries stay queued. /storedaily on to begin.")
@@ -623,6 +650,7 @@ async def run(client, m):
         return await m.reply_text(
             "/storeimdb 2026 — private daily IMDb report only. Stops search and delivery. /storeimdb off to stop reports.\n"
             "/storelist phono — Latest titles via ProSearch. /storelist saved restores TXT.\n"
+            "/storelist all 2026 — reply to TXT to start all-language search and automatic delivery.\n"
             "/storelist ml 2026 — reply to TXT, caption TXT or paste names. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
             "/storedaily on or off — daily movie searches and delivery\n"
             "/storesearch movie ml 2026 Dridam — query ProSearch and queue matches\n"
