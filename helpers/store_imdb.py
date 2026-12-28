@@ -1,6 +1,10 @@
 """Private IMDb list from the official non-commercial download files."""
 import asyncio
 import gzip
+import json
+import re
+from urllib.parse import urlencode
+from urllib.request import Request
 import io
 import time
 from urllib.request import urlopen
@@ -48,8 +52,36 @@ def rows(dataset, update, start):
             yield line.rstrip(b"\r\n").split(b"\t")
 
 
-def report(year, update=lambda text: None):
+LANGS = ("en","ko","ta","te","kn","ml","hi")
+
+
+def languages(args):
+    codes = list(dict.fromkeys(code.lower() for code in args))
+    if any(code not in LANGS for code in codes):
+        raise ValueError("Use en ko ta te kn ml hi")
+    return codes
+
+
+def lookup(ids):
+    values = " ".join(json.dumps(k.decode()) for k in ids if re.fullmatch(rb"tt[0-9]+",k))
+    query = "SELECT DISTINCT ?id ?code WHERE { VALUES ?id { " + values + " } ?work wdt:P345 ?id . ?work wdt:P364 ?lang . ?lang wdt:P218 ?code . }"
+    req = Request("https://query.wikidata.org/sparql",data=urlencode({"query":query}).encode(),headers={
+        "Content-Type":"application/x-www-form-urlencoded","Accept":"application/sparql-results+json",
+        "User-Agent":"CineBuddyReports/1.0 (https://github.com/lokithaegod/autofilterbotnew)"})
+    with urlopen(req,timeout=45) as response:
+        records = json.load(response)["results"]["bindings"]
+    found = {}
+    for row in records:
+        found.setdefault(row["id"]["value"].encode(),set()).add(row["code"]["value"].lower())
+    return found
+
+
+def report(year, update=lambda text: None, codes=(), active=lambda: True):
     start = time.monotonic()
+    if codes:
+        notify = update
+        def update(text):
+            notify("IMDb data · "+text.split(" · ~")[0])
     titles = {}
     for key, kind, title, _, adult, release_year, _, _, genres in rows("basics",update,start):
         if release_year != str(year).encode() or kind not in (b"movie",b"tvSeries",b"tvMiniSeries"):
@@ -62,6 +94,31 @@ def report(year, update=lambda text: None):
     votes = {key:int(n) for key, _, n in rows("ratings",update,start) if key in titles}
     update(bar(98)+" · Sorting")
     ordered = sorted(titles,key=lambda k:(-votes.get(k,0),titles[k].casefold(),k))
+    if not codes:
+        return pack(ordered,titles,year,""), len(ordered)
+    update = notify
+    matched,unknown = [],[]
+    for i in range(0,len(ordered),400):
+        if not active():
+            return [],0
+        if i:
+            time.sleep(1)
+        batch = ordered[i:i+400]
+        update(f"Wikidata · {i} of {len(ordered)} checked")
+        found = lookup(batch)
+        for key in batch:
+            if not found.get(key):
+                unknown.append(key)
+            elif found[key].intersection(codes):
+                matched.append(key)
+        update(f"{bar(75+int(24*(i+len(batch))/len(ordered)))} · Wikidata {i+len(batch)}/{len(ordered)}")
+    docs = pack(matched,titles,year,"-"+"-".join(codes)) if matched else []
+    if unknown:
+        docs.extend(pack(unknown,titles,year,"-unknown"))
+    return docs,len(matched)
+
+
+def pack(ordered,titles,year,suffix):
     header = (CREDIT+"\n\n").encode()
     parts = [io.BytesIO()]
     parts[0].write(header)
@@ -72,9 +129,9 @@ def report(year, update=lambda text: None):
             parts[-1].write(header)
         parts[-1].write(line)
     for i,doc in enumerate(parts,1):
-        doc.name = f"IMDb-{year}" + (f"-{i}" if len(parts)>1 else "") + ".txt"
+        doc.name = f"IMDb-{year}{suffix}" + (f"-{i}" if len(parts)>1 else "") + ".txt"
         doc.seek(0)
-    return parts, len(titles)
+    return parts
 
 
 async def tick(db, client, owner, state):
@@ -96,7 +153,10 @@ async def tick(db, client, owner, state):
             msg = await client.send_message(owner,f"IMDb {state['year']} · {latest[0]}")
         except Exception:
             pass
-        task = asyncio.create_task(asyncio.to_thread(report,state["year"],latest.append))
+        codes = state.get("languages",[])
+        def active():
+            return bool(db.find_one(query))
+        task = asyncio.create_task(asyncio.to_thread(report,state["year"],latest.append,codes,active))
         last = latest[0]
         while not task.done():
             await asyncio.wait([task],timeout=10)
@@ -105,12 +165,21 @@ async def tick(db, client, owner, state):
                 await note(last,3600)
                 await display(last)
         docs,count = await task
+        if not await asyncio.to_thread(db.find_one,query):
+            return await display("Stopped")
+        if not docs:
+            await note("No matching titles",86400)
+            return await display("No matching titles")
         for i,doc in enumerate(docs or [],1):
             if not await asyncio.to_thread(db.find_one,query):
                 return await display("Stopped")
-            await client.send_document(owner,doc,caption=f"{count} titles by vote count · {i}/{len(docs)}. Private use only. "+CREDIT)
+            label = f"{count} titles by vote count"
+            if codes:
+                label = ("Original language unknown · separate list" if "-unknown" in doc.name
+                         else f"{count} matches · {' '.join(codes)} · by votes") + " · Wikidata"
+            await client.send_document(owner,doc,caption=f"{label} · {i}/{len(docs)}. Private use only. "+CREDIT)
         if docs:
-            text = f"{bar(100)} · {count} titles sent"
+            text = f"{bar(100)} · {count} matching titles · {len(docs)} files sent"
             await note(text,86400)
             await display(text)
     except Exception as exc:
