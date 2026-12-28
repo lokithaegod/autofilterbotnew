@@ -55,13 +55,21 @@ async def upload(m):
     header,_,body = (m.caption or m.text or "").partition("\n")
     parts = header.split()
     if len(parts)!=3:
-        raise ValueError("Use /storelist ml 2026 followed by one name per line, or as a TXT caption.")
+        raise ValueError("Use /storelist ml 2026 as a TXT reply, a TXT caption, or followed by one name per line.")
     _,lang,year = parts
-    if m.document:
-        if not (m.document.file_name or "").lower().endswith(".txt") or not 0 < (m.document.file_size or 0) <= 500000:
+    source = m
+    if not m.document and not body.strip():
+        source = getattr(m, "reply_to_message", None)
+        if not getattr(source, "document", None):
+            raise ValueError("Reply to a TXT file with /storelist ml 2026 or paste names below the command.")
+    if source.document:
+        if not (source.document.file_name or "").lower().endswith(".txt") or not 0 < (source.document.file_size or 0) <= 500000:
             raise ValueError("Use a UTF-8 .txt file up to 500 KB")
-        data = await m.download(in_memory=True)
+        data = await source.download(in_memory=True)
         if not data:
             raise ValueError("Cannot read file")
-        body = data.getvalue().decode("utf-8-sig")
+        try:
+            body = data.getvalue().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise ValueError("Save the TXT file as UTF-8 and try again.") from None
     return parse(body,lang.lower(),year),lang.lower(),year
