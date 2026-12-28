@@ -51,8 +51,8 @@ def rows(dataset, update, start):
 def report(year, update=lambda text: None):
     start = time.monotonic()
     titles = {}
-    for key, kind, title, _, adult, start, _, _, genres in rows("basics",update,start):
-        if start != str(year).encode() or kind not in (b"movie",b"tvSeries",b"tvMiniSeries"):
+    for key, kind, title, _, adult, release_year, _, _, genres in rows("basics",update,start):
+        if release_year != str(year).encode() or kind not in (b"movie",b"tvSeries",b"tvMiniSeries"):
             continue
         if adult != b"0":
             continue
