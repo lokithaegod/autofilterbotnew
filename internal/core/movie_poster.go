@@ -78,6 +78,12 @@ func sendMoviePoster(bot *gotgbot.Bot, m *gotgbot.Message) error {
 		_, err := m.Reply(bot, "Please resend the poster with a short English title like “Movie Name : The Chaser (2008)” in the caption.", nil)
 		return err
 	}
-	_, err := bot.CopyMessage(m.Chat.Id, m.Chat.Id, m.MessageId, &gotgbot.CopyMessageOpts{ReplyMarkup: posterKeyboard(bot.Username, token)})
+	keyboard := posterKeyboard(bot.Username, token)
+	_, err := bot.CopyMessage(m.Chat.Id, m.Chat.Id, m.MessageId, &gotgbot.CopyMessageOpts{ReplyMarkup: keyboard})
+	if err != nil || !movieLabel.MatchString(strings.TrimSpace(norm.NFKC.String(m.Caption))) {
+		return err
+	}
+	status := publishPosterChannels(bot, m.Chat.Id, m.MessageId, keyboard)
+	_, err = m.Reply(bot, status, &gotgbot.SendMessageOpts{LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}})
 	return err
 }
