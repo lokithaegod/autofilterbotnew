@@ -99,7 +99,7 @@ func (f *File) Send(bot *gotgbot.Bot, chatId int64, opts *SendFileOpts) (*gotgbo
 	if opts != nil {
 		caption = opts.Caption
 	}
-	caption = f.deliveryCaption(caption)
+	caption = withChannelInvite(f.deliveryCaption(caption))
 	switch f.FileType {
 	case FileTypeDocument:
 		sendOpts := &gotgbot.SendDocumentOpts{ParseMode: gotgbot.ParseModeHTML, Caption: caption}
