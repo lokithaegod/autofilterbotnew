@@ -44,7 +44,7 @@ func requestQuery(raw string, s movieSearch, alias aliasLookup) (mongo.RequestTi
 	if len(title) > 5 && !strings.ContainsAny(title, "aeiouy 0123456789") {
 		return mongo.RequestTitle{}, false
 	}
-	if alt, err := resolveTitleAlias(title, alias); err != nil {
+	if alt, err := resolveTitleAlias(title, alias.forYear(s.year)); err != nil {
 		return mongo.RequestTitle{}, false
 	} else if alt != "" {
 		title = normalizeTitleAlias(alt)
@@ -120,7 +120,7 @@ func requestAvailable(ctx context.Context, q mongo.RequestTitle) (bool, error) {
 		}
 		defer premium.Close(ctx)
 		return collectSearchFiles(ctx, premium, 1, 1, q.Audio, _app.DB.FindTamilDubCaptionTags, false)
-	}, lookupTitleAlias(ctx))
+	}, lookupTitleAlias(ctx).forYear(q.Year))
 	return len(found) > 0, err
 }
 
