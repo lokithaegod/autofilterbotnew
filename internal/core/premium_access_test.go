@@ -117,3 +117,58 @@ func TestPremiumPagesLeadToFreeSeasons(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestPremiumChaserDuplicateButtons(t *testing.T) {
+	f := testDirectFile
+	a := f("a", "@CC.The.Chaser.2008.720p.BRRip.mkv")
+	b := f("b", "The.Chaser.2008.720p.BluRay.x264.mkv")
+	c := f("c", "The.Chaser.2008.Korean.1080p.BRrip.mkv")
+	a.FileSize = 787951000
+	b.FileSize = 1148903752
+	c.FileSize = 1438814044
+	aa, bb, cc := a, b, c
+	aa.UniqueId = "aa"
+	bb.UniqueId = "bb"
+	cc.UniqueId = "cc"
+	bb.FileName = "The Chaser 2008 720p BluRay x264.mkv"
+	pages := []autofilter.Files{{a, aa, b}, {c, bb, cc}}
+	got := distinctPremiumPages(pages, 10)
+	if len(got) != 1 || len(got[0]) != 3 || got[0][0].UniqueId != "a" || got[0][1].UniqueId != "b" || got[0][2].UniqueId != "c" {
+		t.Fatal(got)
+	}
+	for _, unlocked := range []bool{true, false} {
+		rows := premiumSearchKeyboard(&autofilter.SearchResult{UniqueId: "r", PremiumFiles: got, Files: []autofilter.Files{{b}}}, 0, "ExampleBot", &config.Config{}, unlocked)
+		if len(rows) != 6 || rows[4][0].CallbackData != "navg|r_0" || !strings.Contains(rows[5][0].Text, "1/2") {
+			t.Fatal(rows)
+		}
+	}
+	if len(pages[1]) != 3 || pages[1][1].UniqueId != "bb" {
+		t.Fatal("mutated source")
+	}
+}
+func TestDistinctPremiumVariants(t *testing.T) {
+	f := testDirectFile
+	a := f("a", "Example.S01E01.720p.mkv")
+	a.MessageLink = "https://t.me/c/123/45"
+	a.FileId = "media"
+	b := f("b", "renamed.mkv")
+	b.MessageLink = a.MessageLink
+	c := f("c", "reposted.mkv")
+	c.FileId = a.FileId
+	d := f("d", a.FileName)
+	d.FileSize++
+	e := f("e", a.FileName)
+	e.Audio = map[string]bool{"tam": true}
+	g := f("g", "Example.S01E02.720p.mkv")
+	h := f("h", "Example.S01E01.1080p.mkv")
+	out := distinctPremiumPages([]autofilter.Files{{a, b, c}, {d, e, g, h}}, 2)
+	var ids string
+	for _, page := range out {
+		for _, row := range page {
+			ids += row.UniqueId
+		}
+	}
+	if ids != "adegh" || len(out) != 3 || len(out[0]) != 2 || len(out[2]) != 1 {
+		t.Fatal(ids, out)
+	}
+}

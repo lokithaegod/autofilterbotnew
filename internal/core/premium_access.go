@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -19,6 +21,7 @@ func premiumSearchPages(ctx context.Context, search movieSearch, perPage int) ([
 	if err != nil {
 		return nil, err
 	}
+	pages = distinctPremiumPages(pages, perPage)
 	autofilter.SortSearchResults(pages, search.title)
 	return pages, nil
 }
@@ -74,3 +77,51 @@ type premiumButtonOptions struct {
 }
 
 func (premiumButtonOptions) GetSizeButton() bool { return false }
+
+// SearchPremiumFiles returns newest first. Keep the first matching download
+// across the whole result, then rebuild the pages before sorting episodes.
+// Never use button text here: Telegram labels omit details and round sizes.
+func distinctPremiumPages(pages []autofilter.Files, perPage int) []autofilter.Files {
+	type release struct {
+		name, audio string
+		bytes       int64
+	}
+	posts, ids := map[string]bool{}, map[string]bool{}
+	releases := map[release]bool{}
+	var out []autofilter.Files
+	for _, page := range pages {
+		for _, f := range page {
+			link := strings.TrimSpace(f.MessageLink)
+			id := strings.TrimSpace(f.FileId)
+			if link != "" && posts[link] || id != "" && ids[id] {
+				continue
+			}
+			name := normalizeDuplicateName(autofilter.UnbrandedName(sourceFileName(f.File)))
+			if name != "" && f.FileSize > 0 {
+				var tags []string
+				for tag, active := range f.Audio {
+					if active {
+						tags = append(tags, tag)
+					}
+				}
+				sort.Strings(tags)
+				key := release{name, strings.Join(tags, ","), f.FileSize}
+				if releases[key] {
+					continue
+				}
+				releases[key] = true
+			}
+			if link != "" {
+				posts[link] = true
+			}
+			if id != "" {
+				ids[id] = true
+			}
+			if len(out) == 0 || len(out[len(out)-1]) >= perPage {
+				out = append(out, autofilter.Files{})
+			}
+			out[len(out)-1] = append(out[len(out)-1], f)
+		}
+	}
+	return out
+}
