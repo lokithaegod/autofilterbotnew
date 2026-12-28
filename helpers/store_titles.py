@@ -34,7 +34,7 @@ def parse(text, language, year):
 
 def install(db, titles, lang, year):
     # Keep the cursor and names together. Replacing a list never deletes catalogue rows.
-    db.update_one(STATE,{"$set":dict(enabled=False,owner_list=uuid4().hex,names=titles,
+    db.update_one(STATE,{"$set":dict(enabled=False,phono=False,retry=0,owner_list=uuid4().hex,names=titles,
         list_lang=lang,list_year=int(year),position=0,progress="List ready. /storedaily on",
         at=time.time())},upsert=True)
 

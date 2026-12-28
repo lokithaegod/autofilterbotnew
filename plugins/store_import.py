@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from helpers import store_titles, store_inventory, store_search, store_daily as daily
+from helpers import store_phono, store_titles, store_inventory, store_search, store_daily as daily
 from helpers.store_monitor import check
 from helpers.store_auto import ready_files
 from helpers.store_order import activate, enqueue, pending
@@ -391,7 +391,8 @@ async def daily_tick(client):
     if active and active["state"] not in ("done","stopped"):
         return await daily_note("Waiting for active batch")
     manual = state.get("owner_list")
-    if not manual:
+    phono = state.get("phono", False)
+    if not manual and not phono:
         fresh = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}})
         incomplete = state.get("date") != today.isoformat() or state.get("run")
         if incomplete or (not fresh and state.get("archive",today.year-1) >= 1900):
@@ -416,7 +417,8 @@ async def daily_tick(client):
     async with search_lock:
         async def report(note):
             current = await asyncio.to_thread(jobs.find_one, daily.STATE)
-            if (not current or not current.get("enabled") or current.get("owner_list") != manual or current["peer"] != state["peer"]
+            if (not current or not current.get("enabled") or current.get("owner_list") != manual or current.get("phono",False) != phono
+                    or current["peer"] != state["peer"]
                     or not (await auto_config()).get("enabled")):
                 raise InterruptedError()
             await daily_note(note)
@@ -425,20 +427,29 @@ async def daily_tick(client):
             await report("Checking movie queue")
         except InterruptedError:
             return
-        movie = store_titles.current(state) if manual else await asyncio.to_thread(daily.take, jobs, time.time())
+        if phono:
+            movie, snapshot = await asyncio.to_thread(store_phono.take,jobs,state)
+            if not movie:
+                return await daily_note("PhonoFilm · " + snapshot["summary"],retry=snapshot["next_scan"])
+        else:
+            movie = store_titles.current(state) if manual else await asyncio.to_thread(daily.take, jobs, time.time())
         if manual and not movie:
             await daily_note("Owner list completed",enabled=False)
             return await client.send_message(int(Config.OWNER),"Owner list completed. Daily search stopped.")
         async def finish(count):
-            if manual:
+            if phono:
+                await asyncio.to_thread(store_phono.finish,jobs,movie)
+            elif manual:
                 await asyncio.to_thread(store_titles.advance,jobs,movie)
             else:
                 await asyncio.to_thread(daily.finish,jobs,movie,count,time.time())
-        retry = "Moving to next title." if manual else "Retry in 7 days."
+        retry = "Moving to next title." if manual or phono else "Retry in 7 days."
         if not movie:
             return await daily_note("First pass complete or waiting for a reserved search")
         plan = store_search.request([movie.get("kind","movie"),movie["original"],str(movie["year"]),movie["name"]])
-        if manual:
+        if phono and movie["original"] == "zz":
+            plan["all_audio"] = True
+        if manual or phono:
             plan["query"] = movie["name"]
         async def progress_movie(note):
             await report(movie["original"] + " · " + plan["title"] + " · " + note)
@@ -475,7 +486,7 @@ async def daily_tick(client):
         except ValueError as exc:
             if str(exc).startswith(("Access prompt", "Unexpected source")):
                 await daily_note("Check ProSearch chat and resume with /storedaily on", enabled=False)
-                if not manual:
+                if not manual and not phono:
                     await asyncio.to_thread(jobs.update_one, {"_id":movie["_id"]}, {"$set":{"due":0}})
                 await alert("Daily search paused. Check @ProSearchM11Bot for join or verification. After completing it use /storedaily on.")
             else:
@@ -553,10 +564,17 @@ async def run(client, m):
         if search_lock.locked():
             return await m.reply_text("Search in progress. /storedaily off then retry after it stops.")
         async with search_lock:
+            if args in (["phono"], ["saved"]) and not m.document:
+                use_site = args == ["phono"]
+                if not use_site and not (await asyncio.to_thread(jobs.find_one,daily.STATE) or {}).get("owner_list"):
+                    return await m.reply_text("No saved TXT list.")
+                await daily_note("PhonoFilm Latest" if use_site else "Saved list",enabled=False,phono=use_site,retry=0)
+                return await m.reply_text("PhonoFilm Latest selected. Unknown original audio allows all languages. Existing deliveries remain. /storedaily on to begin."
+                    if use_site else "Saved list selected. /storedaily on to resume.")
             if args == ["catalogue"] and not m.document:
                 await asyncio.to_thread(jobs.update_one,daily.STATE,
                     {"$unset":{"owner_list":"","names":"","position":"","list_lang":""},
-                     "$set":{"enabled":False,"progress":"Catalogue selected"}})
+                     "$set":{"enabled":False,"phono":False,"retry":0,"progress":"Catalogue selected"}})
                 return await m.reply_text("Catalogue mode selected. /storedaily on to start.")
             try:
                 titles,lang,year = await store_titles.upload(m)
@@ -586,6 +604,7 @@ async def run(client, m):
         return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
+            "/storelist phono — Latest titles via ProSearch. /storelist saved restores TXT.\n"
             "/storelist ml 2026 — paste names or caption TXT. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
             "/storedaily on or off — daily movie searches and delivery\n"
             "/storesearch movie ml 2026 Dridam — query ProSearch and queue matches\n"
@@ -658,7 +677,10 @@ async def run(client, m):
         status += f"\nChannels · {inventory.get('progress','idle')}{age(inventory)}"
         d = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
         status += f"\nDaily {'on' if d.get('enabled') else 'off'} · {d.get('progress','idle')}{age(d)}"
-        if d.get("owner_list"):
+        if d.get("phono"):
+            data = await asyncio.to_thread(jobs.find_one,store_phono.STATE) or {}
+            status += f"\nPhonoFilm · {len(data.get('pending',[]))} left · {data.get('summary','waiting for scan')}"
+        elif d.get("owner_list"):
             status += f"\nOwner list · {d['list_lang']} {d['list_year']} · {d['position']}/{len(d['names'])} checked"
         else:
             status += f"\nList {d.get('list_year','—')} · {d.get('date','—')} · {d.get('count',0)} movies · {d.get('refresh_error','')}"
