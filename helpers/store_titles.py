@@ -10,9 +10,10 @@ def parse(text, language, year):
     if not re.fullmatch(r"(19|20)\d{2}",year):
         raise ValueError("Use a four-digit year")
     titles = {}
+    from helpers.store_imdb import CREDIT
     for number,line in enumerate(text.splitlines(),1):
         name = " ".join(line.split())
-        if not name:
+        if not name or name == CREDIT:
             continue
         kind = "series" if name.casefold().startswith("[series] ") else "movie"
         name = re.sub(r"^\[(?:movie|series)\] ", "", name,flags=re.I)
@@ -63,8 +64,8 @@ async def upload(m):
         if not getattr(source, "document", None):
             raise ValueError("Reply to a TXT file with /storelist ml 2026 or paste names below the command.")
     if source.document:
-        if not (source.document.file_name or "").lower().endswith(".txt") or not 0 < (source.document.file_size or 0) <= 500000:
-            raise ValueError("Use a UTF-8 .txt file up to 500 KB")
+        if not (source.document.file_name or "").lower().endswith(".txt") or not 0 < (source.document.file_size or 0) <= 1_000_000:
+            raise ValueError("Use a UTF-8 .txt file up to 1 MB")
         data = await source.download(in_memory=True)
         if not data:
             raise ValueError("Cannot read file")
