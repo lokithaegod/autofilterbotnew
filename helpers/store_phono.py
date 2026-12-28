@@ -1,4 +1,5 @@
 """PhonoFilm Latest title discovery only. No detail or download requests."""
+from urllib.error import HTTPError
 import hashlib
 import re
 import time
@@ -36,9 +37,15 @@ def refresh(db, now):
     pending = {m["key"]:m for m in previous.get("pending", [])}
     seen = set(previous.get("seen", []))
     new, errors, skipped = {}, [], 0
+    denied = False
     for feed in FEEDS:
         try:
             rows = latest(feed)
+        except HTTPError as exc:
+            errors.append(f"{feed} HTTP {exc.code}")
+            denied |= exc.code == 403
+            exc.close()
+            continue
         except Exception as exc:
             errors.append(feed + " " + type(exc).__name__)
             continue
@@ -53,8 +60,12 @@ def refresh(db, now):
     # Keep a rolling history and never discard an unfinished search.
     history = list(dict.fromkeys(previous.get("seen", []) + list(new)))[-30000:]
     pending = list({**new, **pending}.values())
-    data = dict(pending=pending, seen=history, next_scan=now+(600 if errors else 3600),
+    data = dict(pending=pending, seen=history, next_scan=now+(600 if errors and not denied else 3600),
                 summary=f"{len(new)} new · {skipped} skipped " + ", ".join(errors))
+    if denied:
+        data["summary"] += " · Access denied. Next scan in 1h."
+        if len(errors) == len(FEEDS) and not pending:
+            data["summary"] += " Use /storelist saved if a TXT list exists."
     db.update_one(STATE, {"$set":data}, upsert=True)
     return data
 
