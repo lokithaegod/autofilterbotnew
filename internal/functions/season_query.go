@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-var seasonQuerySuffix = regexp.MustCompile(`(?i)\s+((?:s|season\s+)([0-9]{1,2}))$`)
+var seasonQuerySuffix = regexp.MustCompile(`(?i)\s+(` + SeasonMarker + `([0-9]{1,2}))$`)
 
 // SplitSeasonQuery separates a trailing season selector from a nonempty title.
 // A full episode code stays part of the title search.

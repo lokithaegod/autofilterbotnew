@@ -36,7 +36,7 @@ type suggestionSession struct {
  Expires time.Time
 }
 
-var suggestionEpisode=regexp.MustCompile(`(?i)(?:[._ -]+s[0-9]{1,2}[ ._-]*e[0-9]{1,3}|[._ -]+[0-9]{1,2}x[0-9]{1,3})(?:[^a-z0-9]|$)`)
+var suggestionEpisode = regexp.MustCompile(`(?i)[._ -]+` + functions.SeasonEpisodeTag + `(?:[^a-z0-9]|$)`)
 
 func episodeSuggestionTitle(name string) string {
  // Recognizes "Show.S01E02" and "Show.1x02" without including episode names.

@@ -121,7 +121,26 @@ func (c *Client) DeleteFile(fileId string) (int64, error) {
 
 const episodePrefix = `(?i)^[ ._-]*(?:@?cine[ ._-]*budd[ ._-]*y[ ._-]+|@[a-z0-9_]+[ .-]+|\[[^\]]+\][ ._-]+)*(?:` + functions.DramaOSTPrefix + `)?`
 
-var exactEpisodeQuery = regexp.MustCompile(`(?i)^(.+?) +s([0-9]{1,2})[ ._-]*e([0-9]{1,3})$`)
+var exactEpisodeQuery = regexp.MustCompile(`(?i)^(.+?)[ ._-]+` + functions.CapturedSeasonEpisode + `$`)
+
+func episodePattern(season, episode string) string {
+	return "(?:" + functions.SeasonMarker + season + functions.EpisodeMarker + episode + "|" + season + "x" + episode + ")"
+}
+
+// Capture offsets differ for S01E02 and 1x02. Only digit captures enter the regex.
+func exactTag(parts []string) string {
+	if parts[0] == "" {
+		parts = parts[2:]
+	}
+	digits := func(s string, width int) string {
+		n := strings.TrimLeft(s, "0")
+		if n == "" {
+			n = "0"
+		}
+		return strings.Repeat("0?", width-len(n)) + n
+	}
+	return episodePattern(digits(parts[0], 2), digits(parts[1], 3))
+}
 
 // filenameSearchPattern makes natural text searches match separator-heavy filenames.
 // It tolerates joined words (TimeIn), dots, spaces, hyphens, and underscores.
@@ -137,10 +156,11 @@ func filenameSearchPattern(query string) string {
 		if len(n) == 1 {
 			n = "0?" + n
 		}
-		tag = "(?:s" + n + "[ ._-]*e[0-9]{1,3}|" + n + "x[0-9]{1,3})"
+		tag = episodePattern(n, functions.EpisodeDigits)
 	} else if m := exactEpisodeQuery.FindStringSubmatch(title); m != nil {
 		pattern = filenameTitlePattern(m[1])
-		tag = "s" + m[2] + "[ ._-]*e" + m[3]
+		tag = exactTag(m[2:])
+		normal = pattern + `[^a-z0-9]+(?:(?:19|20)[0-9]{2}[^a-z0-9]+)?` + tag + `(?:[^a-z0-9]|$)`
 	} else {
 		return normal
 	}
@@ -172,14 +192,12 @@ func seasonFilenameSuffix(season string) string {
 	if len(season) == 1 {
 		number = "0?" + number
 	}
-	return `[^a-z0-9]+(?:(?:19|20)[0-9]{2}[^a-z0-9]+)?(?:s` + number +
-		`(?:[ ._-]*e[0-9]{1,3})?|season[ ._-]+` + number +
-		`|` + number + `x[0-9]{1,3})(?:[^a-z0-9]|$)`
+	return `[^a-z0-9]+(?:(?:19|20)[0-9]{2}[^a-z0-9]+)?(?:` + functions.SeasonMarker + number + `(?:` + functions.EpisodeMarker + functions.EpisodeDigits + `)?|` + number + `x[0-9]{1,3})(?:[^a-z0-9]|$)`
 }
 
 // Fringe episodes have both "fri.s01e01..." and "Fringe.S04E13..."
 // names. The alias is intentionally limited to the short episode prefix.
-var fringeAlias = regexp.MustCompile(`(?i)^(?:fringe|fri)(?:[ ._-]+s([0-9]{1,2})[ ._-]*e([0-9]{1,3}))?$`)
+var fringeAlias = regexp.MustCompile(`(?i)^(?:fringe|fri)(?:[ ._-]+` + functions.CapturedSeasonEpisode + `)?$`)
 
 // Goat is both a movie title and an uploader name. Require it in the
 // title position, including for older rows whose sanitization removed the @ marker.
@@ -221,10 +239,10 @@ func fileSearchFilter(query string) bson.D {
 		return bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern(query)}}}}
 	}
 	canonical := "fringe"
-	alias := fringeShortPrefix + `[._ -]+s[0-9]{1,2}[ ._-]*e[0-9]{1,3}(?:[^a-z0-9]|$)`
-	if parts[1] != "" {
-		canonical += " s" + parts[1] + "e" + parts[2]
-		alias = fringeShortPrefix + "[._ -]+s" + regexp.QuoteMeta(parts[1]) + "[ ._-]*e" + regexp.QuoteMeta(parts[2]) + "(?:[^a-z0-9]|$)"
+	alias := fringeShortPrefix + `[._ -]+` + functions.SeasonEpisodeTag + `(?:[^a-z0-9]|$)`
+	if parts[1] != "" || parts[3] != "" {
+		canonical += " s" + parts[1] + parts[3] + "e" + parts[2] + parts[4]
+		alias = fringeShortPrefix + `[._ -]+` + exactTag(parts[1:]) + `(?:[^a-z0-9]|$)`
 	}
 	original := bson.D{{Key: "file_name", Value: bson.D{{Key: "$regex", Value: filenameSearchPattern(canonical)}}}}
 	return bson.D{{Key: "$or", Value: bson.A{
@@ -264,10 +282,10 @@ func episodeTitleConstraint(query string) bson.D {
 		return nil
 	}
 	if strings.EqualFold(title, "dramaost") {
-		return bson.D{{Key: "file_name", Value: bson.M{"$not": bson.M{"$regex": episodePrefix + "(?:s[0-9]{1,2}[ ._-]*e|e|[0-9]{1,2}x)[0-9]{1,3}[ ._-]+"}}}}
+		return bson.D{{Key: "file_name", Value: bson.M{"$not": bson.M{"$regex": episodePrefix + functions.EpisodeTag + "[ ._-]+"}}}}
 	}
 	pattern := filenameTitlePattern(title)
-	episodeTag := `(?:s[0-9]{1,2}[ ._-]*e[0-9]{1,3}|[0-9]{1,2}x[0-9]{1,3}|e[0-9]{1,3})`
+	episodeTag := functions.EpisodeTag
 	episode := `(?:^|[^a-z0-9])` + episodeTag
 	afterEpisode := "(?i)" + episode + "(?:[^a-z0-9].*)?" + pattern + "(?:[^a-z0-9]|$)"
 	beforeEpisode := pattern + "(?:[^a-z0-9].*)?" + episode + "(?:[^a-z0-9]|$)"

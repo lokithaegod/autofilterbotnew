@@ -10,7 +10,7 @@ import (
 const DramaOSTPrefix = `\[?@?dramaost(?:\]|[ ._-])[ ._-]*`
 
 var dramaPrefix = regexp.MustCompile("(?i)^" + DramaOSTPrefix)
-var reversedEpisode = regexp.MustCompile(`(?i)^((?:s[0-9]{1,2}[ ._-]*)?e[0-9]{1,3}|[0-9]{1,2}x[0-9]{1,3})[ ._-]+(.+?)[ ._-]+((?:19|20)[0-9]{2}|[0-9]{3,4}p|web|bluray|nf|x26[45]|mkv|mp4)(?:[ ._-]|$)`)
+var reversedEpisode = regexp.MustCompile(`(?i)^(` + EpisodeTag + `)[ ._-]+(.+?)[ ._-]+((?:19|20)[0-9]{2}|[0-9]{3,4}p|web|bluray|nf|x26[45]|mkv|mp4)(?:[ ._-]|$)`)
 var dpTitle = regexp.MustCompile(`(?i)^d[ ._-]*p$`)
 
 // DramaReleaseName is a view for parsing and display only. Keep the

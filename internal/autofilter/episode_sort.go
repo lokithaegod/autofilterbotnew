@@ -10,12 +10,6 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/model"
 )
 
-// Recognizes common episode filenames such as Show.S01E02 and Show.1x02.
-// A leading show title is used so unrelated series do not get mixed.
-var seasonEpisode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s([0-9]{1,2})[ ._-]*e([0-9]{1,3})(?:[^a-z0-9]|$)`)
-var xEpisode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])([0-9]{1,2})x([0-9]{1,3})(?:[^a-z0-9]|$)`)
-var episodeOnly = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])e([0-9]{1,3})(?:[^a-z0-9]|$)`)
-
 const unknownSeason = -1
 
 var titleDivider = regexp.MustCompile(`[^a-z0-9]+`)
@@ -29,20 +23,21 @@ type episodeKey struct {
 
 func parseEpisode(name string) episodeKey {
 	lower := strings.ToLower(UnbrandedName(name))
-	loc := seasonEpisode.FindStringSubmatchIndex(lower)
-	if loc == nil {
-		loc = xEpisode.FindStringSubmatchIndex(lower)
-	}
+	loc := seasonEpisodeLabel.FindStringSubmatchIndex(lower)
 	season := unknownSeason
 	episodeGroup := 1
 	if loc == nil {
-		loc = episodeOnly.FindStringSubmatchIndex(lower)
+		loc = episodeOnlyLabel.FindStringSubmatchIndex(lower)
 		if loc == nil {
 			return episodeKey{}
 		}
 	} else {
-		season, _ = strconv.Atoi(lower[loc[2]:loc[3]])
-		episodeGroup = 2
+		seasonGroup := 1
+		if loc[2] < 0 {
+			seasonGroup = 3
+		}
+		season, _ = strconv.Atoi(lower[loc[seasonGroup*2]:loc[seasonGroup*2+1]])
+		episodeGroup = seasonGroup + 1
 	}
 	episode, err := strconv.Atoi(lower[loc[2*episodeGroup]:loc[2*episodeGroup+1]])
 	if err != nil || episode == 0 {
