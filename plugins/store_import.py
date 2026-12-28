@@ -592,16 +592,20 @@ async def run(client, m):
         if args == ["off"]:
             await asyncio.to_thread(jobs.update_one,store_imdb.STATE,{"$set":{"enabled":False}})
             return await m.reply_text("Private IMDb reports off.")
-        if len(args)!=1 or not re.fullmatch("(19|20)[0-9]{2}",args[0]):
-            return await m.reply_text("/storeimdb 2026 or /storeimdb off")
+        if not args or not re.fullmatch("(19|20)[0-9]{2}",args[0]):
+            return await m.reply_text("/storeimdb 2026 en ko ta te kn ml hi or /storeimdb off")
+        try:
+            codes = store_imdb.languages(args[1:])
+        except ValueError as exc:
+            return await m.reply_text(str(exc))
         await daily_note("Stopped for private IMDb reports",enabled=False,retry=0)
         await auto_status("Stopped for private IMDb reports",enabled=False)
         for key in ("feed","webfiles"):
             await asyncio.to_thread(jobs.update_one,{"_id":key},{"$set":{"enabled":False}})
         await asyncio.to_thread(jobs.update_one,store_imdb.STATE,{"$set":dict(enabled=True,
-            year=int(args[0]),token=uuid4().hex,progress="Scheduled",next=0)},upsert=True)
+            year=int(args[0]),languages=codes,token=uuid4().hex,progress="Scheduled",next=0)},upsert=True)
         list_ready.set()
-        return await m.reply_text("Daily private IMDb report enabled. Search, site monitoring and auto delivery off. In-flight work may finish.")
+        return await m.reply_text(f"Daily private IMDb report enabled ({' '.join(codes) or 'all'}). Search, site monitoring and auto delivery off. In-flight work may finish.")
     if cmd == "storelist":
         if search_lock.locked():
             return await m.reply_text("Search in progress. /storedaily off then retry after it stops.")
@@ -648,7 +652,7 @@ async def run(client, m):
         return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
-            "/storeimdb 2026 — private daily IMDb report only. Stops search and delivery. /storeimdb off to stop reports.\n"
+            "/storeimdb 2026 en ko ta te kn ml hi — omit codes for all. Private daily IMDb report only. Stops search and delivery. /storeimdb off to stop reports.\n"
             "/storelist phono — Latest titles via ProSearch. /storelist saved restores TXT.\n"
             "/storelist all 2026 — reply to TXT to start all-language search and automatic delivery.\n"
             "/storelist ml 2026 — reply to TXT, caption TXT or paste names. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
