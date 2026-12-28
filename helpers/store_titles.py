@@ -24,8 +24,10 @@ def parse(text, language, year):
         try:
             if name.startswith("/") or "://" in name or name.startswith("@"):
                 raise ValueError()
-            request([kind,language,release,name])
+            request([kind,"zz" if language=="all" else language,release,name])
         except ValueError:
+            if language == "all":
+                continue
             raise ValueError(f"Check line {number}, language code and year") from None
         titles.setdefault((kind,name.casefold(),release),dict(name=name,kind=kind,year=int(release)))
     if not titles:
@@ -73,4 +75,5 @@ async def upload(m):
             body = data.getvalue().decode("utf-8-sig")
         except UnicodeDecodeError:
             raise ValueError("Save the TXT file as UTF-8 and try again.") from None
-    return parse(body,lang.lower(),year),lang.lower(),year
+    import asyncio
+    return await asyncio.to_thread(parse,body,lang.lower(),year),lang.lower(),year
