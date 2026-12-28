@@ -1,6 +1,5 @@
 import io
-import shutil
-import subprocess
+from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,19 +70,25 @@ class Titles(unittest.IsolatedAsyncioTestCase):
 
 
 class Thumbnail(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(shutil.which("ffmpeg"),"ffmpeg required")
     async def test_mkv(self):
         def send_document(): pass
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)/"The.Mentalist.S01E10.mkv"
-            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=1",
-                            "-t","2","-c:v","mpeg4",str(source)],check=True)
+            source.touch()
+            logo = Path(folder)/"123_thumb.jpg"
+            Image.new("RGB", (800, 480), "red").save(logo)
             kw = {}
-            async with cover(send_document,(123,str(source)),kw):
-                file = Path(kw["thumb"])
-                self.assertTrue(file.read_bytes().startswith(b"\xff\xd8"))
-                self.assertLess(file.stat().st_size,200000)
-            self.assertFalse(file.exists())
+            with patch("helpers.video_thumb.DOWNLOADS", Path(folder)):
+                async with cover(send_document,(123,str(source)),kw):
+                    file = Path(kw["thumb"])
+                    with Image.open(file) as image:
+                        self.assertEqual(image.size, (320,192))
+                        self.assertGreater(image.getpixel((0,0))[0],240)
+                self.assertFalse(file.exists())
+                for chat in (456,-123):
+                    empty = {}
+                    async with cover(send_document,(chat,str(source)),empty):
+                        self.assertFalse(empty)
             kw = {"thumb":"owner.jpg"}
             async with cover(send_document,(123,str(source)),kw):
                 self.assertEqual(kw["thumb"],"owner.jpg")
