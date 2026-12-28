@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from helpers import store_phono, store_titles, store_inventory, store_search, store_daily as daily
+from helpers import store_imdb, store_phono, store_titles, store_inventory, store_search, store_daily as daily
 from helpers.store_monitor import check
 from helpers.store_auto import ready_files
 from helpers.store_order import activate, enqueue, pending
@@ -49,7 +49,7 @@ async def wake_or_timeout(event, seconds):
         pass
     event.clear()
 
-commands = ["storelist", "storedaily", "storesearch", "storefiles", "storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
+commands = ["storeimdb", "storelist", "storedaily", "storesearch", "storefiles", "storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
             "storestop", "storestatus", "storeretry"]
 
 
@@ -502,6 +502,9 @@ async def daily_worker(client):
     while True:
         delay = 10
         try:
+            imdb = await asyncio.to_thread(jobs.find_one, store_imdb.STATE) or {}
+            if imdb.get("enabled") and imdb.get("next",0) <= time.time():
+                await store_imdb.tick(jobs, client, int(Config.OWNER), imdb)
             await daily_tick(client)
             state = await asyncio.to_thread(jobs.find_one,daily.STATE) or {}
             if state.get("enabled"):
@@ -560,6 +563,20 @@ async def search_command(client, m, args):
 async def run(client, m):
     cmd, *args = m.command
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
+    if cmd == "storeimdb":
+        if args == ["off"]:
+            await asyncio.to_thread(jobs.update_one,store_imdb.STATE,{"$set":{"enabled":False}})
+            return await m.reply_text("Private IMDb reports off.")
+        if len(args)!=1 or not re.fullmatch("(19|20)[0-9]{2}",args[0]):
+            return await m.reply_text("/storeimdb 2026 or /storeimdb off")
+        await daily_note("Stopped for private IMDb reports",enabled=False,retry=0)
+        await auto_status("Stopped for private IMDb reports",enabled=False)
+        for key in ("feed","webfiles"):
+            await asyncio.to_thread(jobs.update_one,{"_id":key},{"$set":{"enabled":False}})
+        await asyncio.to_thread(jobs.update_one,store_imdb.STATE,{"$set":dict(enabled=True,
+            year=int(args[0]),token=uuid4().hex,progress="Scheduled",next=0)},upsert=True)
+        list_ready.set()
+        return await m.reply_text("Daily private IMDb report enabled. Search, site monitoring and auto delivery off. In-flight work may finish.")
     if cmd == "storelist":
         if search_lock.locked():
             return await m.reply_text("Search in progress. /storedaily off then retry after it stops.")
@@ -604,6 +621,7 @@ async def run(client, m):
         return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
+            "/storeimdb 2026 — private daily IMDb report only. Stops search and delivery. /storeimdb off to stop reports.\n"
             "/storelist phono — Latest titles via ProSearch. /storelist saved restores TXT.\n"
             "/storelist ml 2026 — paste names or caption TXT. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
             "/storedaily on or off — daily movie searches and delivery\n"
@@ -673,6 +691,9 @@ async def run(client, m):
         def age(entry):
             return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
         status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        imdb = await asyncio.to_thread(jobs.find_one,store_imdb.STATE) or {}
+        if imdb.get("enabled"):
+            status += f"\nIMDb {imdb['year']} · {imdb['progress']}"
         inventory = await asyncio.to_thread(jobs.find_one, {"_id":"inventory"}) or {}
         status += f"\nChannels · {inventory.get('progress','idle')}{age(inventory)}"
         d = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
