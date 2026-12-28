@@ -39,6 +39,9 @@ func SubmitDonationReceipt(bot *gotgbot.Bot, ctx *ext.Context) error {
 	ref := strings.TrimSpace(msg.Caption)
 	if !premiumReference.MatchString(ref) {
 		if startedAt.IsZero() {
+			if posterCandidate(msg, containsI64(_app.Admins, msg.From.Id)) {
+				return sendMoviePoster(bot, msg)
+			}
 			return PrivateLastFile(bot, ctx)
 		}
 		var fileID string

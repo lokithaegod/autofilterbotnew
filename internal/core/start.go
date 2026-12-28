@@ -45,6 +45,9 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 		return sendRandomWelcome(bot, ctx)
 	}
 
+	if m.Chat.Type == "private" && strings.HasPrefix(split[1], movieSearchPrefix) {
+		return openMovieSearch(bot, ctx, split[1])
+	}
 	if split[1] == donationReceiptStart && m.Chat.Type == "private" {
 		return openDonationReceipt(bot, user.Id)
 	}
