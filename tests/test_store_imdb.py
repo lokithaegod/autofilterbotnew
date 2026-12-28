@@ -6,15 +6,34 @@ from helpers import store_imdb as im
 class Reports(unittest.IsolatedAsyncioTestCase):
     def test_list(self):
         base = [b'1',b'movie',b'Film',b'',b'0',b'2026',b'',b'',b'Drama']
-        items = [base,[b'2',b'tvSeries',b'Show']+base[3:],base[:-1]+[b'Animation'],[b'3']+base[1:5]+[b'2025']+base[6:]]
+        items = [base,[b'2',b'tvSeries',b'Show']+base[3:],[b'4',b'movie',b'Cartoon']+base[3:-1]+[b'Animation'],[b'5',b'movie',b'Adult',b'',b'1']+base[5:],[b'3']+base[1:5]+[b'2025']+base[6:]]
         with patch.object(im,'rows',side_effect=[items,[[b'2',b'7',b'4']]]):
-            doc,count = im.report(2026)
-        self.assertEqual(count,2)
-        self.assertEqual(doc.getvalue().decode().splitlines(),[im.CREDIT,'','[series] Show (2026)','Film (2026)'])
+            docs,count = im.report(2026)
+        self.assertEqual(count,3)
+        self.assertEqual(docs[0].getvalue().decode().splitlines(),[im.CREDIT,'','[series] Show (2026)','Cartoon (2026)','Film (2026)'])
 
     async def test_cancel(self):
         db,client = MagicMock(),AsyncMock()
         db.find_one.return_value = None
-        with patch.object(im,'report',return_value=(None,2)):
+        with patch.object(im,'report',return_value=([object()],2)):
             await im.tick(db,client,42,dict(token='a',year=2026))
         client.send_document.assert_not_called()
+
+    def test_eta(self):
+        self.assertIn("45%",im.estimate("basics",50,100,45))
+        self.assertIn("55s left",im.estimate("basics",50,100,45))
+        self.assertIn("elapsed",im.estimate("ratings",10,0,60))
+
+    def test_split(self):
+        items = ([str(i).encode(),b'movie',b'A'*95,b'',b'0',b'2026',b'',b'',b'Animation'] for i in range(11000))
+        with patch.object(im,'rows',side_effect=[items,[]]):
+            docs,count = im.report(2026)
+        self.assertEqual(len(docs),2)
+        self.assertTrue(all(len(d.getvalue())<=1000000 for d in docs))
+        self.assertEqual(sum(d.getvalue().count(b'(2026)') for d in docs),count)
+
+    async def test_progress(self):
+        db,client = MagicMock(),AsyncMock()
+        with patch.object(im,'report',return_value=([object()],2)):
+            await im.tick(db,client,42,dict(token='a',year=2026))
+        self.assertIn("100%",client.send_message.return_value.edit_text.await_args.args[0])

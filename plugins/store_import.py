@@ -623,7 +623,7 @@ async def run(client, m):
         return await m.reply_text(
             "/storeimdb 2026 — private daily IMDb report only. Stops search and delivery. /storeimdb off to stop reports.\n"
             "/storelist phono — Latest titles via ProSearch. /storelist saved restores TXT.\n"
-            "/storelist ml 2026 — paste names or caption TXT. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
+            "/storelist ml 2026 — reply to TXT, caption TXT or paste names. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
             "/storedaily on or off — daily movie searches and delivery\n"
             "/storesearch movie ml 2026 Dridam — query ProSearch and queue matches\n"
             "/storefiles on or off — read website file lists\n"
