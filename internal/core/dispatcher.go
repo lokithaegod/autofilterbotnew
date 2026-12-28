@@ -65,6 +65,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	for _,prefix:=range []string{"series|","muxinfo|","followtv|"} {
 		d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(prefix),seriesCallback),callbackQueryGroup)
 	}
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(posterPublishAction), publishMoviePoster), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("watch|"),seriesProfile),callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("revenue", revenueHandler), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("premiumstats", PremiumStats), commandHandlerGroup)

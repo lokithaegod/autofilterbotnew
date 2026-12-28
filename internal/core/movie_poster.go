@@ -79,11 +79,9 @@ func sendMoviePoster(bot *gotgbot.Bot, m *gotgbot.Message) error {
 		return err
 	}
 	keyboard := posterKeyboard(bot.Username, token)
+	keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, []gotgbot.InlineKeyboardButton{{
+		Text: "📢 Publish to Both", Style: "primary", CallbackData: posterPublishAction,
+	}})
 	_, err := bot.CopyMessage(m.Chat.Id, m.Chat.Id, m.MessageId, &gotgbot.CopyMessageOpts{ReplyMarkup: keyboard})
-	if err != nil || !movieLabel.MatchString(strings.TrimSpace(norm.NFKC.String(m.Caption))) {
-		return err
-	}
-	status := publishPosterChannels(bot, m.Chat.Id, m.MessageId, keyboard)
-	_, err = m.Reply(bot, status, &gotgbot.SendMessageOpts{LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}})
 	return err
 }

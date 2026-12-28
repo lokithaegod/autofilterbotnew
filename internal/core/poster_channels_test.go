@@ -15,11 +15,21 @@ type posterClient struct {
 	gotgbot.BotClient
 	t            *testing.T
 	failFirst    bool
+	edited       bool
+	preview      gotgbot.InlineKeyboardMarkup
 	destinations []int64
 }
 
 func (c *posterClient) RequestWithContext(_ context.Context, _, method string, params map[string]any, _ *gotgbot.RequestOpts) (json.RawMessage, error) {
 	switch method {
+	case "answerCallbackQuery":
+		return json.RawMessage("true"), nil
+	case "editMessageReplyMarkup":
+		if c.edited {
+			return nil, errors.New("message is not modified")
+		}
+		c.edited = true
+		return json.RawMessage(`{"message_id":12}`), nil
 	case "sendMessage":
 		if params["chat_id"] != int64(42) {
 			c.t.Fatal("public status message")
@@ -35,6 +45,10 @@ func (c *posterClient) RequestWithContext(_ context.Context, _, method string, p
 	case "copyMessage":
 		dest := params["chat_id"].(int64)
 		c.destinations = append(c.destinations, dest)
+		if dest == 42 {
+			c.preview = params["reply_markup"].(gotgbot.InlineKeyboardMarkup)
+			return json.RawMessage(`{"message_id":12}`), nil
+		}
 		if params["from_chat_id"] != int64(42) || params["message_id"] != int64(12) || params["caption"] != nil || !reflect.DeepEqual(params["reply_markup"], posterKeyboard("AutofilterMGbot", "search_Test")) {
 			c.t.Fatal(params)
 		}
@@ -59,14 +73,28 @@ func TestPosterChannels(t *testing.T) {
 func TestPosterPublishScope(t *testing.T) {
 	for caption, want := range map[string][]int64{
 		"Test": {42},
-		"🎬 𝐌𝐨𝐯𝐢𝐞𝐬 𝐍𝐚𝐦𝐞 : Test\nGenre : Drama": {42, -101, -102},
-		"Title: Test": {42, -101, -102},
+		"🎬 𝐌𝐨𝐯𝐢𝐞𝐬 𝐍𝐚𝐦𝐞 : Test\nGenre : Drama": {42},
+		"Title: Test": {42},
 	} {
 		c := &posterClient{t: t}
 		bot := &gotgbot.Bot{User: gotgbot.User{Username: "AutofilterMGbot"}, BotClient: c}
-		m := &gotgbot.Message{Chat: gotgbot.Chat{Id: 42, Type: "private"}, MessageId: 12, Caption: caption}
+		m := &gotgbot.Message{From: &bot.User, Chat: gotgbot.Chat{Id: 42, Type: "private"}, MessageId: 12, Caption: caption}
 		if err := sendMoviePoster(bot, m); err != nil || !reflect.DeepEqual(c.destinations, want) {
 			t.Fatal(caption, err, c.destinations)
+		}
+
+		m.ReplyMarkup = &c.preview
+		cb := &gotgbot.CallbackQuery{From: gotgbot.User{Id: 42}, Message: m, Data: posterPublishAction}
+		if err := confirmPoster(bot, cb, false); err != nil || c.edited || len(c.destinations) != 1 {
+			t.Fatal("non-admin publish")
+		}
+		for i := 0; i < 2; i++ {
+			if err := confirmPoster(bot, cb, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reflect.DeepEqual(c.destinations, []int64{42, -101, -102}) {
+			t.Fatal(c.destinations)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 )
 
 // Copy the original media without rewriting its caption or caption entities.
@@ -30,4 +31,37 @@ func publishPosterChannels(bot *gotgbot.Bot, chatID, messageID int64, keyboard g
 		status = append(status, fmt.Sprintf("✅ https://t.me/%s/%d", name, posted.MessageId))
 	}
 	return strings.Join(status, "\n")
+}
+
+const posterPublishAction = "poster|publish"
+
+func publishMoviePoster(bot *gotgbot.Bot, ctx *ext.Context) error {
+	cb := ctx.CallbackQuery
+	return confirmPoster(bot, cb, containsI64(_app.Admins, cb.From.Id))
+}
+
+func confirmPoster(bot *gotgbot.Bot, cb *gotgbot.CallbackQuery, admin bool) error {
+	m, ok := cb.Message.(*gotgbot.Message)
+	if !admin || !ok || m.Chat.Type != "private" || m.Chat.Id != cb.From.Id || m.From == nil || m.From.Id != bot.Id || cb.Data != posterPublishAction || m.ReplyMarkup == nil {
+		_, err := cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Use your private admin preview.", ShowAlert: true})
+		return err
+	}
+	rows := m.ReplyMarkup.InlineKeyboard
+	token := posterToken(m.Caption)
+	if token == "" || len(rows) != 2 || len(rows[1]) != 1 || rows[1][0].CallbackData != posterPublishAction {
+		_, err := cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Preview unavailable. Please resend the poster."})
+		return err
+	}
+	keyboard := posterKeyboard(bot.Username, token)
+	// Consume the button before posting. A repeated edit of the same markup
+	// fails, so even a second tap with stale callback data cannot repost.
+	_, _, err := bot.EditMessageReplyMarkup(&gotgbot.EditMessageReplyMarkupOpts{ChatId: m.Chat.Id, MessageId: m.MessageId, ReplyMarkup: keyboard})
+	if err != nil {
+		_, err = cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Already handled or unable to update preview. Check the channels before retrying.", ShowAlert: true})
+		return err
+	}
+	_, _ = cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Publishing to both channels…"})
+	status := publishPosterChannels(bot, m.Chat.Id, m.MessageId, keyboard)
+	_, err = m.Reply(bot, status, &gotgbot.SendMessageOpts{LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}})
+	return err
 }
