@@ -23,6 +23,26 @@ class Titles(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(titles.current(state)["kind"],"series")
         self.assertIsNone(titles.current(dict(state,position=3)))
 
+    async def test_reply_txt(self):
+        file = NS(document=NS(file_name="Malayalam_OTT_2026.TXT",file_size=1000000),
+                  download=AsyncMock(return_value=io.BytesIO("Dridam\n[series] Example".encode("utf-8-sig"))))
+        m = NS(caption=None,text="/storelist ml 2026",document=None,reply_to_message=file)
+        rows,lang,year = await titles.upload(m)
+        self.assertEqual((lang,year),("ml","2026"))
+        self.assertEqual([r["kind"] for r in rows],["movie","series"])
+        file.download.assert_awaited_once_with(in_memory=True)
+        m.text += "\nOther"
+        self.assertEqual((await titles.upload(m))[0][0]["name"],"Other")
+        self.assertEqual(file.download.await_count,1)
+
+    async def test_invalid_reply(self):
+        for doc in (None, NS(file_name="bad.zip",file_size=40), NS(file_name="big.txt",file_size=1000001)):
+            file = NS(document=doc,download=AsyncMock())
+            m = NS(caption=None,text="/storelist ml 2026",document=None,reply_to_message=file)
+            with self.assertRaises(ValueError):
+                await titles.upload(m)
+            file.download.assert_not_awaited()
+
     async def test_text(self):
         m = NS(caption=None,text="/storelist ml 2026\nFilm A\nFilm B",document=None)
         self.assertEqual(len((await titles.upload(m))[0]),2)
