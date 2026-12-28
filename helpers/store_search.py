@@ -34,7 +34,11 @@ def request(args):
 def matches(plan, name):
     title = words(plan["title"])
     label = words(name)
-    return label.startswith(title + " ") and "anime" not in label.split()
+    if "anime" in label.split():
+        return False
+    base = title.rsplit(" ",1)[0]+" "
+    return label.startswith(title+" ") or (plan["kind"]!="movie" and
+        label.startswith(base) and EP.match(label[len(base):]) is not None)
 
 
 def parse(plan, msg):
@@ -44,7 +48,11 @@ def parse(plan, msg):
     name = media.file_name or ""
     if not VIDEO.fullmatch(name) or not matches(plan, name):
         return
-    tail = words(name)[len(words(plan["title"])):]
+    label = words(name)
+    prefix = words(plan["title"])
+    if not label.startswith(prefix+" "):
+        prefix = prefix.rsplit(" ",1)[0]
+    tail = label[len(prefix):]
     quality = QUALITY.search(tail)
     ep = EP.search(tail)
     if not quality or bool(ep) == (plan["kind"] == "movie"):
@@ -70,13 +78,18 @@ def buttons(msg):
 
 
 async def wait(reader, peer, floor, previous=None, file=False):
-    for _ in range(15):
-        await asyncio.sleep(2)
+    for seconds in (1,1,2,2,3,3,3,5,5,5):
+        await asyncio.sleep(seconds)
         async for m in reader.get_chat_history(peer, limit=12):
             if m.id < floor:
                 break
             if m.outgoing or not m.from_user or m.from_user.id != peer:
                 continue
+            if not file and previous is None and m.id > floor:
+                if m.document or m.video:
+                    return m
+                if re.search(r"no results? found",m.text or "",re.I):
+                    raise ValueError("No results found")
             keys = buttons(m)
             if file and m.id > floor and (m.document or m.video):
                 return m
@@ -88,7 +101,7 @@ async def wait(reader, peer, floor, previous=None, file=False):
     raise ValueError("No new result in 30s. Check ProSearch chat.")
 
 
-async def search(reader, plan, progress, expected=None, missing=None):
+async def search(reader, plan, progress, expected=None, missing=None, gap=1):
     peer = await reader.get_users(BOT)
     if not peer.is_bot:
         raise ValueError("Unexpected source")
@@ -96,8 +109,12 @@ async def search(reader, plan, progress, expected=None, missing=None):
     plan["account"] = (await reader.get_me()).id
     if expected and expected != (plan["peer"], plan["account"]):
         raise ValueError("Unexpected source or account")
-    query = await reader.send_message(peer.id, plan["title"], parse_mode=None)
+    query = await reader.send_message(peer.id, plan.get("query",plan["title"]), parse_mode=None)
     page = await wait(reader, peer.id, query.id)
+    if page.document or page.video:
+        row = parse(plan,page)
+        plan["rows"] = [row] if row else []
+        return
     seen = set()
     rows = {}
     for number in range(1, 21):
@@ -119,6 +136,8 @@ async def search(reader, plan, progress, expected=None, missing=None):
                 raise ValueError("Over 100 candidates. Narrow the query.")
             seen.add(b.callback_data)
             await progress(f"Page {number} · file {len(seen)} · {len(rows)} eligible")
+            if gap > 1:
+                await asyncio.sleep(gap-1)
             next_id = None
             async for latest in reader.get_chat_history(peer.id, limit=1):
                 next_id = latest.id
@@ -147,6 +166,8 @@ async def search(reader, plan, progress, expected=None, missing=None):
             plan["rows"] = list(rows.values())
             return
         await progress(f"Opening page {number+1}")
+        if gap > 1:
+            await asyncio.sleep(gap-1)
         result = await reader.request_callback_answer(peer.id, page.id, more.callback_data)
         if GATE.search(getattr(result, "message", "") or ""):
             raise ValueError("Access prompt. Check ProSearch chat, then retry.")
