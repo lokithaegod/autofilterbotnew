@@ -152,7 +152,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	searchContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
-	pages, err := searchMovieTitles(search.title, lookupTitleAlias(searchContext), func(title string) ([]autofilter.Files, error) {
+	pages, err := searchMovieTitles(search.title, lookupTitleAlias(searchContext).forYear(search.year), func(title string) ([]autofilter.Files, error) {
 		cursor, err := _app.DB.SearchMovieCandidates(searchContext, title, search.year, search.audio != "")
 		if err != nil {
 			return nil, err

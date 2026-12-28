@@ -154,7 +154,7 @@ func inspectTitle(ctx context.Context, arg string, test bool) (string, error) {
 		return "Add a title after the command.", nil
 	}
 	original := s.title
-	alias, err := resolveTitleAlias(original, lookupTitleAlias(ctx))
+	alias, err := resolveTitleAlias(original, lookupTitleAlias(ctx).forYear(s.year))
 	if err != nil {
 		return "", err
 	}

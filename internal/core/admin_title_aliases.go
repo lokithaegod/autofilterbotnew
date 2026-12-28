@@ -32,6 +32,26 @@ func splitTitleAliasQuery(query string) (string, string) {
 
 type aliasLookup func(string) (string, error)
 
+// Search parses the year separately, while /addalias stores the complete key.
+// Try that key before the general alias. The caller still filters by year.
+func (lookup aliasLookup) forYear(year string) aliasLookup {
+	if lookup == nil || year == "" {
+		return lookup
+	}
+	return func(title string) (string, error) {
+		if title != "" {
+			target, err := lookup(title + " " + year)
+			if err != nil {
+				return "", err
+			}
+			if target != "" {
+				return strings.TrimSuffix(target, " "+year), nil
+			}
+		}
+		return lookup(title)
+	}
+}
+
 func resolveTitleAlias(query string, lookup aliasLookup) (string, error) {
 	title, suffix := splitTitleAliasQuery(query)
 	if title == "" || lookup == nil {
