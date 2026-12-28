@@ -2,6 +2,7 @@
 import asyncio
 import re
 import unicodedata
+import time
 
 from helpers.store_selection import GAP, VIDEO
 
@@ -100,11 +101,30 @@ def lookup(db, chats, plan, rows):
     return list(db.find({"chat":{"$in":chats},"$or":[{"title":title},{"uid":{"$in":ids}}]}))
 
 
+def remember(db, dest, post, plan, item):
+    title,year,_ = identity(plan["title"])
+    key = {"_id":f"{dest}:{post}"}
+    db.update_one(key,{"$set":dict(chat=dest,title=title,year=year,episode=item.get("episode",""),
+                                   uid=item["uid"],size=item["size"])},upsert=True)
+
+
+# Store only the timestamp of a completed three-channel scan in memory.
+# All duplicate decisions use MongoDB records, including our own recent sends.
+_last = None
+REFRESH_SECONDS = 30
+
+
 async def check(reader, db, dest, plan, rows, status):
+    global _last
     chats = list(dict.fromkeys((dest,*REFERENCES)))
     async with LOCK:
-        await asyncio.to_thread(db.create_index,[("chat",1),("title",1)])
-        await asyncio.to_thread(db.create_index,[("chat",1),("uid",1)])
+        same = _last and _last[0] is reader and _last[1] is db and _last[2] == chats
+        if same and time.monotonic()-_last[3] < REFRESH_SECONDS:
+            return await asyncio.to_thread(lookup,db,chats,plan,rows)
+        _last = None
+        if not same:
+            await asyncio.to_thread(db.create_index,[("chat",1),("title",1)])
+            await asyncio.to_thread(db.create_index,[("chat",1),("uid",1)])
         for chat in chats:
             await status(f"Checking {chat}")
             try:
@@ -124,6 +144,7 @@ async def check(reader, db, dest, plan, rows, status):
             except Exception as exc:
                 await status(f"Blocked · {chat} · {type(exc).__name__}")
                 raise
+        _last = (reader,db,chats,time.monotonic())
         found = await asyncio.to_thread(lookup,db,chats,plan,rows)
         await status(f"{len(chats)} channels checked · {len(found)} possible matches")
         return found

@@ -65,6 +65,8 @@ async def paced_send(chat_id, operation, /, *args, media=False, **kwargs):
         if delay > 0:
             await asyncio.sleep(delay)
         try:
-            return await retry_flood_wait(cooldown_key, operation, *args, **kwargs)
+            from helpers.video_thumb import cover
+            async with cover(operation, args, kwargs):
+                return await retry_flood_wait(cooldown_key, operation, *args, **kwargs)
         finally:
             next_send[lane] = now() + 1.25

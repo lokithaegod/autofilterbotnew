@@ -73,3 +73,23 @@ class Inventory(unittest.IsolatedAsyncioTestCase):
         await p.publish(reader,dict(plan=self.plan,picks=[self.row]))
         reader.forward_messages.assert_not_called()
         p.ledger.update_one.assert_not_called()
+
+    async def test_index_reuse_and_expiry(self):
+        reader = AsyncMock()
+        reader.get_chat.side_effect = lambda chat:NS(id=chat)
+        db = MagicMock()
+        with patch.object(inv,"sync") as sync:
+            await inv.check(reader,db,-1001,self.plan,[self.row],AsyncMock())
+            await inv.check(reader,db,-1001,self.plan,[self.row],AsyncMock())
+            self.assertEqual(sync.await_count,3)
+            self.assertEqual(db.find.call_count,2)
+            with patch.object(inv,"REFRESH_SECONDS",0):
+                await inv.check(reader,db,-1001,self.plan,[self.row],AsyncMock())
+            self.assertEqual(sync.await_count,6)
+            self.assertEqual(db.create_index.call_count,2)
+
+    def test_immediate_record(self):
+        db = MagicMock()
+        inv.remember(db,-1001,22,self.plan,self.row)
+        data = db.update_one.call_args.args[1]["$set"]
+        self.assertEqual((data["title"],data["year"],data["size"]),("example","2026",899999999))

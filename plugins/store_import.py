@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from helpers import store_inventory, store_search, store_daily as daily
+from helpers import store_titles, store_inventory, store_search, store_daily as daily
 from helpers.store_monitor import check
 from helpers.store_auto import ready_files
 from helpers.store_order import activate, enqueue, pending
@@ -22,9 +22,34 @@ DEST = "moviesstorebotmg"
 SOURCES = os.getenv("STORE_SOURCES", "IrisFileStore122Bot").split(",")
 jobs = Database.mergebot.store_jobs
 ledger = Database.mergebot.store_ledger
+inventory_db = Database.mergebot.store_inventory
 lock = asyncio.Lock()
 search_lock = asyncio.Lock()
-commands = ["storedaily", "storesearch", "storefiles", "storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
+delivery_ready = asyncio.Event()
+list_ready = asyncio.Event()
+
+
+def interval(config):
+    return config.get("gap",1) if time.time() < config.get("slow_until",0) else 1
+
+
+async def defer_store(exc):
+    now = time.time()
+    gap = min(30,max(4,interval(await auto_config())*2))
+    until = now + max(1,int(exc.value)) + 2
+    await asyncio.to_thread(jobs.update_one, {"_id":"autodelivery"},
+        {"$max":{"cooldown":until,"slow_until":until+1800},
+         "$set":{"gap":gap,"progress":f"FloodWait {exc.value}s · next gap {gap}s","at":now}},upsert=True)
+
+
+async def wake_or_timeout(event, seconds):
+    try:
+        await asyncio.wait_for(event.wait(),timeout=seconds)
+    except asyncio.TimeoutError:
+        pass
+    event.clear()
+
+commands = ["storelist", "storedaily", "storesearch", "storefiles", "storeauto", "storequeue", "storenext", "storehelp", "storelatest", "storemonitor", "storeids", "storewatch", "storechannel", "storeseries", "storeplan", "storescan", "storepublish", "storepause", "storeresume",
             "storestop", "storestatus", "storeretry"]
 
 
@@ -115,7 +140,7 @@ async def channel_records(reader, dest, plan, rows, client):
                 data.update(error=note,alert=time.time())
         await asyncio.to_thread(jobs.update_one,key,{"$set":data},upsert=True)
 
-    return await store_inventory.check(reader, Database.mergebot.store_inventory,
+    return await store_inventory.check(reader, inventory_db,
                                        dest.id, plan, rows, report)
 
 
@@ -143,7 +168,7 @@ async def publish(reader, job, client=None):
             raise ValueError("Source changed. Scan again")
         if job.get("automatic"):
             config = await auto_config()
-            if not config.get("enabled"):
+            if not config.get("enabled") or config.get("cooldown",0)>time.time():
                 return
             if (dest.id != config["destination"] or item["chat"] not in config["sources"]
                     or msg.outgoing or not msg.from_user or msg.from_user.id != item["chat"]):
@@ -162,13 +187,21 @@ async def publish(reader, job, client=None):
             post = await reader.forward_messages(dest.id, item["chat"], item["mid"])
         except FloodWait as exc:
             await asyncio.to_thread(ledger.delete_one, key)
-            await asyncio.sleep(exc.value)
-            raise ValueError("Flood wait finished. Use /storeretry")
+            await defer_store(exc)
+            if job.get("automatic"):
+                return
+            raise ValueError("Flood wait. Retry after cooldown.")
         await asyncio.to_thread(ledger.update_one, key, {"$set": {"state": "sent", "post": post.id}})
+        try:
+            await asyncio.to_thread(store_inventory.remember,inventory_db,dest.id,post.id,plan,item)
+        except Exception:
+            store_inventory._last = None
+            raise
         existing.append(item)
         sent += 1
         await progress(f"Sent {sent} · skipped {skipped}")
-        await asyncio.sleep(1)
+        if index+1 < len(job["picks"]):
+            await asyncio.sleep(interval(config) if job.get("automatic") else 1)
     await progress(f"Sent {sent} · skipped {len(job['picks'])-sent}")
     await set_state("done")
 
@@ -219,7 +252,7 @@ async def auto_tick(client):
         return
     async with lock:
         settings = await auto_config()
-        if not settings.get("enabled"):
+        if not settings.get("enabled") or settings.get("cooldown",0)>time.time():
             return
         reader = getattr(client, "history_reader", None)
         if not reader:
@@ -295,6 +328,8 @@ async def auto_worker(client):
     while True:
         try:
             await auto_tick(client)
+        except FloodWait as exc:
+            await defer_store(exc)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -303,7 +338,7 @@ async def auto_worker(client):
                 await auto_status("Check source/session/ledger: " + type(exc).__name__)
             except Exception:
                 logging.warning("Unable to save automatic delivery status")
-        await asyncio.sleep(60)
+        await wake_or_timeout(delivery_ready,10)
 
 
 async def daily_note(note, **fields):
@@ -329,6 +364,7 @@ async def daily_command(client, m, args):
                             {"$addToSet":{"sources":peer.id}})
     await daily_note("Ready", enabled=True, peer=peer.id, account=config["account"],
                      destination=config["destination"], refresh_retry=0)
+    list_ready.set()
     return await m.reply_text(f"Daily search enabled. Selected files will be queued for @{DEST}.")
 
 
@@ -337,6 +373,8 @@ async def daily_tick(client):
     if not state.get("enabled"):
         return
     config = await auto_config()
+    if config.get("cooldown",0)>time.time():
+        return
     if not config.get("enabled"):
         return await daily_note("Waiting for /storeauto on")
     if (state["peer"] not in config["sources"] or config["account"] != state["account"]
@@ -345,45 +383,63 @@ async def daily_tick(client):
     today = daily.datetime.now(daily.IST).date()
     if search_lock.locked() or state.get("retry",0) > time.time():
         return
+    if lock.locked():
+        return
     if await asyncio.to_thread(jobs.find_one, {"queued":True}):
         return await daily_note("Waiting for delivery queue")
     active = await asyncio.to_thread(jobs.find_one, {"_id":"active"})
     if active and active["state"] not in ("done","stopped"):
         return await daily_note("Waiting for active batch")
-    fresh = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}})
-    incomplete = state.get("date") != today.isoformat() or state.get("run")
-    if incomplete or (not fresh and state.get("archive",today.year-1) >= 1900):
-        if state.get("refresh_retry",0) <= time.time():
-            await daily_note("Refreshing movie lists")
-            try:
-                await asyncio.to_thread(daily.refresh, jobs, today, state)
-            except Exception as exc:
-                return await daily_note("List refresh failed", refresh_error=daily.error_label(exc),
-                                        refresh_retry=time.time()+900)
-            state = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
-            if not state.get("enabled"):
-                return
-        if state.get("refresh_error"):
-            # Only start Malayalam while other months are outstanding.
-            first = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}},sort=daily.ORDER)
-            if not first or first["year"] != state.get("list_year") or first["priority"] != 0:
-                return
+    manual = state.get("owner_list")
+    if not manual:
+        fresh = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}})
+        incomplete = state.get("date") != today.isoformat() or state.get("run")
+        if incomplete or (not fresh and state.get("archive",today.year-1) >= 1900):
+            if state.get("refresh_retry",0) <= time.time():
+                await daily_note("Refreshing movie lists")
+                try:
+                    await asyncio.to_thread(daily.refresh, jobs, today, state)
+                except Exception as exc:
+                    return await daily_note("List refresh failed", refresh_error=daily.error_label(exc),
+                                            refresh_retry=time.time()+900)
+                state = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
+                if not state.get("enabled"):
+                    return
+            if state.get("refresh_error"):
+                # Only start Malayalam while other months are outstanding.
+                first = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}},sort=daily.ORDER)
+                if not first or first["year"] != state.get("list_year") or first["priority"] != 0:
+                    return
     reader = getattr(client,"history_reader",None)
     if not reader:
         return await daily_note("User session unavailable")
     async with search_lock:
         async def report(note):
             current = await asyncio.to_thread(jobs.find_one, daily.STATE)
-            if (not current or not current.get("enabled") or current["peer"] != state["peer"]
+            if (not current or not current.get("enabled") or current.get("owner_list") != manual or current["peer"] != state["peer"]
                     or not (await auto_config()).get("enabled")):
                 raise InterruptedError()
             await daily_note(note)
 
-        await report("Checking movie queue")
-        movie = await asyncio.to_thread(daily.take, jobs, time.time())
+        try:
+            await report("Checking movie queue")
+        except InterruptedError:
+            return
+        movie = store_titles.current(state) if manual else await asyncio.to_thread(daily.take, jobs, time.time())
+        if manual and not movie:
+            await daily_note("Owner list completed",enabled=False)
+            return await client.send_message(int(Config.OWNER),"Owner list completed. Daily search stopped.")
+        async def finish(count):
+            if manual:
+                await asyncio.to_thread(store_titles.advance,jobs,movie)
+            else:
+                await asyncio.to_thread(daily.finish,jobs,movie,count,time.time())
+        retry = "Moving to next title." if manual else "Retry in 7 days."
         if not movie:
             return await daily_note("First pass complete or waiting for a reserved search")
-        plan = store_search.request(["movie",movie["original"],str(movie["year"]),movie["name"]])
+        plan = store_search.request([movie.get("kind","movie"),movie["original"],str(movie["year"]),movie["name"]])
+        if manual:
+            plan["query"] = movie["name"]
         async def progress_movie(note):
             await report(movie["original"] + " · " + plan["title"] + " · " + note)
         async def alert(text):
@@ -396,10 +452,10 @@ async def daily_tick(client):
         try:
             await progress_movie("Searching")
             await asyncio.wait_for(store_search.search(reader,plan,progress_movie,
-                                   expected=(state["peer"],state["account"]), missing=missing), 900)
+                                   expected=(state["peer"],state["account"]), missing=missing, gap=interval(config)), 900)
             old = await asyncio.to_thread(lambda:list(ledger.find({"title":plan["title"]})))
             if not plan["rows"] and not missing_files:
-                await alert("No eligible file. Retry in 7 days.")
+                await alert("No eligible file. "+retry)
             if plan["rows"]:
                 dest = await destination_chat(reader)
                 existing = await channel_records(reader,dest,plan,plan["rows"],client)
@@ -408,30 +464,39 @@ async def daily_tick(client):
             await progress_movie("Checking selection")
             if plan["rows"]:
                 await asyncio.to_thread(enqueue,jobs,plan)
-            await asyncio.to_thread(daily.finish,jobs,movie,len(plan["rows"]),time.time())
+                delivery_ready.set()
+            await finish(len(plan["rows"]))
             await progress_movie(f"{len(plan['rows'])} queued")
         except InterruptedError:
             return
         except FloodWait as exc:
-            await daily_note("Telegram rate limit", retry=time.time()+exc.value+5)
+            await defer_store(exc)
+            await daily_note("Telegram rate limit",retry=time.time()+exc.value+2)
         except ValueError as exc:
             if str(exc).startswith(("Access prompt", "Unexpected source")):
                 await daily_note("Check ProSearch chat and resume with /storedaily on", enabled=False)
-                await asyncio.to_thread(jobs.update_one, {"_id":movie["_id"]}, {"$set":{"due":0}})
+                if not manual:
+                    await asyncio.to_thread(jobs.update_one, {"_id":movie["_id"]}, {"$set":{"due":0}})
                 await alert("Daily search paused. Check @ProSearchM11Bot for join or verification. After completing it use /storedaily on.")
             else:
-                await asyncio.to_thread(daily.finish,jobs,movie,0,time.time())
-                await alert("No usable result. Retry in 7 days. " + str(exc)[:120])
-                await progress_movie("No usable result. Retry in 7 days")
+                await finish(0)
+                await alert("No usable result. "+retry+" "+str(exc)[:120])
+                await progress_movie("No usable result. "+retry)
         except asyncio.TimeoutError:
-            await asyncio.to_thread(daily.finish,jobs,movie,0,time.time())
-            await alert("Search timeout. Retry in 7 days.")
+            await finish(0)
+            await alert("Search timeout. "+retry)
 
 
 async def daily_worker(client):
     while True:
+        delay = 10
         try:
             await daily_tick(client)
+            state = await asyncio.to_thread(jobs.find_one,daily.STATE) or {}
+            if state.get("enabled"):
+                config = await auto_config()
+                if config.get("enabled"):
+                    delay = max(interval(config),max(state.get("retry",0),config.get("cooldown",0))-time.time())
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -440,7 +505,7 @@ async def daily_worker(client):
                 await daily_note("Check session and database · "+type(exc).__name__, retry=time.time()+900)
             except Exception:
                 logging.warning("Daily status unavailable")
-        await asyncio.sleep(180)
+        await wake_or_timeout(list_ready,delay)
 
 
 async def search_command(client, m, args):
@@ -461,14 +526,18 @@ async def search_command(client, m, args):
         await report("Searching @ProSearchM11Bot")
         await m.reply_text("Searching @ProSearchM11Bot. See /storestatus for progress.")
         try:
-            await asyncio.wait_for(store_search.search(reader, plan, report), 900)
+            await asyncio.wait_for(store_search.search(reader, plan, report, gap=interval(await auto_config())), 900)
             old = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
             plan["rows"] = select(plan, old)
             if plan["rows"]:
                 await asyncio.to_thread(enqueue, jobs, plan)
+                delivery_ready.set()
                 note = f"{len(plan['rows'])} queued. See /storequeue or /storenext."
             else:
                 note = "No eligible new files"
+        except FloodWait as exc:
+            await defer_store(exc)
+            note = "Telegram cooldown. Check /storestatus."
         except Exception as exc:
             note = "Search stopped · " + type(exc).__name__ + ". Check ProSearch chat before retrying."
             if isinstance(exc, ValueError) and str(exc).startswith("Access prompt"):
@@ -480,9 +549,27 @@ async def search_command(client, m, args):
 async def run(client, m):
     cmd, *args = m.command
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
+    if cmd == "storelist":
+        if search_lock.locked():
+            return await m.reply_text("Search in progress. /storedaily off then retry after it stops.")
+        async with search_lock:
+            if args == ["catalogue"] and not m.document:
+                await asyncio.to_thread(jobs.update_one,daily.STATE,
+                    {"$unset":{"owner_list":"","names":"","position":"","list_lang":""},
+                     "$set":{"enabled":False,"progress":"Catalogue selected"}})
+                return await m.reply_text("Catalogue mode selected. /storedaily on to start.")
+            try:
+                titles,lang,year = await store_titles.upload(m)
+            except ValueError as exc:
+                return await m.reply_text(str(exc)[:200],parse_mode=enums.ParseMode.DISABLED)
+            await asyncio.to_thread(store_titles.install,jobs,titles,lang,year)
+            return await m.reply_text(f"{len(titles)} titles · {lang} {year}. Only this list will be searched. "
+                "Existing deliveries stay queued. /storedaily on to begin.")
     if cmd == "storedaily":
         return await daily_command(client, m, args)
     if cmd == "storesearch":
+        if (await auto_config()).get("cooldown",0)>time.time():
+            return await m.reply_text("Telegram cooldown active. Check /storestatus.")
         return await search_command(client, m, args)
     if cmd == "storefiles":
         if args not in (["on"], ["off"]):
@@ -499,6 +586,7 @@ async def run(client, m):
         return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
+            "/storelist ml 2026 — paste names or caption TXT. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
             "/storedaily on or off — daily movie searches and delivery\n"
             "/storesearch movie ml 2026 Dridam — query ProSearch and queue matches\n"
             "/storefiles on or off — read website file lists\n"
@@ -570,14 +658,20 @@ async def run(client, m):
         status += f"\nChannels · {inventory.get('progress','idle')}{age(inventory)}"
         d = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
         status += f"\nDaily {'on' if d.get('enabled') else 'off'} · {d.get('progress','idle')}{age(d)}"
-        status += f"\nList {d.get('list_year','—')} · {d.get('date','—')} · {d.get('count',0)} movies · {d.get('refresh_error','')}"
-        if d.get("refresh_error"):
-            status += f"\nList retry in {max(0,int(d.get('refresh_retry',0)-time.time()))}s + worker interval"
+        if d.get("owner_list"):
+            status += f"\nOwner list · {d['list_lang']} {d['list_year']} · {d['position']}/{len(d['names'])} checked"
+        else:
+            status += f"\nList {d.get('list_year','—')} · {d.get('date','—')} · {d.get('count',0)} movies · {d.get('refresh_error','')}"
+            if d.get("refresh_error"):
+                status += f"\nList retry in {max(0,int(d.get('refresh_retry',0)-time.time()))}s + worker interval"
         search = await asyncio.to_thread(jobs.find_one, {"_id":"search"}) or {}
         status += f"\nProSearch · {search.get('progress','idle')}{age(search)}"
         web = await asyncio.to_thread(jobs.find_one, {"_id":"webfiles"}) or {}
         status += f"\nFile lists {'on' if web.get('enabled') else 'off'} · {web.get('progress','idle')}{age(web)}"
         auto = await auto_config()
+        status += f"\nSearch gap · {interval(auto)}s"
+        if auto.get("cooldown",0)>time.time():
+            status += f"\nFloodWait · {int(auto['cooldown']-time.time())+1}s remaining"
         status += f"\nAuto {'on' if auto.get('enabled') else 'off'} · {auto.get('progress','idle')}{age(auto)}"
         count = await asyncio.to_thread(jobs.count_documents, {"queued":True})
         status += f"\nWaiting: {count} · /storequeue"
@@ -642,6 +736,7 @@ async def run(client, m):
                 return await m.reply_text("No eligible rows")
             plan["rows"] = picks
             await asyncio.to_thread(enqueue, jobs, plan, url, year, args == ["new"])
+            delivery_ready.set()
             if cmd == "storequeue" or (job and job["state"] not in ("done","stopped")):
                 return await m.reply_text("Queued. /storequeue shows the order. /storenext starts when idle.")
         if cmd in ("storeplan","storenext"):
