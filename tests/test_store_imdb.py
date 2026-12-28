@@ -37,3 +37,21 @@ class Reports(unittest.IsolatedAsyncioTestCase):
         with patch.object(im,'report',return_value=([object()],2)):
             await im.tick(db,client,42,dict(token='a',year=2026))
         self.assertIn("100%",client.send_message.return_value.edit_text.await_args.args[0])
+
+    def test_gzip_streams_with_progress(self):
+        import gzip
+        import io
+        def stream(row):
+            data = gzip.compress(b"tconst\tfields\n" + row)
+            response = io.BytesIO(data)
+            response.headers = {"Content-Length":str(len(data))}
+            return response
+        events = []
+        with patch.object(im, "urlopen", side_effect=[
+            stream(b"tt1\tmovie\tExample\tExample\t0\t2026\t-\t90\tAnimation\n"),
+            stream(b"tt1\t8.1\t10\n")
+        ]):
+            docs,count = im.report(2026,events.append)
+        self.assertEqual(count,1)
+        self.assertIn(b"Example (2026)",docs[0].read())
+        self.assertTrue(any("ratings" in text for text in events))
