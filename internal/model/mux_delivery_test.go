@@ -12,7 +12,7 @@ import (
 
 func TestMuxDelivery(t *testing.T) {
 	const name = "@Cine_budd_y.Rang.De.Basanti.2006.HIN.720p.BluRay.x265.mkv"
-	const expected = name + "\n\n(Malayalam subtitle ✅)"
+	const expected = name + "\n\n(Malayalam subtitle ✅)\n\n" + channelInvite
 	const previous = "<i>search name</i>\nFile Size: 1 GB\nDeletion warning"
 	for _, kind := range []string{FileTypeDocument, FileTypeVideo} {
 		t.Run(kind, func(t *testing.T) {
