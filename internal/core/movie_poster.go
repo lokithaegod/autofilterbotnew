@@ -78,6 +78,10 @@ func sendMoviePoster(bot *gotgbot.Bot, m *gotgbot.Message) error {
 		_, err := m.Reply(bot, "Please resend the poster with a short English title like “Movie Name : The Chaser (2008)” in the caption.", nil)
 		return err
 	}
-	_, err := bot.CopyMessage(m.Chat.Id, m.Chat.Id, m.MessageId, &gotgbot.CopyMessageOpts{ReplyMarkup: posterKeyboard(bot.Username, token)})
+	keyboard := posterKeyboard(bot.Username, token)
+	keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, []gotgbot.InlineKeyboardButton{{
+		Text: "📢 Publish to Both", Style: "primary", CallbackData: posterPublishAction,
+	}})
+	_, err := bot.CopyMessage(m.Chat.Id, m.Chat.Id, m.MessageId, &gotgbot.CopyMessageOpts{ReplyMarkup: keyboard})
 	return err
 }
