@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/functions"
-	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/Jisin0/autofilterbot/pkg/callbackdata"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -90,27 +89,14 @@ func sendResultPage(bot *gotgbot.Bot, ctx *ext.Context, callbackData, token stri
 		messageId int64
 	}, 0, len(pageFiles))
 
-	var (
-		warn    string
-		delTime = _app.Config.GetFileAutoDelete()
-	)
-	if delTime != 0 {
-		warn = fmt.Sprintf("<blockquote><b><i>⚠️ 𝖳𝗁𝗂𝗌 𝖥𝗂𝗅𝖾 𝖶𝗂𝗅𝗅 𝖻𝖾 𝖠𝗎𝗍𝗈𝗆𝖺𝗍𝗂𝖼𝖺𝗅𝗅𝗒 𝖣𝖾𝗅𝖾𝗍𝖾𝖽 𝗂𝗇 %d 𝖬𝗂𝗇𝗎𝗍𝖾𝗌. 𝖥𝗈𝗋𝗐𝖺𝗋𝖽 𝗂𝗍 𝗍𝗈 𝖠𝗇𝗈𝗍𝗁𝖾𝗋 𝖢𝗁𝖺𝗍 𝗈𝗋 𝖲𝖺𝗏𝖾𝖽 𝖬𝖾𝗌𝗌𝖺𝗀𝖾𝗌.</i></b></blockquote>", delTime)
-	}
+	delTime := _app.Config.GetFileAutoDelete()
 
 	for _, f := range pageFiles {
 		current, err := _app.DB.GetFile(f.UniqueId)
 		if err != nil {
 			continue
 		}
-		msg, err := current.Send(bot, userID, &model.SendFileOpts{
-			Caption: _app.FormatText(ctx, _app.Config.GetFileCaption(), map[string]any{
-				"file_size": functions.FileSizeToString(f.FileSize),
-				"file_name": f.FileName,
-				"warn":      warn,
-			}),
-			Keyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}}},
-		})
+		msg, err := current.Send(bot, userID, deliveryOptions(ctx, current, delTime, [][]gotgbot.InlineKeyboardButton{{{Text: "🗑️ ᴅᴇʟᴇᴛᴇ ғɪʟᴇ 🗑️", CallbackData: "close"}}}))
 		if err != nil {
 			if c != nil && c.Message != nil && !strings.HasPrefix(c.Data, legacyDownloadPrefix) && functions.IsChatNotFoundErr(err) { // user has not started bot or blocked
 				// redirect to dm for a retry msg

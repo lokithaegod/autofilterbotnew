@@ -11,7 +11,10 @@ import (
 )
 
 func TestChannelInviteDelivery(t *testing.T) {
-	const line = `🎬 കൂടുതൽ സിനിമകൾക്കും സീരീസുകൾക്കുമായി <a href="https://t.me/Cine_budd_y">നമ്മുടെ ചാനലിൽ ജോയിൻ ചെയ്യൂ</a>`
+	const line = `🎬 കൂടുതൽ സിനിമകൾക്കും സീരീസുകൾക്കുമായി നമ്മുടെ ചാനലുകളിൽ ജോയിൻ ചെയ്യൂ 👇
+
+⚜️ <b>Join <a href="https://t.me/Cine_budd_y">@Cine_budd_y</a></b>
+⚜️ <b>Join <a href="https://t.me/cinebuddy2nd">@cinebuddy2nd</a></b>`
 	const body = "<i>Aindham Vedham S01 E01.mkv</i>\n\n<b>📂 File Size</b>: <code>444.72 MB</code>"
 	for _, warn := range []string{"<blockquote>⚠️ Delete in 5 minutes</blockquote>", "<blockquote><b><i>⚠️ Delete in 5 minutes</i></b></blockquote>", ""} {
 		want := body + "\n\n" + line
