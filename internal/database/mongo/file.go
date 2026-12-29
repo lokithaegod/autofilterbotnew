@@ -15,6 +15,7 @@ import (
 )
 
 func (c *Client) SaveFile(f *model.File) error {
+	defer c.catalogRevision.Add(1)
 	if f.ChatId == model.PremiumChannelID {
 		return c.savePremiumFile(f)
 	}
@@ -76,6 +77,7 @@ func captionUpdate(filename, caption string) bson.M {
 
 // SetFileCaptionForMedia refreshes source metadata on existing rows only.
 func (c *Client) SetFileCaptionForMedia(id, filename string, size int64, caption string) (int, error) {
+	defer c.catalogRevision.Add(1)
 	identities := bson.A{bson.M{"_id": id}}
 	if filename != "" && size > 0 {
 		identities = append(identities, bson.M{
@@ -115,6 +117,7 @@ func (c *Client) GetFile(fileId string) (*model.File, error) {
 }
 
 func (c *Client) DeleteFile(fileId string) (int64, error) {
+	defer c.catalogRevision.Add(1)
 	result, err := c.fileCollection.DeleteMany(c.ctx, idFilter(fileId))
 	return result.DeletedCount, err
 }

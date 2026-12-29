@@ -13,6 +13,7 @@ import (
 // TamilDubCaptionTags is a separate classification overlay, not a file
 // collection. No existing movie, file ID or Malayalam caption is changed.
 func (c *Client) SetTamilDubCaptionTag(id string,enabled bool)error{
+	defer c.catalogRevision.Add(1)
  if id==""{return mongo.ErrNoDocuments}
  ctx,cancel:=context.WithTimeout(context.Background(),8*time.Second)
  defer cancel()
@@ -48,6 +49,7 @@ func (c *Client) FindTamilDubCaptionTags(ids []string)(map[string]bool,error){
 // Match the original indexed movie by exact file size and either original or
 // historically sanitized filename, as with Malayalam caption tags.
 func (c *Client) SetTamilDubCaptionTagForMedia(uniqueID,filename string,size int64,enabled bool)(int,error){
+	defer c.catalogRevision.Add(1)
  if uniqueID==""{return 0,mongo.ErrNoDocuments}
  linked:=map[string]bool{uniqueID:true}
  if filename!=""&&size>0{

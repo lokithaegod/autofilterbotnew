@@ -121,8 +121,8 @@ func (o *Operation) run(ctx context.Context) {
 		return
 	}
 
-	defer c.Disconnect()
-	err = indexLogin.login(ctx, time.Now, func() error { return c.LoginBot(o.bot.Token) })
+	defer c.Stop()
+	err = indexLogin.login(ctx, time.Now, func() error { return safeLogin(func() error { return c.LoginBot(o.bot.Token) }) })
 	if err != nil {
 		var cooldown loginCooldown
 		if errors.As(err, &cooldown) {

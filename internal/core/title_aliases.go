@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
@@ -53,11 +54,25 @@ func searchMovieTitles(title string, lookup aliasLookup, regular, premium func(s
 		return titlePages{}, err
 	}
 	for _, candidate := range candidates {
+		// Both lookups use the same resolved title and deadline. Finish both
+		// before advancing to another alias or changing the query.
+		var muxed []autofilter.Files
+		var premiumErr error
+		done := make(chan struct{})
+		go func(title string) {
+			defer close(done)
+			defer func() {
+				if recover() != nil {
+					premiumErr = errors.New("premium search worker failed")
+				}
+			}()
+			muxed, premiumErr = premium(title)
+		}(candidate)
 		files, err := regular(candidate)
+		<-done
 		if err != nil {
 			return titlePages{}, err
 		}
-		muxed, premiumErr := premium(candidate)
 		if len(files) > 0 || len(muxed) > 0 || premiumErr != nil {
 			return titlePages{title: candidate, regular: files, premium: muxed, premiumErr: premiumErr}, nil
 		}

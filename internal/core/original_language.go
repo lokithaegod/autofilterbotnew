@@ -62,42 +62,65 @@ type cachedOriginalLanguage struct {
 	expires time.Time
 }
 
-var originalLanguages = struct {
+type originalLanguageCache struct {
 	sync.Mutex
-	values map[originalTitle]cachedOriginalLanguage
-}{values: make(map[originalTitle]cachedOriginalLanguage)}
+	values  map[originalTitle]cachedOriginalLanguage
+	pending map[originalTitle]bool
+}
+
+var originalLanguages = originalLanguageCache{
+	values:  make(map[originalTitle]cachedOriginalLanguage),
+	pending: make(map[originalTitle]bool),
+}
 
 func originalLanguageForSearch(ctx context.Context, search movieSearch, pages []autofilter.Files) string {
-	key := originalTitleFromSearch(search, pages)
-	if key.title == "" {
+	return originalLanguages.lookup(ctx, originalTitleFromSearch(search, pages), func(ctx context.Context, key originalTitle) string {
+		if key.series {
+			return tvOriginalLanguage(ctx, key)
+		}
+		return filmOriginalLanguage(ctx, key)
+	})
+}
+
+// Cold searches use the existing neutral audio grouping. Only a later search
+// can use the new metadata, so already-issued pagination buttons stay stable.
+func (c *originalLanguageCache) lookup(ctx context.Context, key originalTitle, resolve func(context.Context, originalTitle) string) string {
+	if key.title == "" || ctx.Err() != nil {
 		return ""
 	}
-	now := time.Now()
-	originalLanguages.Lock()
-	cached, hit := originalLanguages.values[key]
-	originalLanguages.Unlock()
-	if hit && now.Before(cached.expires) {
+	c.Lock()
+	defer c.Unlock()
+	if cached, ok := c.values[key]; ok && time.Now().Before(cached.expires) {
 		return cached.code
 	}
-	lookup, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	var code string
-	if key.series {
-		code = tvOriginalLanguage(lookup, key)
-	} else {
-		code = filmOriginalLanguage(lookup, key)
+	if c.pending[key] || len(c.pending) >= 6 {
+		return ""
 	}
-	ttl := 24 * time.Hour
-	if code == "" {
-		ttl = 5 * time.Minute
-	}
-	originalLanguages.Lock()
-	if len(originalLanguages.values) >= 256 {
-		clear(originalLanguages.values)
-	}
-	originalLanguages.values[key] = cachedOriginalLanguage{code, time.Now().Add(ttl)}
-	originalLanguages.Unlock()
-	return code
+	c.pending[key] = true
+	go func() {
+		lookup, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		defer func() {
+			if recover() != nil {
+				c.Lock()
+				delete(c.pending, key)
+				c.Unlock()
+			}
+		}()
+		code := resolve(lookup, key)
+		ttl := 24 * time.Hour
+		if code == "" {
+			ttl = 5 * time.Minute
+		}
+		c.Lock()
+		defer c.Unlock()
+		delete(c.pending, key)
+		if len(c.values) >= 256 {
+			clear(c.values)
+		}
+		c.values[key] = cachedOriginalLanguage{code, time.Now().Add(ttl)}
+	}()
+	return ""
 }
 
 func readLanguageMetadata(ctx context.Context, endpoint string, query url.Values, out any) bool {

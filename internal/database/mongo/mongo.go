@@ -3,6 +3,7 @@ package mongo
 
 import (
 	"context"
+	"sync/atomic"
 	"fmt"
 
 	"github.com/Jisin0/autofilterbot/internal/database"
@@ -19,6 +20,7 @@ var _ database.Database = (*Client)(nil)
 
 // Client implements database.Database using mongodb
 type Client struct {
+	catalogRevision atomic.Uint64
 	// userCollections stores data about users of the bot.
 	userCollection *mongo.Collection
 	// joinRequestCollection stores join requests sent by users.
@@ -36,6 +38,9 @@ type Client struct {
 	client *mongo.Client
 	db     *mongo.Database
 }
+
+// CatalogRevision separates old and in-flight searches from subsequent writes.
+func (c *Client) CatalogRevision() uint64 { return c.catalogRevision.Load() }
 
 // NewClientOpts provides optional parameters to NewClient().
 type NewClientOpts struct {
@@ -171,6 +176,7 @@ func (c *Client) GetName() string {
 
 // UpdateStorageCollection updates the storage collection to given index.
 func (c *Client) UpdateStorageCollection(index int) error {
+	defer c.catalogRevision.Add(1)
 	return c.fileCollection.SetStorageCollection(index)
 }
 

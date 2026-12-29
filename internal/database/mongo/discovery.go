@@ -79,7 +79,9 @@ func (c *Client) LogSearch(query string) error {
  query=strings.TrimSpace(strings.ToLower(query))
  if query==""||len(query)>120 {return nil}
  // Aggregate counts only; no user IDs or private search histories are stored.
- _,err:=c.db.Collection("SearchMetrics").UpdateOne(c.ctx,bson.M{"_id":query},
+ ctx,cancel:=context.WithTimeout(c.ctx,3*time.Second)
+ defer cancel()
+ _,err:=c.db.Collection("SearchMetrics").UpdateOne(ctx,bson.M{"_id":query},
  bson.M{"$inc":bson.M{"count":1},"$set":bson.M{"updated_at":time.Now()}},options.Update().SetUpsert(true))
  return err
 }

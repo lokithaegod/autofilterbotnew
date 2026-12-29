@@ -16,24 +16,75 @@ import (
 
 var participantSession struct {
 	sync.Mutex
+	connecting chan struct{}
 	client     *telegram.Client
 	retryAfter time.Time
 }
 
 func participantClient(ctx context.Context, botToken string) (*telegram.Client, error) {
-	participantSession.Lock()
-	defer participantSession.Unlock()
-	if client := participantSession.client; client != nil && client.IsConnected() {
-		return client, nil
+	// Only one login attempt may run. Other callers can still time out
+	// without waiting on the connection or creating a second client.
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		participantSession.Lock()
+		if ready := participantSession.connecting; ready != nil {
+			participantSession.Unlock()
+			select {
+			case <-ready:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		old := participantSession.client
+		if old != nil && old.IsConnected() {
+			participantSession.Unlock()
+			return old, nil
+		}
+		if time.Now().Before(participantSession.retryAfter) {
+			participantSession.Unlock()
+			return nil, fmt.Errorf("direct Telegram login is cooling down")
+		}
+		participantSession.client = nil
+		participantSession.connecting = make(chan struct{})
+		participantSession.Unlock()
+		go openParticipantSession(old, botToken)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if time.Now().Before(participantSession.retryAfter) {
-		return nil, fmt.Errorf("direct Telegram login is cooling down")
-	}
-	participantSession.retryAfter = time.Now().Add(time.Minute)
+}
 
+// A slow login must not hold a request past its deadline. Give the shared
+// connection its own budget so another caller can reuse a successful login.
+func openParticipantSession(old *telegram.Client, botToken string) {
+	var client *telegram.Client
+	var err error
+	defer func() {
+		if recover() != nil {
+			client, err = nil, errors.New("direct Telegram setup failed")
+		}
+		participantSession.Lock()
+		defer participantSession.Unlock()
+		participantSession.client = client
+		participantSession.retryAfter = time.Time{}
+		if err != nil {
+			participantSession.retryAfter = time.Now().Add(time.Minute)
+			if cooldown, ok := err.(loginCooldown); ok && cooldown.until.After(participantSession.retryAfter) {
+				participantSession.retryAfter = cooldown.until
+			}
+		}
+		close(participantSession.connecting)
+		participantSession.connecting = nil
+	}()
+	if old != nil {
+		_ = old.Stop()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client, err = newParticipantClient(ctx, botToken)
+}
+
+func newParticipantClient(ctx context.Context, botToken string) (*telegram.Client, error) {
 	appID, appHash := DefaultAppID, DefaultAppHash
 	if id, err := strconv.ParseInt(os.Getenv("APP_ID"), 10, 32); err == nil && os.Getenv("APP_HASH") != "" {
 		appID, appHash = int(id), os.Getenv("APP_HASH")
@@ -45,18 +96,12 @@ func participantClient(ctx context.Context, botToken string) (*telegram.Client, 
 	if err != nil {
 		return nil, fmt.Errorf("could not initialize the direct Telegram client")
 	}
-	if err := indexLogin.login(ctx, time.Now, func() error { return client.LoginBot(botToken) }); err != nil {
-		_ = client.Disconnect()
-		if cooldown, ok := err.(loginCooldown); ok {
-			participantSession.retryAfter = cooldown.until
-			return nil, cooldown
-		}
-		return nil, fmt.Errorf("direct Telegram login failed")
+	err = connectParticipant(ctx, func() error {
+		return indexLogin.login(ctx, time.Now, func() error { return client.LoginBot(botToken) })
+	}, client.Stop)
+	if err != nil {
+		return nil, err
 	}
-	if old := participantSession.client; old != nil {
-		_ = old.Disconnect()
-	}
-	participantSession.client = client
 	return client, nil
 }
 

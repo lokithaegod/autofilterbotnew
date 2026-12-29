@@ -33,11 +33,12 @@ func RefreshChannelCaptions(ctx context.Context, botToken string, channelID int6
   if parsed,err:=strconv.Atoi(val);err==nil && os.Getenv("APP_HASH")!="" {appID=parsed;appHash=os.Getenv("APP_HASH")}
  }
  client,err:=telegram.NewClient(telegram.ClientConfig{
-  AppID:int32(appID),AppHash:appHash,NoUpdates:true,MemorySession:true,
+  DataCenter:5,AppID:int32(appID),AppHash:appHash,NoUpdates:true,MemorySession:true,
   LogLevel:telegram.LogError,DisableCache:true,
  })
  if err!=nil{return result,err}
- if err=client.LoginBot(botToken);err!=nil{return result,err}
+ defer client.Stop()
+ if err=indexLogin.login(ctx,time.Now,func() error {return safeLogin(func() error {return client.LoginBot(botToken)})});err!=nil{return result,err}
  if _,err=client.GetMe();err!=nil{return result,err}
  channel,err:=getChat(client,channelID)
  if err!=nil{return result,fmt.Errorf("channel access failed: %w",err)}
