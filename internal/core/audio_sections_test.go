@@ -191,3 +191,52 @@ func TestSuperbadReleaseTags(t *testing.T) {
 		t.Fatal(ids)
 	}
 }
+
+func TestTenDaysVisibleDuplicate(t *testing.T) {
+	const title = "How To Lose A Guy In 10 Days (2003)"
+	first := testDirectFile("a", title+".mkv")
+	first.FileSize = 750*1048576 + 440402
+	second := testDirectFile("b", "How.To.Lose.A.Guy.In.10.Days.2003.mkv")
+	second.FileSize = first.FileSize + 1750
+	cfg := &config.Config{}
+	input := []autofilter.Files{{first}, {second}}
+	label := func(i int) string { return input[i].Process(1, "ExampleBot", cfg)[0][0].Text }
+	if label(0) != label(1) || !strings.Contains(label(0), "750.42 MB") {
+		t.Fatal(label(0), label(1))
+	}
+	pages := distinctRegularPages(input, 1)
+	if len(pages) != 1 || len(pages[0]) != 1 || pages[0][0].UniqueId != "a" {
+		t.Fatal("duplicate rows", len(pages))
+	}
+	for _, variant := range []string{title + ".mp4", title + ".Extended.mkv", title + ".Tamil.mkv", title + ".720p.mkv", title + ".1080p.mkv", title + ".S01E02.mkv", "How To Lose A Guy In 10 Days (2023).mkv"} {
+		other := second
+		other.FileName = variant
+		if len(distinctRegularPages([]autofilter.Files{{first, other}}, 1)) != 2 {
+			t.Fatal(variant)
+		}
+	}
+	second.FileSize += 12000
+	if len(distinctRegularPages([]autofilter.Files{{first, second}}, 1)) != 2 {
+		t.Fatal("different displayed sizes")
+	}
+}
+
+func TestIdenticalRoundedSizesKeepAmbiguousVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int64
+	}{
+		{"Movie.2003.S01E01.mkv", 750 << 20},
+		{"Movie.mkv", 750 << 20},
+		{"Movie.2003.mkv", 2 << 30},
+	} {
+		a := testDirectFile("a", tc.name)
+		a.FileSize = tc.size
+		b := a
+		b.UniqueId = "b"
+		b.FileSize += 100
+		if len(distinctRegularPages([]autofilter.Files{{a, b}}, 1)) != 2 {
+			t.Fatal(tc)
+		}
+	}
+}

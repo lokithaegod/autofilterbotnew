@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -45,8 +46,17 @@ func movieAudioKey(f autofilter.File) string {
 	return "unknown"
 }
 
-// Filter the search copy only. Compare exact bytes and full release metadata,
-// never the truncated Telegram label or rounded display size.
+// Match Telegram's two-decimal MB display. GB labels can hide differences
+// of several megabytes, so keep those and smaller non-MB files exact.
+func regularSizeBucket(bytes int64) int64 {
+	if bytes > 1<<20 && bytes <= 1<<30 {
+		return -int64(math.RoundToEven(float64(bytes) * 100 / (1 << 20)))
+	}
+	return bytes
+}
+
+// Filter only the search copy. Require matching title and release details,
+// and retain byte precision for episodes and titles without a year.
 func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files {
 	if per < 1 {
 		per = 10
@@ -56,12 +66,12 @@ func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files 
 		size        int64
 		sub         bool
 	}
-	// Most releases have unique byte sizes. Skip filename and audio parsing for them.
+	// Most releases have unique displayed sizes. Skip filename and audio parsing for them.
 	sizes := map[int64]int{}
 	for _, page := range files {
 		for _, f := range page {
 			if f.FileSize > 0 {
-				sizes[f.FileSize]++
+				sizes[regularSizeBucket(f.FileSize)]++
 			}
 		}
 	}
@@ -82,8 +92,11 @@ func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files 
 			if f.FileId != "" {
 				media[f.FileId] = true
 			}
-			if sizes[f.FileSize] > 1 {
-				name, ext := f.RegularReleaseName()
+			if size := regularSizeBucket(f.FileSize); sizes[size] > 1 {
+				name, ext, dated := f.RegularReleaseName()
+				if !dated {
+					size = f.FileSize
+				}
 				name = normalizeDuplicateName(name)
 				if name != "" {
 					audio := f.Audio
@@ -100,7 +113,7 @@ func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files 
 					f.Audio = audio
 					key := release{
 						name: name, audio: movieAudioKey(f) + ":" + strings.Join(tags, ","),
-						size: f.FileSize, sub: f.MalayalamSubTagged,
+						size: size, sub: f.MalayalamSubTagged,
 					}
 					containers := seen[key]
 					if containers == nil {
