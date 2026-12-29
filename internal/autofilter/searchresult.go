@@ -14,6 +14,8 @@ type SearchResult struct {
 	OriginalLanguage string `json:"original_language,omitempty"`
 	// AudioSections holds the audio group of each free movie page.
 	AudioSections []string `json:"audio_sections,omitempty"`
+	// Alternates keeps other regular downloads with the same visible label.
+	Alternates map[string]Files `json:"alternates,omitempty"`
 	// Files are the files fetched from the database.
 	Files        []Files `json:"files,omitempty"`
 	PremiumFiles []Files `json:"premium_files,omitempty"`

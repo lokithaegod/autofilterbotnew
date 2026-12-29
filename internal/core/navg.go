@@ -81,7 +81,18 @@ func Navigate(bot *gotgbot.Bot, ctx *ext.Context) error {
 	)
 
 	if len(r.AudioSections) == len(files) {
-		buttons = movieAudioKeyboard(r, pageIndex, bot.Username, _app.Config)
+		if len(data.Args) == 4 && data.Args[2] == "alt" {
+			offset, parseErr := strconv.Atoi(data.Args[3])
+			if parseErr == nil && c.Message != nil && c.Message.GetChat().Id == r.ChatID {
+				buttons = alternateKeyboard(r, pageIndex, offset, bot.Username, _app.Config)
+			}
+			if len(buttons) == 0 {
+				c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "No alternate downloads on this page."})
+				return nil
+			}
+		} else {
+			buttons = movieAudioKeyboard(r, pageIndex, bot.Username, _app.Config)
+		}
 	} else {
 		if !hasEpisodes(files) {
 			buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: "🎬 Movie cards", CallbackData: cardsCallback(r.UniqueId, 0)}})

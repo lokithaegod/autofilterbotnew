@@ -240,3 +240,64 @@ func TestIdenticalRoundedSizesKeepAmbiguousVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestTenDaysIdenticalButtons(t *testing.T) {
+	const title = "How To Lose A Guy In 10 Days (2003)"
+	makeMovie := func(id, suffix string, mb int64) autofilter.File {
+		f := testDirectFile(id, title+suffix)
+		f.FileSize = mb*1048576 + 440402
+		return f
+	}
+	a := makeMovie("a", ".mkv", 750)
+	b := makeMovie("b", ".mp4", 750)
+	english := makeMovie("eng", ".mkv", 772)
+	english.Audio = map[string]bool{"eng": true}
+	dual := makeMovie("dual", ".mkv", 750)
+	dual.Audio = map[string]bool{"eng": true, "hin": true}
+	cfg := &config.Config{}
+	files := distinctRegularPages([]autofilter.Files{{english, a}, {b, dual}}, 2)
+	if len(files) != 2 || len(files[1]) != 2 {
+		t.Fatal("fixture needs two different containers")
+	}
+	r := &autofilter.SearchResult{UniqueId: "ten", ChatID: 8}
+	files, r.Alternates = groupMovieButtons(files)
+	r.Files, r.AudioSections = audioPages(files, "eng", "", 3)
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cached autofilter.SearchResult
+	if err = json.Unmarshal(raw, &cached); err != nil {
+		t.Fatal(err)
+	}
+	if len(cached.Files) != 1 || len(cached.Files[0]) != 3 {
+		t.Fatal(cached.Files)
+	}
+	rows := movieAudioKeyboard(&cached, 0, "ExampleBot", cfg)
+	primary := autofilter.Files{a}.Process(8, "ExampleBot", cfg)[0][0]
+	alternate := autofilter.Files{b}.Process(8, "ExampleBot", cfg)[0][0]
+	count, menu := 0, false
+	for _, row := range rows {
+		for _, btn := range row {
+			if btn.Text == primary.Text {
+				count++
+				if btn.Url != primary.Url {
+					t.Fatal("primary link changed")
+				}
+			}
+			if btn.CallbackData == "navg|ten_0_alt_0" {
+				menu = true
+			}
+		}
+	}
+	if count != 1 || !menu {
+		t.Fatal(rows)
+	}
+	more := alternateKeyboard(&cached, 0, 0, "ExampleBot", cfg)
+	if len(more) != 2 || more[0][0].Url != alternate.Url || more[1][0].CallbackData != "navg|ten_0" {
+		t.Fatal(more)
+	}
+	if alternateKeyboard(&cached, 0, -1, "ExampleBot", cfg) != nil || alternateKeyboard(&cached, 0, 999999, "ExampleBot", cfg) != nil {
+		t.Fatal("bad offset")
+	}
+}
