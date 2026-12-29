@@ -2,7 +2,10 @@ package core
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"sort"
+	"strings"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/Jisin0/autofilterbot/internal/captiontags"
@@ -43,8 +46,79 @@ func movieAudioKey(f autofilter.File) string {
 	return "unknown"
 }
 
-// Each cached page contains exactly one group. All, Select and pagination
-// can then reuse the normal page indices without delivering hidden versions.
+// Filter the search copy only. Compare exact bytes and full release metadata,
+// never the truncated Telegram label or rounded display size.
+func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files {
+	if per < 1 {
+		per = 10
+	}
+	type release struct {
+		name, audio, ext string
+		size             int64
+		sub              bool
+	}
+	// Most releases have unique byte sizes. Skip filename and audio parsing for them.
+	sizes := map[int64]int{}
+	for _, page := range files {
+		for _, f := range page {
+			if f.FileSize > 0 {
+				sizes[f.FileSize]++
+			}
+		}
+	}
+	seen := map[release]bool{}
+	ids, posts, media := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var out []autofilter.Files
+	for _, page := range files {
+		for _, f := range page {
+			if ids[f.UniqueId] || posts[f.MessageLink] || media[f.FileId] {
+				continue
+			}
+			if f.UniqueId != "" {
+				ids[f.UniqueId] = true
+			}
+			if f.MessageLink != "" {
+				posts[f.MessageLink] = true
+			}
+			if f.FileId != "" {
+				media[f.FileId] = true
+			}
+			if sizes[f.FileSize] > 1 {
+				raw := sourceFileName(f.File)
+				name := normalizeDuplicateName(autofilter.ButtonTitle(raw))
+				if name != "" {
+					audio := f.Audio
+					if audio == nil {
+						audio = detectedAudio(f.File, false)
+					}
+					var tags []string
+					for code, on := range audio {
+						if on {
+							tags = append(tags, code)
+						}
+					}
+					sort.Strings(tags)
+					f.Audio = audio
+					key := release{
+						name: name, audio: movieAudioKey(f) + ":" + strings.Join(tags, ","),
+						ext: strings.ToLower(filepath.Ext(raw)), size: f.FileSize, sub: f.MalayalamSubTagged,
+					}
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+				}
+			}
+			if len(out) == 0 || len(out[len(out)-1]) == per {
+				out = append(out, autofilter.Files{})
+			}
+			out[len(out)-1] = append(out[len(out)-1], f)
+		}
+	}
+	return out
+}
+
+// Keep language order but share page capacity between consecutive groups.
 func audioPages(files []autofilter.Files, original, requested string, per int) ([]autofilter.Files, []string) {
 	if per < 1 {
 		per = 10
@@ -62,9 +136,16 @@ func audioPages(files []autofilter.Files, original, requested string, per int) (
 		items := buckets[key]
 		delete(buckets, key)
 		for len(items) > 0 {
-			n := min(per, len(items))
-			pages = append(pages, items[:n:n])
-			keys = append(keys, key)
+			if len(pages) == 0 || len(pages[len(pages)-1]) == per {
+				pages = append(pages, autofilter.Files{})
+				keys = append(keys, key)
+			}
+			i := len(pages) - 1
+			if keys[i] != key {
+				keys[i] = "mixed"
+			}
+			n := min(per-len(pages[i]), len(items))
+			pages[i] = append(pages[i], items[:n]...)
 			items = items[n:]
 		}
 	}
@@ -77,27 +158,32 @@ func audioPages(files []autofilter.Files, original, requested string, per int) (
 				add(lang)
 			}
 		}
-		add("unknown")
 	}
+	add("unknown")
 	add("multi")
 	add("tam")
 	for _, key := range captiontags.AudioCodes {
 		add(key)
 	}
 	add("dub")
-	add("unknown")
 	add("other")
+	var remaining []string
 	for key := range buckets {
+		remaining = append(remaining, key)
+	}
+	sort.Strings(remaining)
+	for _, key := range remaining {
 		add(key)
 	}
 	return pages, keys
 }
+
 func audioSectionName(code, original string) string {
 	switch code {
 	case "multi":
 		return "🌐 Multi Audio"
-	case "unknown":
-		return "📁 Audio unknown"
+	case "mixed", "unknown":
+		return "🎬 Normal Files"
 	case "other":
 		return "📁 Other files"
 	case "dub":
@@ -117,23 +203,46 @@ func audioSectionName(code, original string) string {
 	}
 	return label + " Audio"
 }
+
 func audioSwitches(pages []autofilter.Files, keys []string, current int, original string, link func(int) string) inlineRows {
+	if len(pages) < 2 || len(pages[current]) < len(pages[0]) {
+		return nil
+	}
 	var rows inlineRows
-	for i := 0; i < len(keys); {
-		start, key, count := i, keys[i], 0
-		for i < len(keys) && keys[i] == key {
-			count += len(pages[i])
-			i++
+	var order []string
+	starts, counts := map[string]int{}, map[string]int{}
+	visible := map[string]bool{}
+	for i, page := range pages {
+		for _, f := range page {
+			key := keys[i]
+			if key == "mixed" {
+				key = movieAudioKey(f)
+			}
+			if key == "unknown" {
+				continue
+			}
+			if counts[key] == 0 {
+				order = append(order, key)
+				starts[key] = i
+			}
+			counts[key]++
+			if i == current {
+				visible[key] = true
+			}
 		}
-		if key == keys[current] {
+	}
+	for _, key := range order {
+		if visible[key] {
 			continue
 		}
+		start, count := starts[key], counts[key]
 		b := action(fmt.Sprintf("%s · %d", audioSectionName(key, original), count), link(start))
 		b.Style = "primary"
 		rows = append(rows, []inlineButton{b})
 	}
 	return rows
 }
+
 func movieAudioKeyboard(r *autofilter.SearchResult, page int, username string, opts autofilter.ProcessFilesOptions) inlineRows {
 	current := r.AudioSections[page]
 	header := action(audioSectionName(current, r.OriginalLanguage)+" 👇", "ignore")
@@ -147,25 +256,8 @@ func movieAudioKeyboard(r *autofilter.SearchResult, page int, username string, o
 	if len(r.PremiumFiles) > 0 {
 		rows = append(rows, []inlineButton{action("⭐ Premium Malayalam Muxed Files", "navg|"+r.UniqueId+"_-1")})
 	}
-	// Navigation remains inside this audio section. Switches use absolute
-	// cached page offsets so All and Select always refer to the visible files.
-	first, last := page, page
-	for first > 0 && r.AudioSections[first-1] == current {
-		first--
-	}
-	for last+1 < len(r.AudioSections) && r.AudioSections[last+1] == current {
-		last++
-	}
-	if last > first {
-		var nav []inlineButton
-		if page > first {
-			nav = append(nav, backButton(r.UniqueId, page-1))
-		}
-		nav = append(nav, action(fmt.Sprintf("📄 Page %d/%d", page-first+1, last-first+1), "ignore"))
-		if page < last {
-			nav = append(nav, nextButton(r.UniqueId, page+1))
-		}
-		rows = append(rows, nav)
+	if len(r.Files) > 1 {
+		rows = append(rows, footerRow(r.UniqueId, page, len(r.Files)))
 	}
 	return rows
 }

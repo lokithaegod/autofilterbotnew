@@ -31,10 +31,10 @@ func TestChaserFreeAudioPages(t *testing.T) {
 		t.Fatal(files, err)
 	}
 	pages, keys := audioPages(files, "kor", "", 2)
-	if strings.Join(keys, ",") != "kor,kor,multi,tam,unknown" {
+	if strings.Join(keys, ",") != "kor,mixed,multi,tam" {
 		t.Fatal(keys)
 	}
-	for i, want := range []string{"orig,orig2", "orig3", "dual,multi", "dub", "unknown"} {
+	for i, want := range []string{"orig,orig2", "orig3,unknown", "dual,multi", "dub"} {
 		var ids []string
 		for _, f := range pages[i] {
 			ids = append(ids, f.UniqueId)
@@ -73,16 +73,28 @@ func TestChaserFreeAudioPages(t *testing.T) {
 			if count != len(pages[i]) {
 				t.Fatal(key, count, keyboard)
 			}
-			if key == "kor" && (links["🌐 Multi Audio · 2"] != "navg|chaser_2" || links["🇮🇳 Tamil Dubbed · 1"] != "navg|chaser_3") {
+			if i == 3 && (links["🇰🇷 Korean Language Files · 3"] != "" || links["🌐 Multi Audio · 2"] != "") {
+				t.Fatal("short page has shortcuts", links)
+			}
+			if i > 0 && keyboard[len(keyboard)-1][0].CallbackData != backButton("chaser", i-1).CallbackData {
+				t.Fatal("missing back", links)
+			}
+			if i < 3 {
+				nav := keyboard[len(keyboard)-1]
+				if nav[len(nav)-1].CallbackData != nextButton("chaser", i+1).CallbackData {
+					t.Fatal("missing next", links)
+				}
+			}
+			if (i == 0 || i == 1) && (links["🌐 Multi Audio · 2"] != "navg|chaser_2" || links["🇮🇳 Tamil Dubbed · 1"] != "navg|chaser_3") {
 				t.Fatal(links)
 			}
-			if key != "kor" && links["🇰🇷 Korean Language Files · 3"] != "navg|chaser_0" {
+			if key == "multi" && links["🇰🇷 Korean Language Files · 3"] != "navg|chaser_0" {
 				t.Fatal(links)
 			}
 		}
 	}
-	_, keys = audioPages(files, "kor", "tam", 10)
-	if keys[0] != "tam" {
+	pages, keys = audioPages(files, "kor", "tam", 10)
+	if len(pages) != 1 || pages[0][0].UniqueId != "dub" {
 		t.Fatal(keys)
 	}
 	if strings.Contains(audioSectionName("tam", "tam"), "Dubbed") {
@@ -96,18 +108,63 @@ func TestMixedMovieAudioSections(t *testing.T) {
 		f("ep", "Show.S01E01.mkv"), f("dub", "Show.2020.Tamil.mkv"), f("orig", "Show.2020.Korean.mkv"), f("both", "Show.Dual.Audio.mkv"),
 	}}}
 	cfg := &config.Config{}
-	for page, index := range []int{2, 3, 1} {
-		rows := seriesKeyboard(r, regularMovieGroup, page, "ExampleBot", cfg)
-		var links []string
+	rows := seriesKeyboard(r, regularMovieGroup, 0, "ExampleBot", cfg)
+	var links []string
+	for _, row := range rows {
+		for _, b := range row {
+			if b.Url != "" {
+				links = append(links, b.Url)
+			}
+		}
+	}
+	if len(links) != 4 {
+		t.Fatal(rows)
+	}
+	for i, index := range []int{2, 3, 1} {
+		if links[i+1] != r.Files[0][index:index+1].Process(0, "ExampleBot", cfg)[0][0].Url {
+			t.Fatal(rows)
+		}
+	}
+}
+
+func TestSuperbadPackedResults(t *testing.T) {
+	f := testDirectFile
+	items := autofilter.Files{f("a", "Superbad.2007.English.720p.mkv"), f("b", "Superbad.2007.English.1080p.mkv"), f("c", "[CC].Superbad.2007.UNRATED.720p.BrRip.mkv")}
+	for _, id := range []string{"d", "e", "f", "g", "h", "i"} {
+		items = append(items, f(id, "Superbad.2007."+id+".mkv"))
+	}
+	input := []autofilter.Files{items, {f("copy", "Superbad 2007 unrated 720p BrRip.mkv"), f("multi", "Superbad.2007.Dual.Audio.mkv")}}
+	for _, original := range []string{"eng", ""} {
+		pages, keys := audioPages(distinctRegularPages(input, 10), original, "", 10)
+		if len(pages) != 1 || len(pages[0]) != 10 || pages[0][0].UniqueId != "a" || pages[0][2].UniqueId != "c" || pages[0][9].UniqueId != "multi" {
+			t.Fatal(pages)
+		}
+		r := &autofilter.SearchResult{Files: pages, AudioSections: keys, OriginalLanguage: original}
+		rows := movieAudioKeyboard(r, 0, "ExampleBot", &config.Config{})
 		for _, row := range rows {
 			for _, b := range row {
-				if b.Url != "" {
-					links = append(links, b.Url)
+				if strings.Contains(b.Text, "Audio unknown") || strings.HasPrefix(b.CallbackData, "navg|") {
+					t.Fatal(b)
 				}
 			}
 		}
-		if len(links) != 2 || links[1] != r.Files[0][index:index+1].Process(0, "ExampleBot", cfg)[0][0].Url {
-			t.Fatalf("wrong page %d: %v", page, rows)
-		}
+	}
+}
+
+func TestRegularReleaseIdentity(t *testing.T) {
+	a := testDirectFile("one", "Movie.720p.mkv")
+	a.FileId = "shared"
+	copy := testDirectFile("two", "Renamed.mkv")
+	copy.FileId = "shared"
+	b := testDirectFile("three", "Movie.720p.mkv")
+	b.FileSize++
+	c := testDirectFile("four", "Movie.720p.mkv")
+	c.Audio = map[string]bool{"eng": true}
+	d := testDirectFile("five", "Movie.1080p.mkv")
+	e := testDirectFile("six", "Movie.720p.mkv")
+	e.MalayalamSubTagged = true
+	pages := distinctRegularPages([]autofilter.Files{{a, b}, {copy, c, d, e}}, 3)
+	if len(pages) != 2 || len(pages[0]) != 3 || len(pages[1]) != 2 || pages[0][2].UniqueId != "four" {
+		t.Fatal(pages)
 	}
 }
