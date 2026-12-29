@@ -108,7 +108,16 @@ func clippedLabel(s string,max int) string {
 }
 
 func cardLabel(c movieCard) string {
- title:=c.Title
+ title:=autofilter.ButtonTitle(c.Title)
+ // Card grouping uses the indexed name. For display, the original
+ // still has the delimiters that identify Telegram usernames.
+ for _,files:=range []autofilter.Files{c.Videos,c.Other,c.Subs}{
+  if len(files)==0 || files[0].OriginalFileName=="" {continue}
+  cleaned:=autofilter.ButtonTitle(files[0].OriginalFileName)
+  if t,y,_,ok:=titleFromFilename(cleaned);ok && y==c.Year {title=t}
+  break
+ }
+ if title=="" {title="Movie"}
  if c.Year!="" {title+=" ("+c.Year+")"}
  label:="🎬 "+clippedLabel(title,37)
 

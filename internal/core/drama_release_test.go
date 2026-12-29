@@ -29,7 +29,7 @@ func TestDramaRelease(t *testing.T) {
 		if !ok || title != "dp 2021" || s != 1 || e != 6 {
 			t.Fatal(name, title, s, e)
 		}
-		if got := file.PremiumButtonText(); !strings.HasPrefix(got, "S01E06 · ") || !strings.HasSuffix(got, " · DP 2021") || strings.Contains(got, "DramaOST") {
+		if got := file.PremiumButtonText(); !strings.HasPrefix(got, "S01E06 · ") || !strings.Contains(got, " · DP (2021)") || strings.Contains(got, "DramaOST") {
 			t.Fatal(got)
 		}
 		if candidate, ok := titleCandidate(name); !ok || candidate.Normal != "dp 2021" {

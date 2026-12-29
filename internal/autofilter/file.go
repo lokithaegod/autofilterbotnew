@@ -2,10 +2,8 @@ package autofilter
 
 import (
 	"fmt"
-	"github.com/Jisin0/autofilterbot/internal/captiontags"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/Jisin0/autofilterbot/internal/format"
 	"github.com/Jisin0/autofilterbot/internal/functions"
@@ -68,24 +66,7 @@ func (f File) episodeButtonText(text string) string {
 
 // PremiumButtonText keeps release details in the delivery caption.
 func (f File) PremiumButtonText() string {
-	name := displayFileName(f.FileName)
-	if name == "" {
-		name = displayFileName(f.OriginalFileName)
-	}
-	loc := seasonEpisodeLabel.FindStringIndex(name)
-	if loc == nil {
-		loc = episodeOnlyLabel.FindStringIndex(name)
-	}
-	if loc != nil {
-		title := strings.Trim(name[:loc[0]], " ._-")
-		if title == "" {
-			title = strings.Trim(name[loc[1]:], " ._-")
-		}
-		if title != "" {
-			name = strings.NewReplacer(".", " ", "_", " ").Replace(title)
-		}
-	}
-	return f.episodeButtonText(functions.FileSizeToString(f.FileSize) + " · " + strings.Join(strings.Fields(name), " "))
+	return f.episodeButtonText(f.buttonAudio() + functions.FileSizeToString(f.FileSize) + " · " + f.buttonName())
 }
 
 type Files []File
@@ -124,17 +105,8 @@ func ProcessFiles(files Files, chatId int64, botUsername string, opts ProcessFil
 			HasShortener: hasShortener,
 		}.Encode())
 		size := functions.FileSizeToString(f.FileSize)
-		displayName := displayFileName(f.FileName)
-		var labels []string
-		for _, code := range captiontags.AudioCodes {
-			if f.Audio[code] {
-				labels = append(labels, captiontags.LanguageLabel(code))
-			}
-		}
-		audioPrefix := ""
-		if len(labels) > 0 {
-			audioPrefix = strings.Join(labels, ", ") + " · "
-		}
+		displayName := f.buttonName()
+		audioPrefix := f.buttonAudio()
 
 		if opts.GetSizeButton() {
 			result = append(result, []gotgbot.InlineKeyboardButton{{Text: f.episodeButtonText(audioPrefix + displayName), CallbackData: "fdetails|" + f.UniqueId}, {Text: size, Url: url}})
@@ -156,7 +128,7 @@ func (files Files) SelectMenu(uniqueId string, pageIndex int) [][]gotgbot.Inline
 
 	for _, f := range files {
 		keyboard = append(keyboard, []gotgbot.InlineKeyboardButton{{
-			Text:         tick(f.IsSelected) + f.episodeButtonText(fmt.Sprintf("[%s] %s", functions.FileSizeToString(f.FileSize), displayFileName(f.FileName))),
+			Text:         tick(f.IsSelected) + f.episodeButtonText(f.buttonAudio()+fmt.Sprintf("[%s] %s", functions.FileSizeToString(f.FileSize), f.buttonName())),
 			CallbackData: fmt.Sprintf("sel|%s_%d_%s", uniqueId, pageIndex, f.UniqueId),
 		}})
 	}

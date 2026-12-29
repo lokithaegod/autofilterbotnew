@@ -165,7 +165,7 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 	rows := inlineRows{}
 	if group >= 0 && !single {
 		g := groups[group]
-		rows = append(rows, []inlineButton{action(fmt.Sprintf("📺 %s · S%02d", shortText(g.title, 36), g.number), "ignore")})
+		rows = append(rows, []inlineButton{action(fmt.Sprintf("📺 %s · S%02d", shortText(autofilter.ButtonTitle(g.title), 36), g.number), "ignore")})
 	}
 	for i := page * per; i < min(count, (page+1)*per); i++ {
 		if group < 0 {
@@ -175,7 +175,7 @@ func seriesKeyboard(r *autofilter.SearchResult, group, page int, username string
 				label = fmt.Sprintf("Season %02d · 1 episode", g.number)
 			}
 			if groups[0].title != groups[len(groups)-1].title {
-				label = shortText(g.title, 25) + " · " + label
+				label = shortText(autofilter.ButtonTitle(g.title), 25) + " · " + label
 			}
 			rows = append(rows, []inlineButton{action(label, seriesLink(r.UniqueId, i, 0))})
 		} else {

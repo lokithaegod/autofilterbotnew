@@ -65,7 +65,7 @@ func TestPremiumEpisodeOrderAndLabels(t *testing.T) {
 	autofilter.SortSearchResults(pages, "Mentalist")
 	result := &autofilter.SearchResult{PremiumFiles: pages}
 	rows := premiumSearchKeyboard(result, 0, "ExampleBot", &config.Config{}, true)
-	for i, want := range []string{"S01E01 · 351.00 MB · The Mentalist", "S01E02 · 300.00 MB · The Mentalist"} {
+	for i, want := range []string{"S01E01 · 351.00 MB · The Mentalist · 720p", "S01E02 · 300.00 MB · The Mentalist · 720p"} {
 		if got := rows[i+1][0].Text; got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
