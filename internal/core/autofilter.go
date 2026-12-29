@@ -248,7 +248,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	)
 
 	var audioSections []string
+	var alternates map[string]autofilter.Files
     if useMovieAudioPages(search.title,files) {
+        files,alternates=groupMovieButtons(files)
         files,audioSections=audioPages(files,originalLanguage,search.audio,options.GetMaxPerPage())
     } else if len(premiumPages) == 0 && (!hasEpisodes(files) || hasMixedMovieFranchise(search.title,files)) {
         groups,groupErr:=directMovieGroupsFromDB(files)
@@ -278,7 +280,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	result := &autofilter.SearchResult{
 		UniqueId: uniqueId, Query: query, FromUser: fromUser.Id,
 		ChatID: inputMessage.GetChat().Id, OriginalLanguage: originalLanguage, FranchiseTitle: search.title,
-		Files: files, PremiumFiles: premiumPages, AudioSections: audioSections,
+		Files: files, PremiumFiles: premiumPages, AudioSections: audioSections, Alternates: alternates,
 	}
 	if len(premiumPages) > 0 {
 		unlocked := false

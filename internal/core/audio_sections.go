@@ -9,6 +9,7 @@ import (
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/Jisin0/autofilterbot/internal/captiontags"
+	"github.com/Jisin0/autofilterbot/internal/functions"
 )
 
 var multipleAudio = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:dual|multi|multiple|triple)[ ._-]*(?:audios?|audio[ ._-]*tracks?)(?:[^a-z0-9]|$)`)
@@ -275,6 +276,12 @@ func movieAudioKeyboard(r *autofilter.SearchResult, page int, username string, o
 	rows = append(rows, filterButtons(r.UniqueId)...)
 	rows = append(rows, []inlineButton{header})
 	rows = append(rows, r.Files[page].Process(r.ChatID, username, opts)...)
+	for _, f := range r.Files[page] {
+		if len(r.Alternates[f.UniqueId]) > 0 {
+			rows = append(rows, []inlineButton{action("📂 Alternate downloads", alternateLink(r.UniqueId, page, 0))})
+			break
+		}
+	}
 	rows = append(rows, audioSwitches(r.Files, r.AudioSections, page, r.OriginalLanguage, func(i int) string { return fmt.Sprintf("navg|%s_%d", r.UniqueId, i) })...)
 	rows = append(rows, downloadHelpButton())
 	if len(r.PremiumFiles) > 0 {
@@ -296,4 +303,71 @@ func useMovieAudioPages(title string, files []autofilter.Files) bool {
 		all = append(all, p...)
 	}
 	return organizeDirectFranchise(all) == nil && findNumberedFranchise(title, all, nil).title == ""
+}
+
+// Group presentation collisions separately from release identity. The compact
+// label includes the same audio, formatted size and title as a regular row.
+// Keep the other URLs out of All/Select but available through the page menu.
+func groupMovieButtons(pages []autofilter.Files) ([]autofilter.Files, map[string]autofilter.Files) {
+	// Only render full names for files that share a displayed size.
+	sizes := map[string]int{}
+	for _, page := range pages {
+		for _, f := range page {
+			sizes[functions.FileSizeToString(f.FileSize)]++
+		}
+	}
+	first := map[string]string{}
+	var others map[string]autofilter.Files
+	var visible autofilter.Files
+	for _, page := range pages {
+		for _, f := range page {
+			if f.FileSize > 0 && f.UniqueId != "" && sizes[functions.FileSizeToString(f.FileSize)] > 1 {
+				key := strings.ToLower(strings.Join(strings.Fields(f.PremiumButtonText()), " "))
+				if id, ok := first[key]; ok {
+					if others == nil {
+						others = map[string]autofilter.Files{}
+					}
+					others[id] = append(others[id], f)
+					continue
+				}
+				first[key] = f.UniqueId
+			}
+			visible = append(visible, f)
+		}
+	}
+	return []autofilter.Files{visible}, others
+}
+
+func alternateLink(id string, page, offset int) string {
+	return fmt.Sprintf("navg|%s_%d_alt_%d", id, page, offset)
+}
+
+func alternateKeyboard(r *autofilter.SearchResult, page, offset int, username string, opts autofilter.ProcessFilesOptions) inlineRows {
+	const limit = 10
+	if page < 0 || page >= len(r.Files) || offset < 0 || offset%limit != 0 {
+		return nil
+	}
+	var files autofilter.Files
+	for _, f := range r.Files[page] {
+		files = append(files, r.Alternates[f.UniqueId]...)
+	}
+	if offset >= len(files) {
+		return nil
+	}
+	end := min(offset+limit, len(files))
+	rows := files[offset:end].Process(r.ChatID, username, opts)
+	for i, row := range rows {
+		f := files[offset+i]
+		_, ext, _ := f.RegularReleaseName()
+		row[0].Text = fmt.Sprintf("%d %s · %s", offset+i+1, strings.ToUpper(strings.TrimPrefix(ext, ".")), row[0].Text)
+	}
+	var nav []inlineButton
+	if offset > 0 {
+		nav = append(nav, action("‹ Prev", alternateLink(r.UniqueId, page, offset-limit)))
+	}
+	nav = append(nav, action("Back to results", fmt.Sprintf("navg|%s_%d", r.UniqueId, page)))
+	if end < len(files) {
+		nav = append(nav, action("Next ›", alternateLink(r.UniqueId, page, end)))
+	}
+	return append(rows, nav)
 }
