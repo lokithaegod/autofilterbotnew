@@ -9,7 +9,7 @@ func TestMentalistEpisodeVariants(t *testing.T) {
 	for _, tag := range []string{"S.01E10", "S01.E10", "S.01.E.10", "S01 E10", "Season 01 Episode 10", "1x10", "s01e10", "s 01 e 10"} {
 		name := "@Cine_budd_y.The.Mentalist." + tag + ".720p.BluRay.x264.mkv"
 		f := File{File: model.File{FileName: name, FileSize: 314478428}}
-		if got := f.PremiumButtonText(); got != "S01E10 · 299.91 MB · The Mentalist" {
+		if got := f.PremiumButtonText(); got != "S01E10 · 299.91 MB · The Mentalist · 720p BluRay x264" {
 			t.Errorf("%s: %s", tag, got)
 		}
 		if got := f.episodeButtonText("File"); got != "S01E10 · File" {

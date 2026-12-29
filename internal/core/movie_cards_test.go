@@ -47,7 +47,7 @@ func TestMovieCardKeyboardAndPages(t *testing.T){
  if len(keyboard[1][0].CallbackData)>64{t.Fatal("callback data over Telegram's 64 byte limit")}
  detail:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot","all",&config.Config{})
  if len(detail)<5 {t.Fatalf("caption-only cards must retain standard movie navigation: %+v",detail)}
- if !strings.Contains(detail[1][0].Text,"720p.mkv") || detail[1][0].Url=="" {t.Fatalf("movie file missing: %+v",detail)}
+ if !strings.HasSuffix(detail[1][0].Text,"Bruce Almighty (2003) · 720p") || detail[1][0].Url=="" {t.Fatalf("movie file missing: %+v",detail)}
 }
 
 func TestSameMovieWithDifferentSourceChannelLabels(t *testing.T) {
@@ -70,7 +70,7 @@ func TestLegacyMovieCategoryButtonsOpenRegularFiles(t *testing.T) {
  cards:=buildMovieCards([]autofilter.Files{{mockFile("Inception.2010.1080p.mkv")}})
  for _,kind:=range []string{"all","tagged","other"} {
   menu:=movieDetailKeyboard("abcdefghijklmno",0,0,cards[0],123,"AutofilterMGbot",kind,&config.Config{})
-  if !strings.Contains(menu[1][0].Text,"1080p.mkv") || menu[1][0].Url=="" {t.Fatalf("movie file missing for %s: %+v",kind,menu)}
+  if !strings.HasSuffix(menu[1][0].Text,"Inception (2010) · 1080p") || menu[1][0].Url=="" {t.Fatalf("movie file missing for %s: %+v",kind,menu)}
  }
 }
 
@@ -114,4 +114,11 @@ func TestMovieCardKeepsRegularSubtitleDocuments(t *testing.T){
  if len(menu)!=8 || menu[4][0].Url=="" {t.Errorf("expected links to all four files: %+v",menu)}
  if isMalayalamSubtitleArchive("A.Quiet.Place.2018.English.zip"){t.Fatal("English ZIP incorrectly classified as Malayalam")}
  if isMalayalamSubtitleArchive("Movie.2018.Malayalam.mkv"){t.Fatal("video extension incorrectly classified as archive")}
+}
+
+func TestCardLabelUsesOriginalHandleBoundaries(t *testing.T) {
+ f:=mockFile("random channel Bad Genius 2024 1080p")
+ f.OriginalFileName="@random_channel.Bad.Genius.2024.1080p.mkv"
+ cards:=buildMovieCards([]autofilter.Files{{f}})
+ if len(cards)!=1 || cardLabel(cards[0])!="🎬 Bad Genius (2024)" || cards[0].Title!="random channel Bad Genius" {t.Fatal(cards)}
 }
