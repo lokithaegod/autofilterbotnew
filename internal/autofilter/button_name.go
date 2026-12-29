@@ -114,3 +114,23 @@ func (f File) buttonAudio() string {
 	}
 	return strings.Join(labels, ", ") + " · "
 }
+
+// Release markers after the quality are often omitted from compact buttons.
+// Keep them when comparing same-size copies with different uploader suffixes.
+var editionMarkers = regexp.MustCompile(`(?i)\b(?:extended|unrated|theatrical|director[s]?|cut|remastered|uncut|censored|uncensored|imax|special|edition|part\s*\d+|proper|repack|dv|dolby|vision|atmos|dts|aac|ac3|eac3|ddp?|flac|opus|truehd|[257] [01]|[268]ch|[a-z]*subs?|subtitles?|dubbed|dub|[0-9]+kbps|[0-9]+bit|av1|vp9)\b`)
+
+// RegularReleaseName is only used after matching exact bytes and audio.
+// Preserve the complete name for episodes and files with no quality marker.
+func (f File) RegularReleaseName() (string, string) {
+	raw := f.OriginalFileName
+	if raw == "" {
+		raw = f.FileName
+	}
+	raw = strings.TrimSpace(raw)
+	ext := strings.ToLower(mediaExt.FindString(raw))
+	name := ButtonTitle(raw)
+	if !IsEpisode(raw) && !IsEpisode(f.FileName) && labelYear.MatchString(name) && qualityToken.MatchString(name) {
+		name = f.buttonName() + " " + strings.Join(editionMarkers.FindAllString(name, -1), " ")
+	}
+	return name, ext
+}

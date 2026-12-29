@@ -168,3 +168,26 @@ func TestRegularReleaseIdentity(t *testing.T) {
 		t.Fatal(pages)
 	}
 }
+
+func TestSuperbadReleaseTags(t *testing.T) {
+	const stem = "Superbad.2007.UNRATED.720p.BrRip.x264"
+	makeFile := func(id, suffix string) autofilter.File {
+		f := testDirectFile(id, stem+suffix)
+		f.FileSize = 486969180
+		return f
+	}
+	first := makeFile("one", "-GroupA.mkv")
+	second := makeFile("two", "-GroupB.mkv")
+	legacy := makeFile("old", " GroupC")
+	if first.PremiumButtonText() != second.PremiumButtonText() {
+		t.Fatal(first.PremiumButtonText(), second.PremiumButtonText())
+	}
+	pages := distinctRegularPages([]autofilter.Files{{first}, {second, legacy, makeFile("cut", ".Extended.mkv"), makeFile("audio", ".DTS.mkv"), makeFile("other", ".mp4")}}, 10)
+	var ids []string
+	for _, f := range pages[0] {
+		ids = append(ids, f.UniqueId)
+	}
+	if strings.Join(ids, ",") != "one,cut,audio,other" {
+		t.Fatal(ids)
+	}
+}
