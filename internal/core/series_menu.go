@@ -109,13 +109,17 @@ const regularMovieGroup = -2
 const regularMoviePageSize = 10
 
 func regularMovieRows(r *autofilter.SearchResult, movies autofilter.Files, page int, username string, opts autofilter.ProcessFilesOptions) inlineRows {
-	pages, keys := audioPages([]autofilter.Files{movies}, r.OriginalLanguage, "", regularMoviePageSize)
+	per := regularMoviePageSize
+	if cfg, ok := opts.(interface{ GetMaxPerPage() int }); ok {
+		per = cfg.GetMaxPerPage()
+	}
+	pages, keys := audioPages([]autofilter.Files{movies}, r.OriginalLanguage, "", per)
 	total := len(pages)
 	if page < 0 || page >= total {
 		return nil
 	}
 	label := fmt.Sprintf("🎬 Normal Files · %d", len(movies))
-	if keys[page] != "unknown" || keys[0] != keys[total-1] {
+	if keys[page] != "unknown" && keys[page] != "mixed" {
 		label = audioSectionName(keys[page], r.OriginalLanguage) + " 👇"
 	}
 	rows := inlineRows{{action(label, "ignore")}}

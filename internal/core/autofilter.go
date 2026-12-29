@@ -234,6 +234,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	}
 
 	// Present recognized series episodes in season/episode order across pages.
+	files = distinctRegularPages(files, options.GetMaxPerPage())
 	autofilter.SortSearchResults(files, search.title)
 	originalLanguage := originalLanguageForSearch(_app.Ctx, search, files)
 	var warn string
