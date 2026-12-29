@@ -86,6 +86,7 @@ func (c *Client) UsageSince(ctx context.Context, start time.Time) (Usage, error)
 }
 
 func (c *Client) InsertSuggestedAlias(ctx context.Context, alias, title string) (bool, error) {
+	defer c.catalogRevision.Add(1)
 	res, err := c.db.Collection(titleAliasCollection).UpdateOne(ctx, bson.M{"_id": alias}, bson.M{"$setOnInsert": bson.M{"title": title}}, options.Update().SetUpsert(true))
 	return err == nil && res.UpsertedCount == 1, err
 }

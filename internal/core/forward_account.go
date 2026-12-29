@@ -84,6 +84,11 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	go func() {
 		defer finish()
+		defer func() {
+			if recover() != nil {
+				_ = reply("Telegram interrupted the transfer. Run the same command to resume from the saved checkpoint.")
+			}
+		}()
 		_ = runAccountForward(work, msg.From.Id, args[1], first, last, wholeChannel, session, int32(apiID), apiHash, delay, reply)
 	}()
 	return nil
@@ -109,7 +114,7 @@ func runAccountForward(work context.Context, owner int64, target string, first, 
 	if err != nil {
 		return reply("The configured Telegram session could not be initialized.")
 	}
-	defer client.Disconnect()
+	defer client.Stop()
 	if err := client.Connect(); err != nil {
 		return reply("The configured Telegram session could not connect.")
 	}

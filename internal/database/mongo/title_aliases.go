@@ -28,12 +28,14 @@ func (c *Client) FindTitleAlias(ctx context.Context, alias string) (string, erro
 }
 
 func (c *Client) SaveTitleAlias(ctx context.Context, alias, title string) error {
+	defer c.catalogRevision.Add(1)
 	_, err := c.db.Collection(titleAliasCollection).UpdateOne(ctx, bson.M{"_id": alias},
 		bson.M{"$set": bson.M{"title": title}}, options.Update().SetUpsert(true))
 	return err
 }
 
 func (c *Client) DeleteTitleAlias(ctx context.Context, alias string) (bool, error) {
+	defer c.catalogRevision.Add(1)
 	result, err := c.db.Collection(titleAliasCollection).DeleteOne(ctx, bson.M{"_id": alias})
 	if err != nil {
 		return false, err
@@ -73,6 +75,7 @@ func (c *Client) RelatedTitleAliases(ctx context.Context, title string, targets 
 
 // Apply only the change shown to the approving admin.
 func (c *Client) ApproveTitleAlias(ctx context.Context, alias, before, after string) (bool, error) {
+	defer c.catalogRevision.Add(1)
 	if before == "" {
 		return c.InsertSuggestedAlias(ctx, alias, after)
 	}

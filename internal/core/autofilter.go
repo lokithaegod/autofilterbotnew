@@ -47,6 +47,7 @@ func Autofilter(bot *gotgbot.Bot, ctx *ext.Context) error {
 
 // autofilter runs the autofilter task and returns the sent message.
 func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
+	started := time.Now()
 	var (
 		query        string
 		inputMessage gotgbot.MaybeInaccessibleMessage
@@ -76,7 +77,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
             query=suggested
             inputMessage=c.Message
             fromUser=&c.From
-            _=_app.DB.LogSearch(query)
+            defer _app.DB.LogSearch(query)
             break
         }
 		if len(callbackData.Args) < 2 {
@@ -145,25 +146,42 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
         handled,filterErr:=handleKeywordReply(bot,ctx)
         if filterErr!=nil { _app.Log.Warn("keyword reply lookup failed",zap.Error(filterErr)) }
         if handled{return nil,nil}
-        _ = _app.DB.LogSearch(query)
+        defer _app.DB.LogSearch(query)
     }
 	search := parseMovieSearch(query)
 	if ctx.Message != nil { recordActivity(fromUser.Id,"search",query,search.audio) }
-	searchContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	searchContext, cancel := context.WithTimeout(_app.Ctx, 15*time.Second)
 	defer cancel()
 	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
-	pages, err := searchMovieTitles(search.title, lookupTitleAlias(searchContext).forYear(search.year), func(title string) ([]autofilter.Files, error) {
-		cursor, err := _app.DB.SearchMovieCandidates(searchContext, title, search.year, search.audio != "")
-		if err != nil {
-			return nil, err
-		}
-		defer cursor.Close(context.Background())
-		return audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
-	}, func(title string) ([]autofilter.Files, error) {
-		candidate := search
-		candidate.title = title
-		return premiumSearchPages(searchContext, candidate, options.GetMaxPerPage())
+	key := catalogKey{search, options.GetMaxPerPage(), _app.DB.CatalogRevision()}
+	lookupStart := time.Now()
+	var regularTime, premiumTime, sendTime time.Duration
+	pages, hit, err := searchCatalogCache.fetch(searchContext, key, func() (titlePages, error) {
+		return searchMovieTitles(search.title, lookupTitleAlias(searchContext).forYear(search.year), func(title string) ([]autofilter.Files, error) {
+			begin := time.Now()
+			defer func() { regularTime += time.Since(begin) }()
+			cursor, err := _app.DB.SearchMovieCandidates(searchContext, title, search.year, search.audio != "")
+			if err != nil {
+				return nil, err
+			}
+			defer cursor.Close(context.Background())
+			return audioSearchFiles(searchContext, cursor, options, search.audio, _app.DB.FindTamilDubCaptionTags)
+		}, func(title string) ([]autofilter.Files, error) {
+			begin := time.Now()
+			defer func() { premiumTime += time.Since(begin) }()
+			candidate := search
+			candidate.title = title
+			return premiumSearchPages(searchContext, candidate, options.GetMaxPerPage())
+		})
 	})
+	lookupTime := time.Since(lookupStart)
+	defer func() {
+		_app.Log.Info("search timing", zap.Bool("cache_hit", hit),
+			zap.Int64("access_ms", lookupStart.Sub(started).Milliseconds()),
+			zap.Int64("lookup_ms", lookupTime.Milliseconds()), zap.Int64("regular_ms", regularTime.Milliseconds()),
+			zap.Int64("premium_ms", premiumTime.Milliseconds()), zap.Int64("result_send_ms", sendTime.Milliseconds()),
+			zap.Int64("total_ms", time.Since(started).Milliseconds()))
+	}()
 	if err != nil {
 		_app.Log.Warn("autofilter: search files failed", zap.Error(err))
 		return bot.SendMessage(inputMessage.GetChat().Id, "<i>I'm Having Some Database Issues Right Now 😓\nPlease Try Again Later!</i>", &gotgbot.SendMessageOpts{
@@ -282,6 +300,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 
 	text := format.KeyValueFormat(_app.Config.GetResultTemplate(), _app.BasicMessageValues(ctx, map[string]any{"query": resultQuery, "warn": warn}))
 
+	sendStart := time.Now()
 	msg, err := bot.SendMessage(inputMessage.GetChat().Id, text, &gotgbot.SendMessageOpts{
 		ReplyParameters: &gotgbot.ReplyParameters{
 			MessageId: inputMessage.GetMessageId(),
@@ -289,6 +308,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: buttons},
 		ParseMode:   gotgbot.ParseModeHTML,
 	})
+	sendTime = time.Since(sendStart)
 	if err != nil {
 		_app.Log.Warn("autofilter: send result failed", zap.Error(err))
 	}
