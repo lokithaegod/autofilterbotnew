@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -53,9 +52,9 @@ func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files 
 		per = 10
 	}
 	type release struct {
-		name, audio, ext string
-		size             int64
-		sub              bool
+		name, audio string
+		size        int64
+		sub         bool
 	}
 	// Most releases have unique byte sizes. Skip filename and audio parsing for them.
 	sizes := map[int64]int{}
@@ -66,7 +65,7 @@ func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files 
 			}
 		}
 	}
-	seen := map[release]bool{}
+	seen := map[release]map[string]bool{}
 	ids, posts, media := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var out []autofilter.Files
 	for _, page := range files {
@@ -84,8 +83,8 @@ func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files 
 				media[f.FileId] = true
 			}
 			if sizes[f.FileSize] > 1 {
-				raw := sourceFileName(f.File)
-				name := normalizeDuplicateName(autofilter.ButtonTitle(raw))
+				name, ext := f.RegularReleaseName()
+				name = normalizeDuplicateName(name)
 				if name != "" {
 					audio := f.Audio
 					if audio == nil {
@@ -101,12 +100,24 @@ func distinctRegularPages(files []autofilter.Files, per int) []autofilter.Files 
 					f.Audio = audio
 					key := release{
 						name: name, audio: movieAudioKey(f) + ":" + strings.Join(tags, ","),
-						ext: strings.ToLower(filepath.Ext(raw)), size: f.FileSize, sub: f.MalayalamSubTagged,
+						size: f.FileSize, sub: f.MalayalamSubTagged,
 					}
-					if seen[key] {
+					containers := seen[key]
+					if containers == nil {
+						containers = map[string]bool{}
+						seen[key] = containers
+					}
+					// Older index entries can lack a container. Never collapse two
+					// known different containers through an unlabelled third copy.
+					if containers[ext] || (ext == "" && len(containers) > 0) {
 						continue
 					}
-					seen[key] = true
+					if containers[""] {
+						delete(containers, "")
+						containers[ext] = true
+						continue
+					}
+					containers[ext] = true
 				}
 			}
 			if len(out) == 0 || len(out[len(out)-1]) == per {
