@@ -278,6 +278,9 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         }
         async def send(peer, command):
             rows = pages[command]
+            for row in rows:
+                if row.document:
+                    row.document.file_name = f"Game.of.Thrones.S01E{row.id:02d}.720p.mkv"
             sent = msg(rows[0].id-1)
             self.rows = [sent] + rows
             return sent
@@ -371,3 +374,56 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(p.PyMongoError):
             await p.run(NS(history_reader=self.reader),AsyncMock(),["584","585"])
         self.assertEqual(p.one.await_count,1)
+
+    async def test_year_cutoff_at_collection(self):
+        for year in (1987, 1988, 1989, 1990, 1991, 2004):
+            page = PAGE.replace("saw-2004", f"title-{year}")
+            video = msg(3, size=800000000)
+            video.document.file_name = f"Title.{year}.1080p.mkv"
+            self.rows = [msg(1), msg(2, f"Release 2020\nTitle ({year})\n{page}"), video]
+            with patch.object(m.asyncio, "sleep", AsyncMock()):
+                if year <= 1990:
+                    with self.assertRaises(m.YearSkipped):
+                        await m.collect(self.reader, 7, 2020)
+                else:
+                    self.assertEqual((await m.collect(self.reader,7,2020))[1], {"3":3})
+
+    def test_year_sources(self):
+        plain = PAGE.replace("saw-2004", "salaam-bombay")
+        self.assertEqual(m.check_year(plain,[msg(2,"Release 1988\nTitle (1991)\nPlot set in 1987")]),1991)
+        self.assertEqual(m.check_year(plain,[msg(3,size=500000000)]),2004)
+        with self.assertRaises(m.YearSkipped):
+            m.check_year(plain,[msg(2,"Release 2010\nNo year\n1080p")])
+        with self.assertRaises(m.YearSkipped):
+            m.check_year(PAGE,[msg(2,"Release 584\nSalaam Bombay (1988)")])
+
+    async def test_old_release_skip_normal_and_srt_resume(self):
+        p=self.p
+        self.reader.get_chat.return_value=NS(id=-100,type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value=NS(id=7,is_bot=True)
+        p.JOBS.find_one.return_value={"next":584,"end":585,"auto":True}
+        async def send(peer, command):
+            old = command == "/584"
+            page = PAGE.replace("saw-2004","salaam-bombay-1988") if old else PAGE
+            self.rows=[msg(1),msg(2,"Release "+command[1:]+"\n"+page),
+                       msg(3,size=700000000),msg(4,"Next page: /584__page2" if old else "")]
+            return self.rows[0]
+        self.reader.send_message.side_effect=send
+        p.deliver=AsyncMock(return_value=True)
+        for args in (["resume"],["srt","584","585"]):
+            message=AsyncMock()
+            self.reader.send_message.reset_mock()
+            with patch.object(m.asyncio,"sleep",AsyncMock()), patch.object(m,"download",AsyncMock(return_value=SRT)) as download:
+                await p.run(NS(history_reader=self.reader), message,args)
+                self.assertEqual([c.args[1] for c in self.reader.send_message.await_args_list],["/584","/585"])
+                download.assert_awaited_once()
+                self.assertEqual(download.await_args.args[1],585)
+                self.assertIn("Year skipped 1 · Needs review 0",message.reply_text.return_value.edit_text.await_args.args[0])
+        self.assertEqual(p.deliver.await_count,3)
+
+    async def test_different_year_video_is_excluded(self):
+        stale = msg(7,size=800000000)
+        stale.document.file_name = "Salaam.Bombay.1988.720p.mkv"
+        self.rows.append(stale)
+        with patch.object(m.asyncio,"sleep",AsyncMock()):
+            self.assertEqual((await m.collect(self.reader,7,491))[1],{"4":4,"5":5})

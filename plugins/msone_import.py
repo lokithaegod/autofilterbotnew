@@ -147,7 +147,7 @@ async def run(client, message, args):
         label = "Msone SRT" if retry else "Msone"
         progress = await message.reply_text(f"{label} · /{start} through /{end}") if total > 1 else None
         pending = []
-        failures = 0
+        failures = skipped = 0
         try:
             for number in range(start, end+1):
                 if stop.is_set():
@@ -157,6 +157,9 @@ async def run(client, message, args):
                     result = await process_release(client, reader, source.id, channel.id, number, auto, retry)
                     if result is None:
                         break
+                except msone.YearSkipped as exc:
+                    skipped += 1
+                    result = f"/{number} · Skipped by year filter ({exc})"
                 except msone.AccessRequired as exc:
                     command = f"/msone srt {number} {end}" if retry else "/msone resume"
                     raise msone.Problem(f"/{number} · {exc} · {command}") from exc
@@ -179,10 +182,10 @@ async def run(client, message, args):
                     await asyncio.to_thread(JOBS.update_one, {"_id": owner}, {"$set": {"next": number+1}})
                 done = number - start + 1
                 if progress and (done == 1 or done % 10 == 0) and done < total:
-                    await progress.edit_text(f"{label} · {done}/{total} · Needs review {failures}")
+                    await progress.edit_text(f"{label} · {done}/{total} · Year skipped {skipped} · Needs review {failures}")
             else:
                 if progress:
-                    await progress.edit_text(f"{label} finished · {total}/{total} · Needs review {failures}")
+                    await progress.edit_text(f"{label} finished · {total}/{total} · Year skipped {skipped} · Needs review {failures}")
                 return
         finally:
             if pending:
