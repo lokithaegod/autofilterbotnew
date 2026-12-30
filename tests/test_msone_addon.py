@@ -52,7 +52,7 @@ class Addon(unittest.IsolatedAsyncioTestCase):
             await a.resolve(page.replace("saw", "saw-s01e02"), 492, files.imdb_ids)
 
     async def test_reject_wrong_or_ambiguous_subtitles(self):
-        for entries in ([], [ENTRY, ENTRY], [dict(ENTRY, lang="eng")],
+        for entries in ([], [ENTRY, dict(ENTRY, url=URL.replace("9282", "9283"))], [dict(ENTRY, lang="eng")],
                         [dict(ENTRY, url=URL.replace(ID, "tt1234567"))],
                         [dict(ENTRY, url=URL.replace(".org", ".org.example.com"))],
                         [dict(ENTRY, url=URL.replace("https:", "http:"))]):
@@ -112,3 +112,45 @@ class Addon(unittest.IsolatedAsyncioTestCase):
     def test_catalog_variations(self):
         items = [{"title": "Café (2001)", "imdbId": ID}, {"name": "Cafe (2002)", "id": "tt1234567"}]
         self.assertEqual(a.candidates(items, "cafe", "2001"), ({ID}, set()))
+
+    async def test_unicode_and_zipped_subtitles(self):
+        for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
+            data = SRT.decode().encode(encoding)
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("movie.srt", data)
+            for body in (data, archive.getvalue()):
+                with patch.object(a, "download", AsyncMock(return_value=body)), patch.object(
+                        m, "browser_download", AsyncMock()) as fallback:
+                    self.assertEqual(await m.download(PAGE, 491), SRT)
+                    fallback.assert_not_awaited()
+        bom = b"\xef\xbb\xbf" + SRT
+        self.assertEqual(m.subtitle(bom), bom)
+        with self.assertRaisesRegex(m.Problem, "invalid utf-8"):
+            m.subtitle(SRT + b"\xff")
+        with self.assertRaises(m.Problem):
+            m.subtitle(SRT.decode().replace("മലയാളം", "English").encode("utf-16"))
+
+    async def test_duplicate_file_id_and_language(self):
+        same = dict(ENTRY, id=ID+"-1", lang="ML-IN", url=URL.replace("sample", "other"))
+        with patch.object(a, "rows", AsyncMock(return_value=[ENTRY, same])), patch.object(
+                a, "fetch", AsyncMock(return_value=SRT)) as fetch:
+            self.assertEqual(await a.download(PAGE, 491), SRT)
+            fetch.assert_awaited_once_with(URL, "SRT")
+        for entries, reason in [([], "0 Malayalam tracks"), ([same, dict(ENTRY,
+                url=URL.replace("9282", "1234"))], "2 different Malayalam files")]:
+            with patch.object(a, "rows", AsyncMock(return_value=entries)), self.assertRaisesRegex(
+                    a.Unavailable, reason):
+                await a.download(PAGE, 491)
+
+    async def test_compressed_and_invalid_responses(self):
+        import gzip
+        proc = NS(returncode=0, communicate=AsyncMock(return_value=(gzip.compress(SRT)+b"\n200", None)))
+        with patch.object(a.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)):
+            self.assertEqual(await a.fetch(URL, "SRT"), SRT)
+            proc.communicate.return_value = (gzip.compress(b"x" * (a.LIMIT+1))+b"\n200", None)
+            with self.assertRaisesRegex(a.Unavailable, "gzip size"):
+                await a.fetch(URL, "SRT")
+        with patch.object(a, "fetch", AsyncMock(return_value=b"\x80")), self.assertRaisesRegex(
+                a.Unavailable, "Invalid subtitles JSON"):
+            await a.rows("/test", "subtitles")
