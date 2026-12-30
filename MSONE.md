@@ -9,7 +9,7 @@ Use the CineBuddy owner's private chat. The existing Telegram user session needs
 
 File sizes are inclusive, 450,000,000 through 2,000,000,000 bytes regardless of resolution. Protected media are excluded. The collector requires the requested release label and one Msone language page in the fresh reply. It waits for a quiet sample within a 25-second polling schedule. Late files may require repeating the command.
 
-The public page must confirm the release number and offer one recognizable same-site download. One UTF-8 Malayalam SRT, direct or inside a ZIP, is accepted. Otherwise follow the private page link and upload manually. Timing and edition are not verified. This command does not start a mux or change existing channel automation.
+For the browser fallback the public page must confirm the release number and offer one recognizable same-site download. One UTF-8 Malayalam SRT, direct or inside a ZIP, is accepted. Otherwise follow the private page link and upload manually. Timing and edition are not verified. This command does not start a mux or change existing channel automation.
 
 MongoDB tracks this importer's sends by destination and Telegram file identity, or by release and SRT digest. It does not scan older manual posts. A send with unknown outcome stays pending to prevent accidental duplicates. Compare CB Files with the source before resolving a pending record in msone_imports. Use /msone status and /msone resume after a restart or interruption. Starting another range replaces the last checkpoint. The end is fixed at launch. If /new is unreadable, supply both numbers. Unexpected replies pause the range for review.
 
@@ -17,4 +17,10 @@ Use `/msone srt 491` or `/msone srt 491 493` to request subtitles only. This que
 
 For a release with a translation button, CineBuddy uses the existing Playwright Chromium setup (tools/store-browser-setup.sh). It checks the displayed release number before clicking. Downloads are temporary. Only the validated SRT bytes go to Telegram. Archives containing multiple SRTs require manual selection.
 
-Chromium opens the release page directly. Only a verified direct file link uses the separate HTTP reader. A non-success response now identifies the stage and HTTP status.
+When the add-on cannot deliver a verified SRT, Chromium opens the release page directly. Only a verified direct file link uses the separate HTTP reader. A non-success response now identifies the stage and HTTP status.
+
+## Movie add-on
+
+Both normal imports and subtitle retries first try the Msone add-on with curl on PATH. A fresh verified reply may supply an IMDb title link. The confirmed 491 and /languages/english/saw-2004 mapping is also available. Otherwise the final page slug must contain the title and year and the add-on movie catalogue must return one matching IMDb ID. Series pages with season or episode markers use the existing browser path. Catalogue coverage is not guaranteed.
+
+The importer requests a fresh signed URL for a single Malayalam entry, checks the host and movie ID and accepts no redirects from curl. The same 3 MB limit and Malayalam cue validation apply to both routes. If neither route succeeds the private message includes both failure stages. Test with /msone srt 491 before resuming a large range.
