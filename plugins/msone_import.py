@@ -18,7 +18,7 @@ DEST = "trymoviesgsllery"
 ledger = Database.mergebot.msone_imports
 lock = asyncio.Lock()
 stop = asyncio.Event()
-USAGE = "CB Files gets videos and SRT by default. Append manual for private SRT delivery. Use /msone 491 or /msone 491 500 (up to 20 releases). /msone stop stops after the current release."
+USAGE = "Use /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Controls · /msone status, /msone stop, /msone resume"
 
 
 async def deliver(dest, identity, operation, *args):
@@ -63,18 +63,33 @@ async def one(client, reader, peer, dest, number, auto):
     return summary + " · Forward the SRT to CB Files."
 
 
+JOBS = Database.mergebot.msone_jobs
+
+
 async def run(client, message, args):
     if args == ["stop"]:
         stop.set()
         return await message.reply_text("Stopping after this release." if lock.locked() else "No active import.")
-    auto = args[-1:] != ["manual"]
-    if args[-1:] in (["auto"], ["manual"]):
-        args = args[:-1]
-    if len(args) not in (1, 2) or not all(re.fullmatch("[1-9][0-9]{0,5}", a) for a in args):
-        return await message.reply_text(USAGE)
-    start, end = int(args[0]), int(args[-1])
-    if not 0 <= end-start < 20:
-        return await message.reply_text(USAGE)
+    owner = int(Config.OWNER)
+    resume = args == ["resume"]
+    if resume or args == ["status"]:
+        job = await asyncio.to_thread(JOBS.find_one, {"_id": owner})
+        if not job or job["next"] > job["end"]:
+            return await message.reply_text("No unfinished Msone import.")
+        start, end, auto = job["next"], job["end"], job["auto"]
+        if not resume:
+            state = "Running" if lock.locked() else "Paused · /msone resume"
+            return await message.reply_text(f"{state} · next /{start} · end /{end}")
+    else:
+        auto = args[-1:] != ["manual"]
+        if args[-1:] in (["auto"], ["manual"]):
+            args = args[:-1]
+        if len(args) not in (1, 2) or not all(re.fullmatch("[1-9][0-9]{0,5}", a) for a in args):
+            return await message.reply_text(USAGE)
+        start = int(args[0])
+        end = int(args[1]) if len(args) == 2 else None
+        if end is not None and end < start:
+            return await message.reply_text(USAGE)
     if lock.locked():
         return await message.reply_text("An Msone import is already running.")
     reader = getattr(client, "history_reader", None)
@@ -86,15 +101,30 @@ async def run(client, message, args):
         channel = await reader.get_chat(DEST)
         if not source.is_bot or channel.type != enums.ChatType.CHANNEL:
             raise msone.Problem("Check @msone_app and CB Files. Nothing sent.")
+        if end is None:
+            await message.reply_text("Checking latest releases via /new…")
+            end = await msone.latest(reader, source.id)
+            if end < start:
+                return await message.reply_text(f"Latest listed release /{end} is below /{start}.")
+        if stop.is_set():
+            return
+        progress = await message.reply_text(f"Msone · /{start} through /{end}")
+        await asyncio.to_thread(JOBS.update_one, {"_id": owner},
+                                {"$set": {"next": start, "end": end, "auto": auto}}, upsert=True)
         for number in range(start, end+1):
             if stop.is_set():
-                break
-            await message.reply_text(f"Msone {number-start+1}/{end-start+1} · searching /{number}")
+                return await message.reply_text(f"Paused at /{number} · /msone resume")
             try:
                 result = await one(client, reader, source.id, channel.id, number, auto)
             except msone.Problem as exc:
-                raise msone.Problem(f"/{number} · {exc}") from exc
-            await message.reply_text(result, disable_web_page_preview=True)
+                raise msone.Problem(f"/{number} · {exc} · /msone resume") from exc
+            if "https://" in result:
+                await message.reply_text(result, disable_web_page_preview=True)
+            await asyncio.to_thread(JOBS.update_one, {"_id": owner}, {"$set": {"next": number+1}})
+            if number == start or (number-start+1) % 10 == 0:
+                await progress.edit_text(f"Msone · {number-start+1}/{end-start+1}\n{result}",
+                                         disable_web_page_preview=True)
+        await message.reply_text(f"Msone finished · /{start} through /{end}")
 
 
 @Client.on_message(filters.private & filters.command("msone"), group=-82)

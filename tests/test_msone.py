@@ -99,11 +99,12 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         self.reader.get_users.return_value = NS(id=7,is_bot=True)
         client = NS(history_reader=self.reader)
         await self.p.run(client,AsyncMock(),["491","511"])
-        self.p.one.assert_not_awaited()
+        self.assertEqual(self.p.one.await_count,21)
+        self.p.one.reset_mock()
         await self.p.run(client,AsyncMock(),["491","492"])
         self.assertEqual([c.args[-2] for c in self.p.one.await_args_list],[491,492])
         self.assertTrue(self.p.one.await_args.args[-1])
-        await self.p.run(client,AsyncMock(),["491","manual"])
+        await self.p.run(client,AsyncMock(),["491","491","manual"])
         self.assertFalse(self.p.one.await_args.args[-1])
 
     async def test_owner_only(self):
@@ -118,3 +119,37 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(m.Problem):
             await self.p.deliver(-100,"abc",sender,7,4)
         sender.assert_not_awaited()
+
+    async def test_latest(self):
+        self.rows = [msg(2,"Latest /492 and /493 · 2024 · 1080p · https://t.me/test/9000")]
+        with patch.object(m.asyncio,"sleep",AsyncMock()):
+            self.assertEqual(await m.latest(self.reader,7),493)
+            self.reader.send_message.assert_awaited_once_with(7,"/new")
+            self.rows = [msg(3,"No results 2024")]
+            with self.assertRaises(m.Problem):
+                await m.latest(self.reader,7)
+            self.rows[0].outgoing = True
+            with self.assertRaises(m.Problem):
+                await m.latest(self.reader,7)
+
+    async def test_until_latest_resume(self):
+        p = self.p
+        self.reader.get_chat.return_value = NS(id=-100,type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7,is_bot=True)
+        client = NS(history_reader=self.reader)
+        async def pause(*args):
+            p.stop.set()
+            return "OK"
+        p.one = AsyncMock(side_effect=pause)
+        with patch.object(m,"latest",AsyncMock(return_value=493)) as latest:
+            await p.run(client,AsyncMock(),["491"])
+            self.assertEqual(p.one.await_args.args[-2],491)
+            self.assertEqual(p.JOBS.update_one.call_args.args[1]["$set"]["next"],492)
+            p.JOBS.find_one.return_value = {"next":492,"end":493,"auto":True}
+            p.one = AsyncMock(return_value="OK")
+            await p.run(client,AsyncMock(),["resume"])
+            self.assertEqual([c.args[-2] for c in p.one.await_args_list],[492,493])
+            latest.assert_awaited_once()
+            p.one.reset_mock()
+            await p.run(client,AsyncMock(),["494"])
+            p.one.assert_not_awaited()

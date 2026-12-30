@@ -133,3 +133,41 @@ async def download(page, number):
             raise Problem("Check download page manually")
         _, body = await read(client, urljoin(url, doc.links.pop()))
         return subtitle(body)
+
+
+COMMAND = re.compile(r"(?<![\w/])/([1-9]\d{0,5})(?![\w/])")
+START = re.compile(r"https?://t\.me/msone_app\?start=([1-9]\d{0,5})(?!\w)", re.I)
+
+
+def latest_numbers(message):
+    text = message.text or message.caption or ""
+    numbers = RELEASE.findall(text) + COMMAND.findall(text) + START.findall(text)
+    for entity in (getattr(message, "entities", None) or getattr(message, "caption_entities", None) or []):
+        numbers.extend(START.findall(entity.url or ""))
+    for row in getattr(getattr(message, "reply_markup", None), "inline_keyboard", []) or []:
+        for button in row:
+            numbers.extend(COMMAND.findall(button.text))
+            numbers.extend(RELEASE.findall(button.text))
+            numbers.extend(START.findall(button.url or ""))
+    return {int(n) for n in numbers if 0 < int(n) <= 999999}
+
+
+async def latest(reader, peer):
+    sent = await reader.send_message(peer, "/new")
+    previous = None
+    for delay in (2, 2, 3, 4, 5, 6):
+        await asyncio.sleep(delay)
+        numbers = set()
+        async for m in reader.get_chat_history(peer, limit=80):
+            if m.id == sent.id:
+                break
+            if m.id < sent.id or m.outgoing:
+                raise Problem("Source chat changed during /new. Retry alone.")
+            if m.from_user and m.from_user.id == peer:
+                numbers.update(latest_numbers(m))
+        else:
+            raise Problem("Could not isolate /new.")
+        if numbers and previous == numbers:
+            return max(numbers)
+        previous = numbers
+    raise Problem("Cannot read latest release from /new. Supply start and end numbers.")
