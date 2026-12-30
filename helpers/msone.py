@@ -101,14 +101,14 @@ async def read(client, url):
                 url = urljoin(url, response.headers["Location"])
                 continue
             if response.status != 200:
-                break
+                raise Problem(f"Direct file HTTP {response.status}")
             data = bytearray()
             async for chunk in response.content.iter_chunked(65536):
                 data.extend(chunk)
                 if len(data) > LIMIT:
                     raise Problem("File too large")
             return url, bytes(data)
-    raise Problem("No public download")
+    raise Problem("Direct file redirect rejected")
 
 
 def subtitle(data):
@@ -163,29 +163,36 @@ async def browser_download(url, number):
                 tab = await browser.new_page(accept_downloads=True, service_workers="block")
                 tab.set_default_timeout(10000)
                 await tab.context.route("**/*", restrict)
-                response = await tab.goto(url, wait_until="load", timeout=20000)
-                if not response or response.status != 200 or not allowed(tab.url):
-                    raise Problem("Could not open release")
-                return await click_subtitle(tab, number)
+                return await release_download(tab, url, number)
         finally:
             await browser.close()
 
 
-async def download(page, number):
+async def release_download(tab, url, number):
+    try:
+        response = await tab.goto(url, wait_until="load", timeout=20000)
+    except Exception as exc:
+        raise Problem(f"Release navigation failed ({type(exc).__name__})") from exc
+    if not response or not allowed(tab.url):
+        raise Problem("Release page unavailable or redirected off site")
+    if response.status != 200:
+        raise Problem(f"Release page HTTP {response.status}")
+    doc = Page()
+    doc.feed(await tab.content())
+    if doc.has_button:
+        return await click_subtitle(tab, number)
+    if set(RELEASE.findall(" ".join(doc.text))) != {str(number)} or len(doc.links) != 1:
+        raise Problem("No verified button or unique file link")
     from helpers.http_input import session
+    async with asyncio.timeout(20), session() as client:
+        _, body = await read(client, urljoin(tab.url, doc.links.pop()))
+        return subtitle(body)
+
+
+async def download(page, number):
     if not PAGE.fullmatch(page) or not allowed(page):
         raise Problem("Unexpected release URL")
-    async with asyncio.timeout(20), session() as client:
-        url, data = await read(client, page)
-        doc = Page()
-        doc.feed(data.decode("utf-8"))
-        if not doc.has_button:
-            if set(RELEASE.findall(" ".join(doc.text))) != {str(number)} or len(doc.links) != 1:
-                raise Problem("Check download page manually")
-            _, body = await read(client, urljoin(url, doc.links.pop()))
-            return subtitle(body)
-    # Verify the visible heading again before triggering the JavaScript download.
-    return await browser_download(url, number)
+    return await browser_download(page, number)
 
 
 COMMAND = re.compile(r"(?<![\w/])/([1-9]\d{0,5})(?![\w/])")

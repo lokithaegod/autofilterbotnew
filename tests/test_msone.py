@@ -66,10 +66,13 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             m.subtitle(b"<html>error</html>")
 
     async def test_download(self):
+        tab = AsyncMock(url=PAGE)
+        tab.goto.return_value = NS(status=200)
+        tab.content.return_value = 'Release - 491 <a href="/download/saw/">SRT</a>'
         with patch.dict(sys.modules, {"helpers.http_input":MagicMock()}), patch.object(
-                m,"read", AsyncMock(side_effect=[(PAGE, b'Release - 491 <a href="/download/saw/">SRT</a>'),
-                                                (PAGE, SRT)])):
-            self.assertEqual(await m.download(PAGE,491),SRT)
+                m,"read",AsyncMock(return_value=(PAGE,SRT))) as read:
+            self.assertEqual(await m.release_download(tab,PAGE,491),SRT)
+            self.assertEqual(read.await_args.args[1],"https://malayalamsubtitles.org/download/saw/")
         for url in ["https://malayalamsubtitles.org.evil/", "http://localhost", "https://user@malayalamsubtitles.org"]:
             with self.assertRaises(m.Problem):
                 await m.read(None,url)
@@ -155,12 +158,32 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             p.one.assert_not_awaited()
 
     async def test_button_route(self):
-        doc = b'<h4 id="release-number">Release - 491</h4><a id="review-button" href="#">button</a>'
-        with patch.dict(sys.modules, {"helpers.http_input":MagicMock()}), patch.object(
-                m,"read",AsyncMock(return_value=(PAGE,doc))), patch.object(
-                m,"browser_download",AsyncMock(return_value=SRT)) as browser:
-            self.assertEqual(await m.download(PAGE,491), SRT)
+        tab = AsyncMock(url=PAGE)
+        tab.goto.return_value = NS(status=200)
+        tab.content.return_value = '<a id="review-button" href="#">പരിഭാഷ</a>'
+        async def navigate(url, number):
+            return await m.release_download(tab,url,number)
+        with patch.object(m,"read",AsyncMock(side_effect=m.Problem("No public download"))) as read, patch.object(
+                m,"browser_download",AsyncMock(side_effect=navigate)) as browser, patch.object(
+                m,"click_subtitle",AsyncMock(return_value=SRT)) as click:
+            self.assertEqual(await m.download(PAGE,491),SRT)
             browser.assert_awaited_once_with(PAGE,491)
+            click.assert_awaited_once_with(tab,491)
+            read.assert_not_awaited()
+
+    async def test_page_errors(self):
+        tab = AsyncMock(url=PAGE)
+        tab.goto.return_value = NS(status=403)
+        with self.assertRaisesRegex(m.Problem,"Release page HTTP 403"):
+            await m.release_download(tab,PAGE,491)
+        tab.goto.return_value = NS(status=200)
+        tab.url = "https://example.org/"
+        with self.assertRaisesRegex(m.Problem,"redirected"):
+            await m.release_download(tab,PAGE,491)
+        with patch.object(m,"browser_download",AsyncMock()) as browser:
+            with self.assertRaises(m.Problem):
+                await m.download(tab.url,491)
+            browser.assert_not_awaited()
 
     async def test_srt_retry(self):
         p = self.p
