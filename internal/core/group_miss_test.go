@@ -3,8 +3,10 @@ package core
 import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/amarnathcjd/gogram/telegram"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func TestGroupMissSource(t *testing.T) {
@@ -114,9 +116,25 @@ func TestProviderAdditionalVersions(t *testing.T) {
 	}
 }
 
-func TestStoreForwardPreservesCaption(t *testing.T) {
-	opts := storeForwardOptions()
-	if opts.HideCaption || !opts.HideAuthor || !opts.Silent {
-		t.Fatal("store imports must retain captions and hide the sender silently")
+func TestStoreCaption(t *testing.T) {
+	name := "Gangubai.Kathiawadi.2022.NF.720p.x265.mkv"
+	o := storeMediaOptions(name, name+"\n🎬 720p HEVC 10bit ⏳ 02:33:01\n🎧 Hindi, Tamil\n💬 ESUB\nAudio: EAC3 5.1 https://t.me/spam\nLatest Uploads: @ProSearchZ\nJoin Hindi channel\nBot Updates: t.me/foo\nDeleted in 5 minutes")
+	want := name + "\n🎬 720p HEVC 10bit ⏳ 02:33:01\n🎧 Hindi, Tamil\n💬 ESUB\nAudio: EAC3 5.1"
+	if !o.Silent || o.Caption != want || o.ParseMode != "plain" || o.Entities != nil {
+		t.Fatalf("%q", o.Caption)
+	}
+	if storeMediaOptions(name, "").Caption != name {
+		t.Fatal("missing filename")
+	}
+	long := storeMediaOptions(name, "Audio: "+strings.Repeat("🎧", 1200)).Caption.(string)
+	if len(utf16.Encode([]rune(long))) > 1024 {
+		t.Fatal("too long")
+	}
+}
+
+func TestDottedStoreTitle(t *testing.T) {
+	name := "How.To.Lose.A.Guy.In.10.Days.2003.720p.mkv"
+	if got := storeMediaOptions(name, "Join @channel").Caption; got != name {
+		t.Fatal(got)
 	}
 }
