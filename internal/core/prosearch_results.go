@@ -86,12 +86,12 @@ func (p *importPlan) tvKey(name string) (string, int) {
 	return fmt.Sprintf("s%de%d", s, e), s*10000 + e
 }
 func (p *importPlan) inventory(ctx context.Context) error {
-	cur, e := _app.DB.SearchMovieCandidates(ctx, p.title, p.year, true)
+	cur, e := _app.DB.SearchMovieCandidates(ctx, p.title, "", true)
 	if e != nil {
 		return e
 	}
 	defer cur.Close(ctx)
-	pages, e := collectSearchFiles(ctx, cur, 2001, 100, p.audio, _app.DB.FindTamilDubCaptionTags, true)
+	pages, e := collectSearchFiles(ctx, cur, 2001, 100, "", _app.DB.FindTamilDubCaptionTags, true)
 	if e != nil {
 		return e
 	}
@@ -102,11 +102,52 @@ func (p *importPlan) inventory(ctx context.Context) error {
 			if n > 2000 {
 				return noProviderMatch
 			}
-			p.index(sourceFileName(f.File), f.FileSize)
+			name := sourceFileName(f.File)
+			// Compare movie sizes across audio tags, but keep requested TV audio separate.
+			if p.audio != "" && !f.Audio[p.audio] && autofilter.IsEpisode(name) {
+				continue
+			}
+			p.index(name, f.FileSize)
 		}
 	}
 	return ctx.Err()
 }
+
+// Use hundredths of a MiB even above 1 GiB. Rounded GB labels are too coarse.
+func movieSizeKey(size int64) string {
+	if size < 1<<20 {
+		return strconv.FormatInt(size, 10) + "B"
+	}
+	return fmt.Sprintf("%.2fMB", float64(size)/(1<<20))
+}
+
+var movieVariant = regexp.MustCompile(`^(?:unrated|extended|remastered|directors|bluray|web|webrip|brrip|hdrip|amzn|nf|4k|hdr10|dvd|xvid)$`)
+
+func (p *importPlan) movieSizeIdentity(name string, size int64) string {
+	t := words(autofilter.ButtonTitle(name))
+	suffix, ok := strings.CutPrefix(t, p.title+" ")
+	if t == p.title {
+		suffix = ""
+	} else if !ok {
+		return ""
+	}
+	year := ""
+	for i, part := range strings.Fields(suffix) {
+		if movieYearToken.MatchString(part) {
+			year = part
+			break
+		}
+		// Do not treat a sequel or another title with a shared prefix as the same movie.
+		if i == 0 && !storeDetail.MatchString(part) && captiontags.LanguageCode(part) == "" && !movieVariant.MatchString(part) {
+			return ""
+		}
+	}
+	if year != "" && p.year != "" && year != p.year {
+		return ""
+	}
+	return year + "|" + movieSizeKey(size)
+}
+
 func (p *importPlan) index(name string, size int64) {
 	if k, _ := p.tvKey(name); k != "" {
 		p.series = true
@@ -116,9 +157,8 @@ func (p *importPlan) index(name string, size int64) {
 	if autofilter.IsEpisode(name) {
 		return
 	}
-	t := words(autofilter.ButtonTitle(name))
-	if t == p.title || strings.HasPrefix(t, p.title+" ") {
-		p.seen[strconv.FormatInt(size, 10)] = true
+	if key := p.movieSizeIdentity(name, size); key != "" && size > 0 {
+		p.seen[key] = true
 		if matchesImport(name, p.title, p.year, "") {
 			p.movies = true
 		}
@@ -208,7 +248,11 @@ func (p *importPlan) fileKey(name string, size int64, tv bool) string {
 	if !matchesImport(name, p.title, p.year, p.audio) {
 		return ""
 	}
-	return strconv.FormatInt(size, 10)
+	key := p.movieSizeIdentity(name, size)
+	if key != "" && p.seen["|"+movieSizeKey(size)] {
+		return "|" + movieSizeKey(size)
+	}
+	return key
 }
 
 // Only use file and NEXT callbacks in a direct reply from the resolved bot.
