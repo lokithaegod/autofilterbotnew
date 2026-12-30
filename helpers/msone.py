@@ -12,7 +12,7 @@ from helpers import msone_addon as addon
 from helpers.store_selection import VIDEO
 
 RELEASE = re.compile(r"(?:റിലീസ്|release)\s*(?:no\.?|number)?\s*[-–—:#]*\s*(\d+)\b", re.I)
-PAGE = re.compile(r"https://(?:www\.)?malayalamsubtitles\.org/languages/[\w%./-]+", re.I)
+PAGE = re.compile(r"https://(?:www\.)?malayalamsubtitles\.org/(?:languages|genre)/[\w%./-]+", re.I)
 LIMIT = addon.LIMIT
 
 
@@ -26,7 +26,7 @@ class ReleaseFiles(dict):
         self.imdb_ids = set()
 
 
-def parse(messages, number):
+def parse(messages, number, verified_page=None):
     files, links, releases = ReleaseFiles(), set(), []
     for m in messages:
         text = m.text or m.caption or ""
@@ -56,12 +56,48 @@ def parse(messages, number):
         raise Problem("Unexpected release in source chat. Check the bot reply.")
     if len(links) > 1:
         raise Problem("Multiple subtitle pages. Check the source chat.")
+    if verified_page:
+        if links and verified_page not in links:
+            raise Problem("Subtitle page changed during pagination.")
+        return verified_page, files
     if releases and links:
         return links.pop(), files
 
 
-async def collect(reader, peer, number):
-    sent = await reader.send_message(peer, f"/{number}")
+NEXT = re.compile(r"Next\s+page\s*:\s*(/([1-9][0-9]{0,5})_{1,2}page([1-9][0-9]{0,5}))", re.I)
+
+
+def next_command(replies, number, index):
+    commands = set()
+    for message in replies:
+        text = (message.text or message.caption or "").strip()
+        if not re.match(r"Next\s+page\s*:", text, re.I):
+            continue
+        match = NEXT.fullmatch(text)
+        if not match or int(match[2]) != number or int(match[3]) != index + 1:
+            raise Problem("Unexpected next page. Check the source chat.")
+        commands.add(match[1])
+    if len(commands) > 1:
+        raise Problem("Conflicting next pages.")
+    return next(iter(commands), None)
+
+
+async def collect(reader, peer, number, *, subtitles_only=False):
+    command, index, page = f"/{number}", 1, None
+    files = ReleaseFiles()
+    while command:
+        sent = await reader.send_message(peer, command)
+        (page, batch), replies = await read_page(reader, peer, number, sent, page)
+        files.update(batch)
+        files.imdb_ids.update(batch.imdb_ids)
+        if subtitles_only:
+            break
+        command = next_command(replies, number, index)
+        index += 1
+    return page, files
+
+
+async def read_page(reader, peer, number, sent, verified_page):
     previous = None
     result = None
     for delay in (2, 2, 3, 3, 4, 5, 6):
@@ -76,13 +112,16 @@ async def collect(reader, peer, number):
                 replies.append(m)
         else:
             raise Problem("Could not isolate the requested reply.")
-        result = parse(replies, number)
+        result = parse(replies, number, verified_page)
         ids = [m.id for m in replies]
-        if result and result[1] and previous == ids and delay >= 3:
-            return result
+        has_media = any(m.document or m.video for m in replies)
+        if result and has_media and previous == ids and delay >= 3:
+            return result, replies
         previous = ids
-    if result:
-        return result
+    if result and (not verified_page or has_media):
+        return result, replies
+    if verified_page:
+        raise Problem("Missing media on next page. Check the source chat.")
     raise Problem("No verified release and page. Check the source chat for access prompts.")
 
 

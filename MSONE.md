@@ -26,3 +26,8 @@ Both normal imports and subtitle retries first try the Msone add-on with curl on
 The importer requests a fresh signed URL for a single Malayalam entry, checks the host and movie ID and accepts no redirects from curl. The same 3 MB limit and Malayalam cue validation apply to both routes. If neither route succeeds the private message includes both failure stages. Test with /msone srt 491 before resuming a large range.
 
 Wide-character SRT files are converted to UTF-8 before delivery. Existing UTF-8 bytes are preserved for deduplication. Gzip responses are limited after decompression. Repeated links to the same verified download ID count once. Distinct files still require review. Failures identify invalid JSON, invalid SRT encoding, or missing and multiple Malayalam tracks separately.
+
+## Private review lists
+Multi-release runs, including SRT retries, group failed subtitle downloads and releases without eligible videos in tens. Successful releases do not count towards ten. The owner receives one private message per group with release numbers, reasons and page links (a text attachment for long reports). Remaining entries are sent at completion, a requested stop or an ordinary exception. The pending list is in memory, so stop before restarting. Blocking errors such as an unverified source still pause immediately. Single-release results remain immediate.
+
+The video collector accepts Msone genre and language pages. It follows only consecutive Next page commands for the same verified release. Season links are not pagination. Size and protected-content checks apply on every page. SRT-only retries do not request additional video pages. Series subtitle packs still require review when they contain multiple files.

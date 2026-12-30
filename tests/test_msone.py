@@ -223,3 +223,74 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             button.click.assert_not_awaited()
             self.assertEqual(await m.click_subtitle(tab,491),SRT)
             button.click.assert_awaited_once()
+
+    async def test_review_groups_count_failures_only(self):
+        p = self.p
+        self.reader.get_chat.return_value = NS(id=-100, type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7, is_bot=True)
+        for retry in (False, True):
+            results = [f"/{i} · unavailable\n{PAGE}" if i % 2 else "SRT uploaded"
+                       for i in range(1, 42)]
+            message = AsyncMock()
+            p.one = AsyncMock(side_effect=results)
+            p.send_subtitle = AsyncMock(side_effect=results)
+            with patch.object(m, "collect", AsyncMock(return_value=(PAGE, {}))):
+                await p.run(NS(history_reader=self.reader), message, (["srt"] if retry else []) + ["1", "41"])
+            texts = [call.args[0] for call in message.reply_text.await_args_list]
+            self.assertEqual([text.count(PAGE) for text in texts], [0, 10, 10, 1])
+            self.assertIn("/19 ·", texts[1])
+            self.assertIn("/41 ·", texts[-1])
+            self.assertNotIn("SRT uploaded", "".join(texts))
+
+    async def test_partial_review_on_pause_and_error(self):
+        p = self.p
+        self.reader.get_chat.return_value = NS(id=-100, type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7, is_bot=True)
+        message = AsyncMock()
+        async def pause(*args):
+            p.stop.set()
+            return "/1 · failed\n" + PAGE
+        p.one = AsyncMock(side_effect=pause)
+        await p.run(NS(history_reader=self.reader), message, ["1", "20"])
+        self.assertIn(PAGE, message.reply_text.await_args_list[1].args[0])
+        self.assertIn("Paused at /2", message.reply_text.await_args.args[0])
+        p.one = AsyncMock(side_effect=["/1 · failed\n" + PAGE, m.Problem("check source")])
+        with self.assertRaises(m.Problem):
+            await p.run(NS(history_reader=self.reader), message, ["1", "20"])
+        self.assertIn(PAGE, message.reply_text.await_args.args[0])
+
+    async def test_review_large_report(self):
+        message = AsyncMock()
+        await self.p.report_issues(message, ["x"*500]*10)
+        message.reply_document.assert_awaited_once()
+        message.reply_text.assert_not_awaited()
+
+    async def test_genre_and_next_pages(self):
+        page = "https://malayalamsubtitles.org/genre/drama/game-of-thrones-season-1-2011/"
+        pages = {
+            "/509": [msg(2, "Release 509\n" + page), msg(3, size=510000000), msg(4,"Next page: /509__page2")],
+            "/509__page2": [msg(6, size=410000000), msg(7,"Next page: /509__page3")],
+            "/509__page3": [msg(9, size=910000000), msg(10,"Next page: /509__page4")],
+            "/509__page4": [msg(12, size=810000000), msg(13,"Season 02 /524")],
+        }
+        async def send(peer, command):
+            rows = pages[command]
+            sent = msg(rows[0].id-1)
+            self.rows = [sent] + rows
+            return sent
+        self.reader.send_message.side_effect = send
+        with patch.object(m.asyncio, "sleep", AsyncMock()):
+            self.assertEqual(await m.collect(self.reader, 7, 509), (page, {"3":3, "9":9, "12":12}))
+            self.assertEqual([c.args[1] for c in self.reader.send_message.await_args_list],list(pages))
+            self.reader.send_message.reset_mock()
+            await m.collect(self.reader, 7, 509, subtitles_only=True)
+            self.reader.send_message.assert_awaited_once_with(7,"/509")
+
+    def test_page_guards(self):
+        for cmd in ("/524__page2", "/509__page1", "/509__page3", "/509__page2 /new"):
+            with self.assertRaises(m.Problem):
+                m.next_command([msg(1,"Next page: " + cmd)], 509, 1)
+        with self.assertRaises(m.Problem):
+            m.parse([msg(1, "Release 524")], 509, PAGE)
+        with self.assertRaises(m.Problem):
+            m.parse([msg(1, PAGE.replace("saw", "another"))], 509, PAGE)
