@@ -138,3 +138,36 @@ func TestDottedStoreTitle(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestStoreSameMB(t *testing.T) {
+	p := newImportPlan("the chaser", "", "")
+	const size = int64(750.42*100) * (1 << 20) / 100
+	p.index("[CC].The.Chaser.2008.Korean.mkv", size)
+	same := p.fileKey("The.Chaser.2008.720p.mp4", size+500, false)
+	if same == "" || !p.seen[same] {
+		t.Fatal("same displayed MB", same)
+	}
+	for _, k := range []string{p.fileKey("The.Chaser.2008.720p.mp4", size+12000, false), p.fileKey("The.Chaser.2026.720p.mp4", size, false)} {
+		if k == "" || p.seen[k] {
+			t.Fatal("distinct movie or size", k)
+		}
+	}
+	if p.movieSizeIdentity("The.Chaser.2.720p.mkv", size) != "" {
+		t.Fatal("sequel matched")
+	}
+	const large = int64(2 << 30)
+	k := p.fileKey("The.Chaser.2008.1080p.mkv", large, false)
+	p.seen[k] = true
+	if !p.seen[p.fileKey("The.Chaser.2008.1080p.mp4", large+40, false)] || p.seen[p.fileKey("The.Chaser.2008.1080p.mkv", large+(1<<20), false)] {
+		t.Fatal("GB precision")
+	}
+	p.index("The.Chaser.mkv", size*2)
+	if !p.seen[p.fileKey("The.Chaser.2008.Hindi.mkv", size*2+10, false)] {
+		t.Fatal("missing year")
+	}
+	tv := newImportPlan("the mentalist", "", "")
+	tv.index("The.Mentalist.S01E01.mkv", size)
+	if tv.seen[tv.fileKey("The.Mentalist.S01E02.mkv", size, true)] {
+		t.Fatal("different episode")
+	}
+}
