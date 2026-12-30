@@ -6,7 +6,7 @@ import os
 import re
 import zipfile
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from helpers import msone_addon as addon
 from helpers.store_selection import VIDEO
@@ -28,6 +28,45 @@ ACCESS = re.compile(
     r"\b(?:please|must|need to|required to)\s+(?:join|subscribe to)\s+(?:our|the|this|my|all|below)\b"
     r"|\b(?:verify (?:yourself|you are human)|complete (?:the )?captcha)\b"
     r"|(?:ചാനലിൽ|ചാനലിൽ ആദ്യം)\s+ജോയിൻ ചെയ്യ", re.I)
+
+
+class YearSkipped(Exception):
+    """An intentional exclusion, not a failed download."""
+
+
+YEAR = r"(?:18|19|20)[0-9]{2}"
+FILE_YEAR = re.compile(rf"(?<![^\W_])({YEAR})(?![^\W_])")
+
+
+def check_year(page, replies):
+    # Only the page slug and title lines are authoritative. Release numbers,
+    # synopsis dates, ratings and quality labels are not release years.
+    slug = unquote(urlsplit(page).path.rstrip("/").split("/")[-1])
+    years = set()
+    match = re.search(rf"[-_. ]({YEAR})$", slug)
+    if match:
+        years.add(int(match[1]))
+    for msg in replies:
+        text = msg.text or msg.caption or ""
+        heading = RELEASE.search(text)
+        if not heading:
+            continue
+        lines = [line.strip() for line in text[heading.end():].splitlines() if line.strip()]
+        for line in lines[:2]:
+            match = re.search(rf"^.+[\[(]({YEAR})[\])]$", line)
+            if match:
+                years.add(int(match[1]))
+    if not years:
+        for msg in replies:
+            media = msg.document or msg.video
+            if media and VIDEO.fullmatch(media.file_name or ""):
+                years.update(map(int, FILE_YEAR.findall(media.file_name)))
+    if len(years) != 1:
+        raise YearSkipped("unknown or conflicting year")
+    year = years.pop()
+    if year <= 1990:
+        raise YearSkipped(str(year))
+    return year
 
 
 class ReleaseFiles(dict):
@@ -100,6 +139,14 @@ async def collect(reader, peer, number, *, subtitles_only=False):
         try:
             sent = await reader.send_message(peer, command)
             (page, batch), replies = await read_page(reader, peer, number, sent, page)
+            if index == 1:
+                year = check_year(page, replies)
+            for msg in replies:
+                media = msg.document or msg.video
+                if media and media.file_unique_id in batch:
+                    dates = FILE_YEAR.findall(media.file_name)
+                    if dates and int(dates[-1]) != year:
+                        batch.pop(media.file_unique_id)
             files.update(batch)
             files.imdb_ids.update(batch.imdb_ids)
             if subtitles_only:
