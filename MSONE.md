@@ -16,3 +16,5 @@ MongoDB tracks this importer's sends by destination and Telegram file identity, 
 Use `/msone srt 491` or `/msone srt 491 493` to request subtitles only. This queries the source again without forwarding videos or replacing the normal checkpoint. It cannot detect manually posted SRTs. Use /msone resume for the normal range.
 
 For a release with a translation button, CineBuddy uses the existing Playwright Chromium setup (tools/store-browser-setup.sh). It checks the displayed release number before clicking. Downloads are temporary. Only the validated SRT bytes go to Telegram. Archives containing multiple SRTs require manual selection.
+
+Chromium opens the release page directly. Only a verified direct file link uses the separate HTTP reader. A non-success response now identifies the stage and HTTP status.
