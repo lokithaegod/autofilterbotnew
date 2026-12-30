@@ -1,0 +1,115 @@
+package core
+
+import (
+	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/amarnathcjd/gogram/telegram"
+	"testing"
+	"time"
+)
+
+func TestGroupMissSource(t *testing.T) {
+	m := &gotgbot.Message{Chat: gotgbot.Chat{Type: "supergroup", Id: -123}, From: &gotgbot.User{Id: 4}}
+	now := time.Now()
+	var groups linkedDiscussions
+	groups.replace([2]int64{-123, -456}, now)
+	for _, id := range []int64{-123, -456, -789, 0} {
+		m.Chat.Id = id
+		if groups.accepts(m, now) != (id == -123 || id == -456) {
+			t.Fatal(id)
+		}
+	}
+	m.Chat.Id = -123
+	if groups.accepts(m, now.Add(time.Hour)) {
+		t.Fatal("stale mapping")
+	}
+	m.Chat.Type = "private"
+	if groups.accepts(m, now) {
+		t.Fatal("private")
+	}
+	m.Chat.Type = "group"
+	m.From.IsBot = true
+	if groups.accepts(m, now) {
+		t.Fatal("bot")
+	}
+}
+func TestImportMovieIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ok   bool
+	}{
+		{"[CC].The.Chaser.2008.Korean.720p.mkv", true},
+		{"The.Chaser.2008.Korean.srt", false},
+		{"The.Chaser.2008.Korean.S01E02.mkv", false},
+		{"The.Chaser.2009.Korean.mkv", false},
+		{"The.Chaser.2008.Tamil.mp4", false},
+		{"The.Chaser.2.2008.Korean.mkv", false},
+		{"The.Chaser.Korean.mp4", false},
+	} {
+		if matchesImport(tc.name, "the chaser", "2008", "kor") != tc.ok {
+			t.Error(tc)
+		}
+	}
+	if importQuery("the chaser", "2008", "kor") != "the chaser 2008 Korean" {
+		t.Error("query")
+	}
+	for _, v := range []string{"https://t.me/test", "/start", "hello", "test@example.com", "1234567890", "a\nb"} {
+		if importQuery(v, "", "") != "" {
+			t.Error(v)
+		}
+	}
+}
+
+func resultList(labels ...string) *telegram.ReplyInlineMarkup {
+	k := &telegram.ReplyInlineMarkup{}
+	for i, s := range labels {
+		k.Rows = append(k.Rows, &telegram.KeyboardButtonRow{Buttons: []telegram.KeyboardButton{&telegram.KeyboardButtonCallback{Text: s, Data: []byte{byte(i)}}}})
+	}
+	return k
+}
+func TestProviderTVResults(t *testing.T) {
+	p := newImportPlan("koffee with karan", "2004", "")
+	p.index("Koffee.With.Karan.2004.S04E17.mp4", 100)
+	if p.providers()[0] != tvProvider {
+		t.Fatal(p)
+	}
+	kb := resultList("[1.27 GB] S03E19 Koffee With Karan 2004 Zoya", "[1.29 GB] S04E17 Koffee With Karan 2004 Zoya", "[1.53 GB] S05E17 Koffee With Karan 2004 Director", "[104 MB] Bepannah | Episode 168", "NEXT [1/7] ➡️")
+	picks, next := p.buttons(kb, true, 1)
+	if len(picks) != 2 || picks[0].key != "s5e17" || len(next) == 0 {
+		t.Fatal(picks, next)
+	}
+	if p.fileKey("Koffee.With.Karan.2004.S03E19.Zoya.mp4", 101, true) != "s3e19" {
+		t.Fatal("episode")
+	}
+	if p.fileKey("Koffee.With.Karan.2025.S03E19.mp4", 101, true) != "" {
+		t.Fatal("wrong year")
+	}
+	p = newImportPlan("the mentalist s01e10", "", "")
+	if p.fileKey("The.Mentalist.S.01E10.720p.mkv", 101, true) == "" || p.fileKey("The.Mentalist.S01E09.mkv", 100, true) != "" {
+		t.Fatal(p)
+	}
+	p = newImportPlan("bepannah", "", "")
+	if p.fileKey("Bepannah Episode 168 HD.mp4", 101, true) != "s0e168" {
+		t.Fatal("absolute episode")
+	}
+}
+func TestProviderAdditionalVersions(t *testing.T) {
+	p := newImportPlan("gangubai kathiawadi", "2022", "")
+	for _, size := range []int64{110, 120, 130} {
+		p.index("Gangubai.Kathiawadi.2022.Hindi.mkv", size)
+	}
+	kb := resultList("[1.50 GB] Gangubai Kathiawadi 2022 720p NF x265", "[410 MB] Gangubai Kathiawadi 2024 Hindi", "[15 MB] Other 2022", "Join", "NEXT [1/3] ➡️")
+	picks, next := p.buttons(kb, false, 1)
+	if len(picks) != 1 || len(next) != 1 || !p.movies {
+		t.Fatal(picks, next, p)
+	}
+	for _, size := range []int64{110, 120, 130, 140} {
+		k := p.fileKey("Gangubai.Kathiawadi.2022.Hindi.720P.NF.Web-DL.x264-Tinymkv.xyz.mkv", size, false)
+		if k == "" || p.seen[k] != (size != 140) {
+			t.Fatal(k)
+		}
+	}
+	kb.Rows[0].Buttons[0].(*telegram.KeyboardButtonCallback).RequiresPassword = true
+	if picks, _ := p.buttons(kb, false, 1); len(picks) != 0 {
+		t.Fatal("unsafe callback")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -195,6 +196,9 @@ func runRequestDashboard(ctx context.Context, bot *gotgbot.Bot) {
 	cancel()
 	if err != nil {
 		_app.Log.Warn("request index setup failed", zap.Error(err))
+	}
+	if os.Getenv("PROSEARCH_ENABLED") == "true" {
+		go runGroupImports(ctx, bot, importProSearch)
 	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
