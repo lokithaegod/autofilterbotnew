@@ -73,6 +73,7 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 	if provider == nil {
 		return
 	}
+	go runImportReports(ctx, bot)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	var refresh time.Time
@@ -81,6 +82,7 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 		now := time.Now()
 		if !now.Before(refresh) {
 			store = resolveDiscussions(bot)
+			importReady.Store(store != 0)
 			refresh = now.Add(10 * time.Minute)
 			if store == 0 {
 				_app.Log.Warn("group imports paused: check linked discussions and indexed store")
@@ -88,9 +90,15 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 		}
 		if store != 0 {
 			cycle, stop := context.WithTimeout(ctx, 3*time.Minute)
-			q, err := _app.DB.ClaimImport(cycle, now.Add(-24*time.Hour), now, 6*time.Hour)
-			if err == nil {
-				err = provider(cycle, store, q.Title, q.Year, q.Audio)
+			settings, err := _app.DB.ImportSettings(cycle)
+			if err == nil && !settings.Paused {
+				q, claimErr := _app.DB.ClaimImport(cycle, now.Add(-24*time.Hour), now, 6*time.Hour)
+				err = claimErr
+				if err == nil {
+					startImportRun(requestLabel(q))
+					err = provider(cycle, store, q.Title, q.Year, q.Audio)
+					finishImportRun(ctx, q.ID, err)
+				}
 			}
 			stop()
 			if err != nil && !errors.Is(err, driver.ErrNoDocuments) {

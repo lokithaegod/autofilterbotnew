@@ -205,7 +205,7 @@ func (c *Client) QueueImport(ctx context.Context, q RequestTitle, now time.Time)
 func (c *Client) ClaimImport(ctx context.Context, since, now time.Time, retry time.Duration) (RequestTitle, error) {
 	var q RequestTitle
 	filter := bson.M{"last": bson.M{"$gte": since, "$lte": now}, "$or": bson.A{bson.M{"retry": bson.M{"$exists": false}}, bson.M{"retry": bson.M{"$lte": now}}}}
-	err := c.db.Collection(importQueue).FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{"retry": now.Add(retry)}}, options.FindOneAndUpdate().SetSort(bson.D{{Key: "last", Value: -1}, {Key: "_id", Value: 1}})).Decode(&q)
+	err := c.db.Collection(importQueue).FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{"retry": now.Add(retry), "failed": false}}, options.FindOneAndUpdate().SetSort(bson.D{{Key: "last", Value: -1}, {Key: "_id", Value: 1}})).Decode(&q)
 	if err != nil {
 		return q, err
 	}

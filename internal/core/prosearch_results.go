@@ -215,6 +215,7 @@ func (p *importPlan) fileKey(name string, size int64, tv bool) string {
 // Never follow URLs, redirects, password prompts or join requests.
 func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *telegram.InputPeerChannel, provider string) error {
 	tv := provider == tvProvider
+	setImportSource(provider)
 	source, err := c.ResolveUsername(provider)
 	if err != nil {
 		return err
@@ -290,6 +291,7 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			waitUntil = -1
 			p.matched = true
 			if p.seen[k] {
+				importDuplicate(k)
 				continue
 			}
 			if p.posted > 0 {
@@ -303,6 +305,7 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			}
 			p.seen[k] = true
 			if !reserved {
+				importDuplicate(k)
 				continue
 			}
 			if ctx.Err() != nil {
@@ -312,10 +315,11 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			if e != nil {
 				return e
 			}
-			if len(result) == 0 {
+			if len(result) == 0 || result[0].ID <= 0 {
 				return noProviderMatch
 			}
 			p.posted++
+			recordPostedFile(m.File.Name, m.File.Size, result[0].ID, tv)
 			_app.Log.Info("group import forwarded to movie store")
 			if e = _app.DB.ConfirmImport(ctx, m.Document().ID); e != nil {
 				return e
