@@ -39,7 +39,7 @@ type RequestReport struct {
 func (c *Client) EnsureRequestIndexes(ctx context.Context) error {
 	for name, keys := range map[string][]bson.D{
 		requestDays:   {{{Key: "day", Value: 1}, {Key: "user", Value: 1}}, {{Key: "title", Value: 1}, {Key: "day", Value: 1}}},
-		requestTitles: {{{Key: "dirty", Value: 1}, {Key: "dailyUsers", Value: 1}}, {{Key: "status", Value: 1}, {Key: "next", Value: 1}}, {{Key: "status", Value: 1}, {Key: "changed", Value: 1}}},
+		requestTitles: {{{Key: "status", Value: 1}, {Key: "discussionMiss", Value: -1}, {Key: "_id", Value: 1}}, {{Key: "dirty", Value: 1}, {Key: "dailyUsers", Value: 1}}, {{Key: "status", Value: 1}, {Key: "next", Value: 1}}, {{Key: "status", Value: 1}, {Key: "changed", Value: 1}}},
 	} {
 		models := []mongo.IndexModel{{Keys: bson.D{{Key: "expires", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)}}
 		for _, key := range keys {
@@ -55,14 +55,26 @@ func (c *Client) EnsureRequestIndexes(ctx context.Context) error {
 // A single daily document per title and requester, without storing Telegram IDs.
 // Use the caller's IST midnight as the day key, independently of server timezone.
 func (c *Client) RecordMiss(ctx context.Context, q RequestTitle, user int64, day, now time.Time) error {
+	return c.RecordScopedMiss(ctx, q, user, day, now, false)
+}
+
+func missUpdate(q RequestTitle, day, now time.Time, discussion bool) bson.M {
+	latest := bson.M{"last": now, "expires": day.AddDate(0, 0, 32)}
+	if discussion {
+		latest["discussionMiss"] = now
+	}
+	return bson.M{
+		"$setOnInsert": bson.M{"title": q.Title, "audio": q.Audio, "year": q.Year, "status": Pending, "next": now.Add(5 * time.Minute)},
+		"$max":         latest,
+	}
+}
+
+func (c *Client) RecordScopedMiss(ctx context.Context, q RequestTitle, user int64, day, now time.Time, discussion bool) error {
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(q.Title+"\x00"+q.Year+"\x00"+q.Audio)))[:24]
 	who := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("request:%d", user))))[:32]
 	titles := c.db.Collection(requestTitles)
 	var item RequestTitle
-	err := titles.FindOneAndUpdate(ctx, bson.M{"_id": id}, bson.M{
-		"$setOnInsert": bson.M{"title": q.Title, "audio": q.Audio, "year": q.Year, "status": Pending, "next": now.Add(5 * time.Minute)},
-		"$max":         bson.M{"last": now, "expires": day.AddDate(0, 0, 32)},
-	}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&item)
+	err := titles.FindOneAndUpdate(ctx, bson.M{"_id": id}, missUpdate(q, day, now, discussion), options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&item)
 	if err != nil || item.Status == Ignored {
 		return err
 	}
@@ -190,4 +202,17 @@ func (c *Client) ClaimDemand(ctx context.Context, id string, level int) (bool, e
 func (c *Client) DemandChecked(ctx context.Context, q RequestTitle) error {
 	_, err := c.db.Collection(requestTitles).UpdateOne(ctx, bson.M{"_id": q.ID, "dailyUsers": q.DailyUsers}, bson.M{"$unset": bson.M{"dirty": ""}})
 	return err
+}
+
+// ClaimGroupMiss leases the newest pending title independently of the dashboard
+// sweep. Private searches never advance the group's timestamp or retry window.
+func (c *Client) ClaimGroupMiss(ctx context.Context, since, now time.Time, retry time.Duration) (RequestTitle, error) {
+	var q RequestTitle
+	if retry <= 0 || !since.Before(now) {
+		return q, mongo.ErrNoDocuments
+	}
+	const stamp, lease = "discussionMiss", "discussionRetry"
+	filter := bson.M{"status": Pending, stamp: bson.M{"$gte": since, "$lte": now}, "$or": bson.A{bson.M{lease: bson.M{"$exists": false}}, bson.M{lease: bson.M{"$lte": now}}}}
+	err := c.db.Collection(requestTitles).FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{lease: now.Add(retry)}}, options.FindOneAndUpdate().SetSort(bson.D{{Key: stamp, Value: -1}, {Key: "_id", Value: 1}})).Decode(&q)
+	return q, err
 }
