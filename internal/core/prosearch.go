@@ -57,6 +57,11 @@ func resolveDiscussions(bot *gotgbot.Bot) int64 {
 	if err != nil || store == nil || store.Type != "channel" || !strings.EqualFold(store.Username, proSearchStore) || store.Id == model.PremiumChannelID || !slices.Contains(env.Int64s("FILE_CHANNELS"), store.Id) {
 		return 0
 	}
+	if ids[0] != 0 && ids[1] != 0 {
+		_app.Log.Info("group imports ready for both linked channels and indexed store")
+	} else {
+		_app.Log.Warn("group imports ready for only one linked channel and indexed store")
+	}
 	return store.Id
 }
 

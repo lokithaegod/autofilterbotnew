@@ -316,6 +316,7 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 				return noProviderMatch
 			}
 			p.posted++
+			_app.Log.Info("group import forwarded to movie store")
 			if e = _app.DB.ConfirmImport(ctx, m.Document().ID); e != nil {
 				return e
 			}
