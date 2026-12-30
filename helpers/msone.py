@@ -4,11 +4,10 @@ import codecs
 import io
 import os
 import re
-import zipfile
 from html.parser import HTMLParser
 from urllib.parse import unquote, urljoin, urlsplit
 
-from helpers import msone_addon as addon
+from helpers import msone_addon as addon, msone_pack
 from helpers.store_selection import VIDEO
 
 RELEASE = re.compile(r"(?:റിലീസ്|release)\s*(?:no\.?|number)?\s*[-–—:#]*\s*(\d+)\b", re.I)
@@ -73,6 +72,7 @@ class ReleaseFiles(dict):
     def __init__(self):
         super().__init__()
         self.imdb_ids = set()
+        self.archives = {}
         self.issue = None
 
 
@@ -97,6 +97,10 @@ def parse(messages, number, verified_page=None):
                 files.imdb_ids.update(re.findall(
                     r"(?<!\S)https?://(?:www\.|m\.)?imdb\.com/title/(tt[0-9]{7,10})\b", url))
         media = m.document or m.video
+        if (media and not m.has_protected_content and media.file_unique_id
+                and (media.file_name or "").lower().endswith(".zip")
+                and 0 < (media.file_size or 0) <= msone_pack.PACK_LIMIT):
+            files.archives[media.file_unique_id] = m
         if (not media or m.has_protected_content or not media.file_unique_id
                 or not VIDEO.fullmatch(media.file_name or "")):
             continue
@@ -147,6 +151,7 @@ async def collect(reader, peer, number, *, subtitles_only=False):
                     dates = FILE_YEAR.findall(media.file_name)
                     if dates and int(dates[-1]) != year:
                         batch.pop(media.file_unique_id)
+            files.archives.update(batch.archives)
             files.update(batch)
             files.imdb_ids.update(batch.imdb_ids)
             if subtitles_only:
@@ -185,7 +190,7 @@ async def read_page(reader, peer, number, sent, verified_page):
             raise AccessRequired("Check the access prompt in @msone_app.")
         result = parse(replies, number, verified_page)
         ids = [m.id for m in replies]
-        has_media = any(m.document or m.video for m in replies)
+        has_media = any((m.document or m.video) and VIDEO.fullmatch((m.document or m.video).file_name or "") for m in replies)
         if result and has_media and previous == ids and delay >= 3:
             return result, replies
         previous = ids
@@ -232,7 +237,7 @@ async def read(client, url):
             data = bytearray()
             async for chunk in response.content.iter_chunked(65536):
                 data.extend(chunk)
-                if len(data) > LIMIT:
+                if len(data) > msone_pack.PACK_LIMIT:
                     raise Problem("File too large")
             return url, bytes(data)
     raise Problem("Direct file redirect rejected")
@@ -261,14 +266,13 @@ def decode_srt(data):
     return text, data if encoding == "utf-8-sig" else text.encode("utf-8")
 
 
-def subtitle(data):
+def subtitle(data, page=""):
     if data.startswith(b"PK"):
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            entries = [f for f in archive.infolist() if f.filename.lower().endswith(".srt")]
-            if len(entries) != 1 or entries[0].file_size > LIMIT:
-                raise Problem("Check archive manually")
-            with archive.open(entries[0]) as stream:
-                data = stream.read(LIMIT + 1)
+        return msone_pack.extract(data, page, validate_srt, Problem)
+    return validate_srt(data)
+
+
+def validate_srt(data):
     text, data = decode_srt(data)
     if (len(data) > LIMIT or "\x00" in text or
             not re.match(r"\s*\d+\s+\d{1,2}:\d\d:\d\d[,.]\d{3}\s*-->\s*\d{1,2}:\d\d:\d\d[,.]\d{3}", text)
@@ -290,10 +294,10 @@ async def click_subtitle(tab, number):
     if not allowed(item.url.removeprefix("blob:")):
         raise Problem("Unexpected download host")
     path = await item.path()
-    if path is None or path.stat().st_size > LIMIT:
+    if path is None or path.stat().st_size > msone_pack.PACK_LIMIT:
         raise Problem("Check download size")
     with path.open("rb") as stream:
-        return subtitle(stream.read(LIMIT + 1))
+        return subtitle(stream.read(msone_pack.PACK_LIMIT + 1), tab.url)
 
 
 async def browser_download(url, number):
@@ -336,14 +340,21 @@ async def release_download(tab, url, number):
     from helpers.http_input import session
     async with asyncio.timeout(20), session() as client:
         _, body = await read(client, urljoin(tab.url, doc.links.pop()))
-        return subtitle(body)
+        return subtitle(body, url)
 
 
 async def download(page, number, hints=()):
     if not PAGE.fullmatch(page) or not allowed(page):
         raise Problem("Unexpected release URL")
     try:
-        return subtitle(await addon.download(page, number, hints))
+        _, season = msone_pack.season_info(page)
+        if season is not None:
+            body = await addon.season_zip(page, season, hints)
+            pack = await asyncio.to_thread(subtitle, body, page)
+            if not isinstance(pack, msone_pack.Pack) or len(pack.files) < 2:
+                raise Problem("Add-on returned only one episode")
+            return pack
+        return subtitle(await addon.download(page, number, hints), page)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, (addon.Unavailable, Problem)) else type(exc).__name__
     try:

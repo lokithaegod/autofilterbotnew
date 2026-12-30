@@ -15,13 +15,13 @@ MongoDB tracks this importer's sends by destination and Telegram file identity, 
 
 Use `/msone srt 491` or `/msone srt 491 493` to request subtitles only. This queries the source again without forwarding videos or replacing the normal checkpoint. It cannot detect manually posted SRTs. Use /msone resume for the normal range.
 
-For a release with a translation button, CineBuddy uses the existing Playwright Chromium setup (tools/store-browser-setup.sh). It checks the displayed release number before clicking. Downloads are temporary. Only the validated SRT bytes go to Telegram. Archives containing multiple SRTs require manual selection.
+For a release with a translation button, CineBuddy uses the existing Playwright Chromium setup (tools/store-browser-setup.sh). It checks the displayed release number before clicking. Downloads are temporary. Only the validated SRT bytes go to Telegram. Season ZIP files are handled per episode as described below.
 
 When the add-on cannot deliver a verified SRT, Chromium opens the release page directly. Only a verified direct file link uses the separate HTTP reader. A non-success response now identifies the stage and HTTP status.
 
 ## Movie add-on
 
-Both normal imports and subtitle retries first try the Msone add-on with curl on PATH. A fresh verified reply may supply an IMDb title link. Verified release and page pairs for 491 through 493 have IMDb mappings. Otherwise the final page slug must contain the title and year and the movie lookup must yield one matching IMDb ID. If Msone has no dated match, the public movie title alone is also queried on Cinemeta. Undated Msone candidates must agree with that lookup. Series pages with season or episode markers use the existing browser path. Catalogue coverage is not guaranteed.
+Both normal imports and subtitle retries first try the Msone add-on with curl on PATH. A fresh verified reply may supply an IMDb title link. Verified release and page pairs for 491 through 493 have IMDb mappings. Otherwise the final page slug must contain the title and year and the movie lookup must yield one matching IMDb ID. If Msone has no dated match, the public movie title alone is also queried on Cinemeta. Undated Msone candidates must agree with that lookup. Season pages can use a verified source ZIP, add-on ZIP or the existing browser path. Catalogue coverage is not guaranteed.
 
 The importer requests a fresh signed URL for a single Malayalam entry, checks the host and movie ID and accepts no redirects from curl. The same 3 MB limit and Malayalam cue validation apply to both routes. If neither route succeeds the private message includes both failure stages. Test with /msone srt 491 before resuming a large range.
 
@@ -30,7 +30,14 @@ Wide-character SRT files are converted to UTF-8 before delivery. Existing UTF-8 
 ## Private review lists
 Multi-release runs, including SRT retries, group failed subtitle downloads and releases without eligible videos in tens. Successful releases do not count towards ten. The owner receives one private message per group with release numbers, reasons and page links (a text attachment for long reports). Remaining entries are sent at completion, a requested stop or an ordinary exception. The pending list is in memory, so stop before restarting. Recognized join or verification prompts, loss of authorization and storage failures still pause the range. Page links are included when available. Single-release results remain immediate.
 
-The video collector accepts Msone genre and language pages. It follows only consecutive Next page commands for the same verified release. Season links are not pagination. Size and protected-content checks apply on every page. SRT-only retries do not request additional video pages. Series subtitle packs still require review when they contain multiple files.
+The video collector accepts Msone genre and language pages. It follows only consecutive Next page commands for the same verified release. Season links are not pagination. Size and protected-content checks apply on every page. SRT-only retries do not request additional video pages. 
 
 ## Release year
 All Msone imports, including resume and subtitle-only runs, skip releases from 1990 or earlier, missing years and conflicting years. The release page slug and title years take priority, with a unique video filename year as fallback. Dated video files that conflict with the verified release year are excluded. Skipped releases advance the checkpoint in normal runs and are counted separately from errors. Existing posts are untouched.
+
+## Series ZIPs
+A verified season can use one unprotected ZIP in the source reply. Otherwise the importer tries a series add-on lookup for episode 1 and accepts a multi-file ZIP, then falls back to the verified release page. A single direct episode response is insufficient. Availability and completeness depend on the source. No episode count is inferred from video quality variants.
+
+The owner can also reply to their own matching season ZIP with `/msone zip 509` in private. This verifies the source release and year, then posts the supplied subtitles to CB Files without forwarding videos or changing the range checkpoint. The owner selects the correct archive. Use `/msone srt 509` for automatic retrieval.
+
+Only validated Malayalam SRTs are sent, in episode order where identifiable. Unnumbered entries retain a sanitized filename. Other seasons, invalid subtitles and duplicate contents are skipped. Delivery records are per release and content, including on retry. ZIPs stay in memory (12 MB archive, 150 SRTs, 32 MB expanded total, 3 MB per entry). No recursive extraction.
