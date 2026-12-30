@@ -33,7 +33,15 @@ func (g *linkedDiscussions) replace(ids [2]int64, now time.Time) {
 	g.ids, g.refreshed = ids, now
 }
 func (g *linkedDiscussions) accepts(m *gotgbot.Message, now time.Time) bool {
-	if m == nil || m.From == nil || m.From.IsBot || m.SenderChat != nil || m.ForwardOrigin != nil || m.Chat.Id >= 0 || (m.Chat.Type != "group" && m.Chat.Type != "supergroup") {
+	if m == nil || m.From == nil || m.IsAutomaticForward || m.ForwardOrigin != nil || m.Chat.Id >= 0 || (m.Chat.Type != "group" && m.Chat.Type != "supergroup") {
+		return false
+	}
+	// Anonymous group admins post as the discussion itself. Reject other send-as channels.
+	if m.SenderChat != nil {
+		if m.SenderChat.Id != m.Chat.Id {
+			return false
+		}
+	} else if m.From.IsBot {
 		return false
 	}
 	g.RLock()
@@ -116,7 +124,7 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 var importSlots = make(chan struct{}, 8)
 
 func queueDiscussion(m *gotgbot.Message, s movieSearch) {
-	if autofilter.IsBadQuery(m.Text, m.Entities) {
+	if autofilter.IsBadQuery(m.Text, m.Entities) || importNoise.MatchString(s.title) {
 		return
 	}
 	select {
