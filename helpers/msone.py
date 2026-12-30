@@ -1,6 +1,7 @@
 """Read one numbered Msone reply and its public subtitle link."""
 import asyncio
 import io
+import os
 import re
 import zipfile
 from html.parser import HTMLParser
@@ -76,6 +77,7 @@ def allowed(url):
 class Page(HTMLParser):
     def __init__(self):
         super().__init__()
+        self.has_button = False
         self.links = set()
         self.text = []
 
@@ -83,6 +85,8 @@ class Page(HTMLParser):
         self.text.append(data)
 
     def handle_starttag(self, tag, attrs):
+        if dict(attrs).get("id") == "review-button":
+            self.has_button = True
         href = dict(attrs).get("href") or ""
         if tag == "a" and re.search(r"/downloads?/|[?&]wpdmdl=|\.srt(?:$|\?)|\.zip(?:$|\?)", href, re.I):
             self.links.add(href)
@@ -123,16 +127,65 @@ def subtitle(data):
     return data
 
 
+async def click_subtitle(tab, number):
+    heading = tab.locator("#release-number")
+    if RELEASE.findall(await heading.inner_text()) != [str(number)]:
+        raise Problem("Release mismatch")
+    button = tab.locator("#review-button")
+    if not allowed(tab.url) or (await button.inner_text()).strip() != "പരിഭാഷ":
+        raise Problem("Unknown subtitle button")
+    async with tab.expect_download(timeout=20000) as event:
+        await button.click()
+    item = await event.value
+    if not allowed(item.url.removeprefix("blob:")):
+        raise Problem("Unexpected download host")
+    path = await item.path()
+    if path is None or path.stat().st_size > LIMIT:
+        raise Problem("Check download size")
+    with path.open("rb") as stream:
+        return subtitle(stream.read(LIMIT + 1))
+
+
+async def browser_download(url, number):
+    from playwright.async_api import async_playwright
+
+    async def restrict(route):
+        if allowed(route.request.url) and route.request.resource_type not in ("image", "media", "font"):
+            await route.continue_()
+        else:
+            await route.abort()
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True, chromium_sandbox=True,
+                                           executable_path=os.getenv("STORE_CHROMIUM") or None)
+        try:
+            async with asyncio.timeout(45):
+                tab = await browser.new_page(accept_downloads=True, service_workers="block")
+                tab.set_default_timeout(10000)
+                await tab.context.route("**/*", restrict)
+                response = await tab.goto(url, wait_until="load", timeout=20000)
+                if not response or response.status != 200 or not allowed(tab.url):
+                    raise Problem("Could not open release")
+                return await click_subtitle(tab, number)
+        finally:
+            await browser.close()
+
+
 async def download(page, number):
     from helpers.http_input import session
+    if not PAGE.fullmatch(page) or not allowed(page):
+        raise Problem("Unexpected release URL")
     async with asyncio.timeout(20), session() as client:
         url, data = await read(client, page)
         doc = Page()
         doc.feed(data.decode("utf-8"))
-        if set(RELEASE.findall(" ".join(doc.text))) != {str(number)} or len(doc.links) != 1:
-            raise Problem("Check download page manually")
-        _, body = await read(client, urljoin(url, doc.links.pop()))
-        return subtitle(body)
+        if not doc.has_button:
+            if set(RELEASE.findall(" ".join(doc.text))) != {str(number)} or len(doc.links) != 1:
+                raise Problem("Check download page manually")
+            _, body = await read(client, urljoin(url, doc.links.pop()))
+            return subtitle(body)
+    # Verify the visible heading again before triggering the JavaScript download.
+    return await browser_download(url, number)
 
 
 COMMAND = re.compile(r"(?<![\w/])/([1-9]\d{0,5})(?![\w/])")
