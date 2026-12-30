@@ -113,3 +113,10 @@ func TestProviderAdditionalVersions(t *testing.T) {
 		t.Fatal("unsafe callback")
 	}
 }
+
+func TestStoreForwardPreservesCaption(t *testing.T) {
+	opts := storeForwardOptions()
+	if opts.HideCaption || !opts.HideAuthor || !opts.Silent {
+		t.Fatal("store imports must retain captions and hide the sender silently")
+	}
+}

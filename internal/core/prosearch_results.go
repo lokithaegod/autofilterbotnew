@@ -311,7 +311,7 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			result, e := c.Forward(target, peer, []int32{m.ID}, &telegram.ForwardOptions{Silent: true, HideAuthor: true, HideCaption: true})
+			result, e := c.Forward(target, peer, []int32{m.ID}, storeForwardOptions())
 			if e != nil {
 				return e
 			}
@@ -371,4 +371,9 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		}
 	}
 	return nil
+}
+
+// Keep the source caption and its Telegram entities while hiding the sender.
+func storeForwardOptions() *telegram.ForwardOptions {
+	return &telegram.ForwardOptions{Silent: true, HideAuthor: true, HideCaption: false}
 }
