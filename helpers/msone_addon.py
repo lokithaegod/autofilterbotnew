@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 API = "https://addon.malayalamsubtitles.org"
 LIMIT = 3_000_000
+PACK_LIMIT = 12_000_000
 IMDB = re.compile(r"tt[0-9]{7,10}")
 # Independently confirmed release mapping. Never match by number alone.
 VERIFIED = {
@@ -24,14 +25,14 @@ class Unavailable(Exception):
     pass
 
 
-async def fetch(url, stage):
+async def fetch(url, stage, limit=LIMIT):
     # Keep signed URLs out of process arguments and diagnostic messages.
     if not re.fullmatch(r'https://[a-z0-9.-]+/[^\x00-\x20"\\\x7f]*', url):
         raise Unavailable("Invalid URL")
     try:
         proc = await asyncio.create_subprocess_exec(
             "curl", "-q", "-sS", "--globoff", "--proto", "=https", "--max-time", "30",
-            "--max-filesize", str(LIMIT), "-w", "\\n%{http_code}", "--config", "-",
+            "--max-filesize", str(limit), "-w", "\\n%{http_code}", "--config", "-",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL)
     except OSError as exc:
@@ -45,15 +46,15 @@ async def fetch(url, stage):
     data, _, status = out.rpartition(b"\n")
     if status != b"200" and re.fullmatch(rb"[1-5]\d\d", status):
         raise Unavailable(f"{stage} HTTP {status.decode()}")
-    if proc.returncode or status != b"200" or not 0 < len(data) <= LIMIT:
+    if proc.returncode or status != b"200" or not 0 < len(data) <= limit:
         raise Unavailable(f"{stage} transfer failed")
     if data.startswith(b"\x1f\x8b"):
         try:
             with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
-                data = stream.read(LIMIT + 1)
+                data = stream.read(limit + 1)
         except (OSError, EOFError, zlib.error) as exc:
             raise Unavailable(f"{stage} invalid gzip") from exc
-        if not 0 < len(data) <= LIMIT:
+        if not 0 < len(data) <= limit:
             raise Unavailable(f"{stage} gzip size rejected")
     return data
 
@@ -112,10 +113,10 @@ async def resolve(page, number, hints):
     return ids.pop()
 
 
-def candidates(catalog, name, year):
+def candidates(catalog, name, year, kind="movie"):
     ids, undated = set(), set()
     for item in catalog:
-        if item.get("type", "movie") != "movie":
+        if item.get("type", kind) != kind:
             continue
         raw = item.get("name") or item.get("title")
         if not isinstance(raw, str):
@@ -125,6 +126,8 @@ def candidates(catalog, name, year):
             continue
         date = str(item.get("year") or item.get("releaseInfo") or item.get("released")
                    or item.get("release_date") or "").strip()
+        if kind == "series" and re.fullmatch(r"\d{4}[-–]\d{0,4}", date):
+            date = date[:4]
         if title and title[2] != year:
             continue
         if date and not re.fullmatch(year + r"(?:-\d\d-\d\d(?:T.*)?)?", date):
@@ -153,16 +156,51 @@ async def download(page, number, hints=()):
     return await fetch(next(iter(links.values())), "SRT")
 
 
-def checked_link(item, ident):
+def checked_link(item, ident, season=None):
     url = item.get("url")
-    if not isinstance(url, str) or not str(item.get("id", "")).startswith(ident + "-"):
+    prefixes = (ident + "-",) if season is None else (ident + "-", f"{ident}:{season}:1-")
+    if not isinstance(url, str) or not str(item.get("id", "")).startswith(prefixes):
         raise Unavailable("Subtitle identity mismatch")
     parsed = urlsplit(url)
     params = parse_qs(parsed.query, keep_blank_values=True)
     if (parsed.scheme != "https" or parsed.netloc != "malayalamsubtitles.org"
             or parsed.path != "/" or parsed.fragment or params.get("imdb_id") != [ident]
-            or params.get("type") != ["movie"] or not params.get("sig", [""])[0]
+            or params.get("type") != ["movie" if season is None else "series"] or not params.get("sig", [""])[0]
             or len(params.get("wpdmdl", [])) != 1
             or not re.fullmatch(r"[0-9]+", params.get("wpdmdl", [""])[0])):
         raise Unavailable("Unexpected subtitle link")
+    if season is not None and "season" in params and params["season"] != [str(season)]:
+        raise Unavailable("Season mismatch")
     return params["wpdmdl"][0], url
+
+async def season_zip(page, season, hints):
+    """Only use an episode lookup when the returned file is a season archive."""
+    if len(hints) > 1:
+        raise Unavailable("Conflicting series IDs")
+    if hints:
+        ident = next(iter(hints))
+    else:
+        slug = unquote(urlsplit(page).path.rstrip("/").split("/")[-1])
+        match = re.fullmatch(r"(.+?)[-_ ]s(?:eason)?[-_ ]*\d{1,2}[-_ ]((?:19|20)\d{2})", slug, re.I)
+        if not match:
+            raise Unavailable("Series needs an IMDb link or title and year")
+        name = title_key(match[1])
+        catalog = await rows("/catalog/series/msone-series/search=" + quote(name, safe="") + ".json", "metas")
+        ids, _ = candidates(catalog, name, match[2], "series")
+        if len(ids) != 1:
+            raise Unavailable("No unique series match")
+        ident = ids.pop()
+    if not IMDB.fullmatch(ident):
+        raise Unavailable("Invalid series ID")
+    entries = await rows(f"/subtitles/series/{ident}:{season}:1.json", "subtitles")
+    links = {}
+    for entry in entries:
+        if str(entry.get("lang")).strip().casefold() in ("mal", "ml", "malayalam", "ml-in", "ml_in"):
+            key, url = checked_link(entry, ident, season)
+            links.setdefault(key, url)
+    if len(links) != 1:
+        raise Unavailable("No unique Malayalam series link")
+    body = await fetch(next(iter(links.values())), "Series ZIP", PACK_LIMIT)
+    if not body.startswith(b"PK"):
+        raise Unavailable("Episode link did not return a season ZIP")
+    return body

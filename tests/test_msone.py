@@ -427,3 +427,96 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         self.rows.append(stale)
         with patch.object(m.asyncio,"sleep",AsyncMock()):
             self.assertEqual((await m.collect(self.reader,7,491))[1],{"4":4,"5":5})
+
+    def season_zip(self):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as z:
+            for n in (10, 2, 1):
+                z.writestr(f"subs/Series.S01E{n:02d}.srt", SRT + str(n).encode())
+            z.writestr("duplicate/S01E01.srt", SRT + b"1")
+            z.writestr("S01E03.srt", (SRT.decode()+"3").encode("utf-16"))
+            z.writestr("S02E04.srt", SRT+b"4")
+            z.writestr("English.srt", b"Not Malayalam")
+            z.writestr("notes.txt", b"not a subtitle")
+        return stream.getvalue()
+
+    async def test_season_delivery_and_repeat(self):
+        page = "https://malayalamsubtitles.org/genre/drama/game-of-thrones-season-1-2011/"
+        p = self.p
+        data = m.subtitle(self.season_zip(),page)
+        self.assertEqual(data.rejected,2)
+        p.paced_send = AsyncMock(return_value=NS(id=101))
+        p.ledger.find_one_and_update.side_effect = [None]*4 + [{"state":"sent"}]*4
+        with patch.object(m,"download",AsyncMock(return_value=data)):
+            first = await p.send_subtitle(None,self.reader,-100,509,True,page,"/509",{})
+            again = await p.send_subtitle(None,self.reader,-100,509,True,page,"/509",{})
+        self.assertIn("4 SRT uploaded", first)
+        self.assertIn("4 already sent", again)
+        sent = [call.args[-1] for call in p.paced_send.await_args_list]
+        self.assertEqual([item.name for item in sent],
+                         [f"game-of-thrones.S01E{n:02d}.Malayalam.srt" for n in (1,2,3,10)])
+        self.assertEqual([item.getvalue() for item in sent],[SRT+str(n).encode() for n in (1,2,3,10)])
+
+    async def test_owner_zip_reply(self):
+        p = self.p
+        self.reader.get_chat.return_value=NS(id=-100,type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value=NS(id=7,is_bot=True)
+        page = "https://malayalamsubtitles.org/genre/drama/game-of-thrones-season-1-2011/"
+        body = self.season_zip()
+        reply = NS(document=NS(file_name="Season.zip",file_size=len(body)),has_protected_content=False)
+        message = AsyncMock()
+        message.reply_to_message = reply
+        client = NS(history_reader=self.reader,download_media=AsyncMock(return_value=io.BytesIO(body)))
+        p.deliver=AsyncMock(return_value=True)
+        with patch.object(m,"collect",AsyncMock(return_value=(page,{}))) as collect:
+            await p.run(client,message,["zip","509"])
+            collect.assert_awaited_once_with(self.reader,7,509,subtitles_only=True)
+        self.assertEqual(p.deliver.await_count,4)
+        self.reader.forward_messages.assert_not_called()
+        p.JOBS.update_one.assert_not_called()
+        reply.has_protected_content=True
+        with self.assertRaises(m.Problem):
+            await p.read_zip(client,reply,page)
+
+    async def test_source_archive(self):
+        page = "https://malayalamsubtitles.org/genre/drama/game-of-thrones-season-1-2011/"
+        body=self.season_zip()
+        attachment=msg(4,size=len(body))
+        attachment.document.file_name="season.zip"
+        _,files=m.parse([msg(2,"Release 509\n"+page),attachment],509)
+        self.reader.download_media=AsyncMock(return_value=io.BytesIO(body))
+        self.p.deliver=AsyncMock(return_value=True)
+        with patch.object(m,"download",AsyncMock()) as web:
+            await self.p.send_subtitle(None,self.reader,-100,509,True,page,"/509",files)
+            web.assert_not_awaited()
+        self.assertEqual(self.p.deliver.await_count,4)
+
+    def test_pack_limits_and_variants(self):
+        page = "https://malayalamsubtitles.org/genre/drama/example-season-1-2011/"
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream,"w") as z:
+            z.writestr("../../01.srt", SRT)
+            z.writestr("Episode 01.SRT", SRT+b"alt")
+        pack=m.subtitle(stream.getvalue(),page)
+        self.assertEqual([item[0] for item in pack.files],
+                         ["example.S01E01.Malayalam.srt","example.S01E01.v2.Malayalam.srt"])
+        with patch.object(m.msone_pack,"MAX_EXPANDED",1), self.assertRaises(m.Problem):
+            m.subtitle(stream.getvalue(),page)
+
+    async def test_series_addon_zip_and_single_episode_fallback(self):
+        page = "https://malayalamsubtitles.org/genre/drama/example-season-1-2011/"
+        ident = "tt1234567"
+        catalog = [{"type":"series","id":ident,"name":"Example","releaseInfo":"2011–2019"}]
+        url = f"https://malayalamsubtitles.org/?wpdmdl=33&type=series&imdb_id={ident}&sig=sample&season=1"
+        entries = [{"lang":"mal","id":ident+"-0","url":url}]
+        with patch.object(m.addon,"rows",AsyncMock(side_effect=[catalog,entries])) as rows, patch.object(
+                m.addon,"fetch",AsyncMock(return_value=self.season_zip())), patch.object(
+                m,"browser_download",AsyncMock()) as browser:
+            pack = await m.download(page,509)
+            self.assertEqual(len(pack.files),4)
+            rows.assert_awaited_with("/subtitles/series/tt1234567:1:1.json","subtitles")
+            browser.assert_not_awaited()
+        with patch.object(m.addon,"rows",AsyncMock(return_value=entries)), patch.object(
+                m.addon,"fetch",AsyncMock(return_value=SRT)), patch.object(
+                m,"browser_download",AsyncMock(return_value=b"fallback")):
+            self.assertEqual(await m.download(page,509,{ident}),b"fallback")

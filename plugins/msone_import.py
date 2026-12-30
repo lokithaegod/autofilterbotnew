@@ -10,7 +10,7 @@ from pyrogram import Client, enums, filters
 from pyrogram.errors import FloodWait, Forbidden, Unauthorized
 
 from config import Config
-from helpers import msone
+from helpers import msone, msone_pack
 from helpers.database import Database
 from helpers.telegram_flood import paced_send
 
@@ -19,7 +19,7 @@ DEST = "trymoviesgsllery"
 ledger = Database.mergebot.msone_imports
 lock = asyncio.Lock()
 stop = asyncio.Event()
-USAGE = "Use /msone srt 491 493 for subtitles only, /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Controls · /msone status, /msone stop, /msone resume"
+USAGE = "Reply to one ZIP with /msone zip 509. Use /msone srt 491 493 for subtitles only, /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Controls · /msone status, /msone stop, /msone resume"
 
 
 async def deliver(dest, identity, operation, *args):
@@ -56,22 +56,64 @@ async def one(client, reader, peer, dest, number, auto):
     return result + "\n" + page if issue and page not in result else result
 
 
-async def send_subtitle(client, reader, dest, number, auto, page, summary, files):
+async def read_zip(account, message, page):
+    doc = message.document
+    if (not doc or not (doc.file_name or "").lower().endswith(".zip")
+            or not 0 < (doc.file_size or 0) <= msone_pack.PACK_LIMIT or message.has_protected_content):
+        raise msone.Problem("Expected an unprotected ZIP up to 12 MB")
+    stream = await account.download_media(message, in_memory=True)
+    if not stream:
+        raise msone.Problem("Could not download ZIP")
+    with stream:
+        stream.seek(0)
+        body = stream.read(msone_pack.PACK_LIMIT + 1)
+    if not body.startswith(b"PK"):
+        raise msone.Problem("Invalid ZIP")
+    return await asyncio.to_thread(msone.subtitle, body, page)
+
+
+async def send_subtitle(client, reader, dest, number, auto, page, summary, files, supplied=None):
     try:
-        data = await msone.download(page, number, getattr(files, "imdb_ids", ()))
+        archives = getattr(files, "archives", {})
+        if supplied is not None:
+            data = await read_zip(client, supplied, page)
+        elif len(archives) == 1 and msone_pack.season_info(page)[1] is not None:
+            try:
+                data = await read_zip(reader, next(iter(archives.values())), page)
+            except FloodWait:
+                raise
+            except Exception:
+                data = await msone.download(page, number, files.imdb_ids)
+        else:
+            data = await msone.download(page, number, getattr(files, "imdb_ids", ()))
+    except FloodWait:
+        raise
     except Exception as exc:
         reason = str(exc) if isinstance(exc, msone.Problem) else type(exc).__name__
         logging.warning("Msone %s manual subtitle (%s)", number, reason)
         return f"{summary} · {reason}\nUpload the subtitle manually to CB Files\n{page}"
-    file = io.BytesIO(data)
-    file.name = page.rstrip("/").split("/")[-1][:120] + ".Malayalam.srt"
-    if auto:
-        key = f"srt:{number}:{hashlib.sha256(data).hexdigest()}"
-        sent = await deliver(dest, key, reader.send_document, file)
-        return summary + (" · SRT uploaded" if sent else " · SRT already sent")
-    owner = int(Config.OWNER)
-    await paced_send(owner, client.send_document, owner, file, media=True)
-    return summary + " · Forward the SRT to CB Files."
+    pack = isinstance(data, msone_pack.Pack)
+    items = data.files if pack else [(page.rstrip("/").split("/")[-1][:120] + ".Malayalam.srt", data)]
+    sent = 0
+    for name, body in items:
+        file = io.BytesIO(body)
+        file.name = name
+        if auto:
+            key = f"srt:{number}:{hashlib.sha256(body).hexdigest()}"
+            sent += await deliver(dest, key, reader.send_document, file)
+        else:
+            owner = int(Config.OWNER)
+            await paced_send(owner, client.send_document, owner, file, media=True)
+            sent += 1
+    if pack:
+        target = "uploaded" if auto else "sent privately"
+        result = f"{summary} · {sent} SRT {target} · {len(items)-sent} already sent"
+        if data.rejected:
+            result += f" · {data.rejected} ZIP entries skipped\n{page}"
+        return result
+    if not auto:
+        return summary + " · Forward the SRT to CB Files."
+    return summary + (" · SRT uploaded" if sent else " · SRT already sent")
 
 
 JOBS = Database.mergebot.msone_jobs
@@ -99,6 +141,12 @@ async def run(client, message, args):
         stop.set()
         return await message.reply_text("Stopping after this release." if lock.locked() else "No active import.")
     owner = int(Config.OWNER)
+    supplied = None
+    if args[:1] == ["zip"]:
+        supplied = getattr(message, "reply_to_message", None)
+        if len(args) != 2 or not supplied or not supplied.document:
+            return await message.reply_text("Reply to a ZIP with /msone zip RELEASE_NUMBER")
+        args = ["srt", args[1]]
     retry = args[:1] == ["srt"]
     if retry:
         args = args[1:]
@@ -132,6 +180,14 @@ async def run(client, message, args):
         channel = await reader.get_chat(DEST)
         if not source.is_bot or channel.type != enums.ChatType.CHANNEL:
             raise msone.Problem("Check @msone_app and CB Files. Nothing sent.")
+        if supplied is not None:
+            try:
+                page, files = await msone.collect(reader, source.id, start, subtitles_only=True)
+            except msone.YearSkipped as exc:
+                return await message.reply_text(f"/{start} · Skipped by year filter ({exc})")
+            result = await send_subtitle(client, reader, channel.id, start, True, page,
+                                         f"/{start} · ZIP", files, supplied)
+            return await message.reply_text(result, disable_web_page_preview=True)
         if end is None:
             await message.reply_text("Checking latest releases via /new…")
             end = await msone.latest(reader, source.id)
