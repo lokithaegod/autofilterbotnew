@@ -27,8 +27,11 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         spec = importlib.util.spec_from_file_location("ms", "plugins/msone_import.py")
         self.p = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {k: MagicMock() for k in
-                ("pyrogram", "pyrogram.errors", "helpers.database", "helpers.telegram_flood", "config")}):
+                ("pymongo.errors", "pyrogram", "pyrogram.errors", "helpers.database", "helpers.telegram_flood", "config")}):
             sys.modules["pyrogram"].Client.on_message.return_value = lambda handler: handler
+            sys.modules["pymongo.errors"].PyMongoError = type("PyMongoError", (Exception,), {})
+            for name in ("FloodWait", "Forbidden", "Unauthorized"):
+                setattr(sys.modules["pyrogram.errors"], name, type(name, (Exception,), {}))
             spec.loader.exec_module(self.p)
         self.p.Config.OWNER = "99"
         self.reader = AsyncMock()
@@ -254,7 +257,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         await p.run(NS(history_reader=self.reader), message, ["1", "20"])
         self.assertIn(PAGE, message.reply_text.await_args_list[1].args[0])
         self.assertIn("Paused at /2", message.reply_text.await_args.args[0])
-        p.one = AsyncMock(side_effect=["/1 · failed\n" + PAGE, m.Problem("check source")])
+        p.one = AsyncMock(side_effect=["/1 · failed\n" + PAGE, m.AccessRequired("check source")])
         with self.assertRaises(m.Problem):
             await p.run(NS(history_reader=self.reader), message, ["1", "20"])
         self.assertIn(PAGE, message.reply_text.await_args.args[0])
@@ -294,3 +297,77 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             m.parse([msg(1, "Release 524")], 509, PAGE)
         with self.assertRaises(m.Problem):
             m.parse([msg(1, PAGE.replace("saw", "another"))], 509, PAGE)
+
+    async def test_missing_page_keeps_first_and_continues(self):
+        p = self.p
+        self.reader.get_chat.return_value = NS(id=-100, type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7, is_bot=True)
+        async def send(peer, command):
+            sent = msg(1)
+            if command == "/584":
+                self.rows = [sent, msg(2,"Release 584\n"+PAGE), msg(3,size=900000000),
+                             msg(4,"Next page: /584__page2")]
+            elif command == "/584__page2":
+                self.rows = [sent, msg(2,"Loading")]
+            else:
+                self.rows = [sent, msg(2,"Release 585\n"+PAGE), msg(5,size=800000000)]
+            return sent
+        self.reader.send_message.side_effect = send
+        p.deliver = AsyncMock(return_value=True)
+        message = AsyncMock()
+        with patch.object(m.asyncio, "sleep", AsyncMock()), patch.object(m,"download",AsyncMock(return_value=SRT)):
+            await p.run(NS(history_reader=self.reader),message,["584","585"])
+        self.assertEqual([c.args[1] for c in self.reader.send_message.await_args_list],
+                         ["/584","/584__page2","/585"])
+        self.assertEqual([c.args[1] for c in p.deliver.await_args_list if c.args[2]==self.reader.forward_messages],
+                         ["3","5"])
+        self.assertIn("Partial release · page 2",message.reply_text.await_args.args[0])
+        self.assertEqual(p.JOBS.update_one.call_args.args[1]["$set"]["next"],586)
+
+    async def test_delayed_reply_and_access_prompt(self):
+        checks = 0
+        async def history(*args, **kwargs):
+            nonlocal checks
+            checks += 1
+            if checks > 7:
+                yield msg(3, size=500000000)
+            yield msg(2,"Release 584\n"+PAGE)
+            yield msg(1)
+        with patch.object(m.asyncio, "sleep", AsyncMock()):
+            self.rows=[msg(1),msg(2,"Please join our channel")]
+            with self.assertRaises(m.AccessRequired):
+                await m.collect(self.reader,7,584)
+            self.reader.get_chat_history=history
+            self.assertEqual((await m.collect(self.reader,7,584))[1],{"3":3})
+
+    async def test_failure_groups_and_srt_continuation(self):
+        p = self.p
+        self.reader.get_chat.return_value = NS(id=-100, type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7, is_bot=True)
+        client = NS(history_reader=self.reader)
+        message = AsyncMock()
+        p.one = AsyncMock(side_effect=[m.Problem("no release")]*10 + [TimeoutError(), "OK"])
+        await p.run(client,message,["580","591"])
+        self.assertEqual(p.one.await_count,12)
+        self.assertIn("Needs review (10)",message.reply_text.await_args_list[1].args[0])
+        self.assertIn("/590 · TimeoutError",message.reply_text.await_args.args[0])
+        p.JOBS.update_one.reset_mock()
+        p.send_subtitle = AsyncMock(return_value="OK")
+        with patch.object(m,"collect",AsyncMock(side_effect=[m.Problem("missing"),(PAGE,{})])):
+            await p.run(client,AsyncMock(),["srt","580","581"])
+        self.assertEqual(p.send_subtitle.await_args.args[3],581)
+        p.JOBS.update_one.assert_not_called()
+
+    async def test_rate_limit_and_database(self):
+        p=self.p
+        self.reader.get_chat.return_value=NS(id=-100,type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value=NS(id=7,is_bot=True)
+        wait=p.FloodWait()
+        wait.value=1
+        p.one=AsyncMock(side_effect=[wait,"OK","OK"])
+        await p.run(NS(history_reader=self.reader),AsyncMock(),["584","585"])
+        self.assertEqual([c.args[-2] for c in p.one.await_args_list],[584,584,585])
+        p.one=AsyncMock(side_effect=p.PyMongoError())
+        with self.assertRaises(p.PyMongoError):
+            await p.run(NS(history_reader=self.reader),AsyncMock(),["584","585"])
+        self.assertEqual(p.one.await_count,1)
