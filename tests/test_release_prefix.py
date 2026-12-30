@@ -13,6 +13,24 @@ with patch.dict(sys.modules, {name: MagicMock() for name in (
 
 
 class ReleasePrefixTests(unittest.TestCase):
+    def test_one_piece_site_tag(self):
+        from helpers.output_name import clean_site_tag, output_name
+        from helpers.channel_review import Review
+        raw = "001 One Piece [720p] [Dual] [T4TSA.cc].mkv"
+        expected = "@Cine_budd_y.001.One.Piece.[720p].[Dual].mkv"
+        self.assertEqual(clean_site_tag(raw), "001 One Piece [720p] [Dual].mkv")
+        for tag in ("[T4TSA.cc]", "[t4tsa.CC]", "T4TSA.cc", "(@T4TSA.cc)"):
+            self.assertEqual(suggested_name(raw.replace("[T4TSA.cc]", tag)), expected)
+        self.assertEqual(output_name(expected.replace(".mkv", ".[T4TSA.cc].mkv")), expected)
+        self.assertEqual(suggested_name(expected), expected)
+        self.assertNotIn("T4TSA", mux_caption(suggested_name(raw)))
+        self.assertEqual(clean_site_tag("MyT4TSA.ccX.mkv"), "MyT4TSA.ccX.mkv")
+        review = Review(0, 0, 0, {1: {"name": raw}}, {2: {"name": "001.srt"}},
+                        {}, {}, [], private=True)
+        text, rows = review.move(("missing", 0, 0, 0)).render()
+        self.assertNotIn("T4TSA", text + str(rows))
+        self.assertEqual(review.videos[1]["name"], raw)
+
     def test_filename_and_caption(self):
         for prefix in ("TEAM.GOAT.", "TEAM_GOAT_", "Team Goat ", "@team-goat-", "TeamGoat."):
             name = suggested_name("@Cine_budd_y." + prefix + "മലയാളം.Home.Alone.1990.mkv")

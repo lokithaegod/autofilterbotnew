@@ -2,11 +2,13 @@
 from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
+from helpers.output_name import clean_site_tag
+
 PAGE = 6
 
 
 def label(post):
-    name = " ".join(post["name"].split())
+    name = " ".join(clean_site_tag(post["name"]).split())
     return name if len(name) <= 45 else name[:30] + "…" + name[-12:]
 
 
@@ -133,4 +135,4 @@ class Review:
                 lines.append(f"Page {self.page + 1} of {(len(items) + PAGE - 1) // PAGE}")
                 rows.append(nav)
             rows.append([button("Back to batch", "home")])
-        return "\n".join(lines), rows
+        return "\n".join(clean_site_tag(line) for line in lines), rows
