@@ -10,7 +10,7 @@ from pyrogram.errors import RPCError
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from helpers.display_progress import stage_progress
-from helpers.manual_preview import cached_video
+from helpers.manual_preview import cached_video, fallback_path
 from helpers.release_check import ReleaseProgress, check_release
 from helpers.media_cleanup import run_manual_mux
 from helpers.mux_integrity import probe_media, verified_download
@@ -204,7 +204,8 @@ class Check(ReferenceFlow):
         media = video_media(self.movie)
         self.local = self.local or cached_video(self.uid, self.movie)
         if not self.partial:
-            self.partial = PartialVideo(client, self.movie, self.folder / "source.video", self.current)
+            target = fallback_path(self.uid, self.movie) if self.apply_to_editor else self.folder / "source.video"
+            self.partial = PartialVideo(client, self.movie, target, self.current)
         self.info = await probe_media(self.local) if self.local else await self.partial.inspect()
         self.video = Video.read(media.file_name or "Video", self.info)
         if not self.video.fps and not self.local and not self.reference_mode:
@@ -219,8 +220,9 @@ class Check(ReferenceFlow):
             return
         self.partial.movie = fresh
         await self.control.edit("Downloading and verifying the approved video…")
+        target = fallback_path(self.uid, fresh) if self.apply_to_editor else self.folder / "source.video"
         path = await run_manual_mux(self.uid, verified_download(
-            self.partial, fresh, file_name=self.folder / "source.video", verify_video=True,
+            self.partial, fresh, file_name=target, verify_video=True,
             progress=stage_progress(self.control, "Downloading…", unit="bytes", transfer_details=True)))
         if isinstance(path, asyncio.CancelledError):
             self.close()
@@ -461,6 +463,22 @@ async def run(session, client, action):
             session.arm()
 
 
+async def open_editor_sync(client, uid, message, movie, subtitle, apply):
+    if uid in sessions:
+        raise ValueError("Finish the current sync or use /subtitle stop first.")
+    control = await message.reply_text("Opening subtitle sync…")
+    if uid in sessions:
+        await control.edit("Use your latest sync check.")
+        return
+    session = sessions[uid] = Check(uid, control)
+    session.reference_mode = True
+    session.movie = movie
+    session.files = [subtitle]
+    session.apply_to_editor = apply
+    await run(session, client, "scanref")
+    return session
+
+
 async def sync_command(client, message):
     uid = message.from_user.id
     cmd = [arg.lower() for arg in message.command]
@@ -559,7 +577,10 @@ async def collect(message):
                 await message.reply_text("Maximum 10 subtitle files, up to 4 MB each.")
                 return True
             if all(m.id != message.id for m in session.files):
-                session.files.append(message)
+                if session.apply_to_editor:
+                    session.files.insert(0, message)
+                else:
+                    session.files.append(message)
         else:
             await message.reply_text(HELP)
             return True

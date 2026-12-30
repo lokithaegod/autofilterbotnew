@@ -428,6 +428,26 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("timing sections", await self.click("basic"))
         await self.click("close")
 
+    async def test_linked_editor_sync(self):
+        english = self.external_reference()
+        applied = []
+        async def apply(path):
+            applied.append(sync.parse_srt(path.read_bytes()))
+            return True
+        session = await ui.open_editor_sync(self, 42, self.cmd, self.movie, self.sub, apply)
+        self.assertEqual(session.files, [self.sub])
+        self.assertTrue(await ui.collect(english))
+        self.assertEqual(session.files, [english, self.sub])
+        self.assertNotIn("swap", session.actions)
+        await self.click("external")
+        await self.click("advanced")
+        self.assertNotIn("mux", session.actions)
+        await self.click("apply", uid=43)
+        self.assertFalse(applied)
+        await self.click("apply")
+        self.assertEqual(applied, [session.result.cues])
+        self.assertFalse(session.current())
+
     async def test_reference_external_methods_and_reset(self):
         english = self.external_reference()
         await ui.sync_command(self, self.cmd)
@@ -502,6 +522,23 @@ class SyncFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Malayalam SRT: Cue 1, line 2", note)
         self.assertIn("Malayalam SRT: Cue 1", await self.click("external"))
         self.assertNotIn("methods", session.actions)
+
+    async def test_editor_embedded_track_reuses_full_download(self):
+        self.external_reference()
+        self.source = Path("Movie.withsubs.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(type(self).source), "-i", str(self.eng),
+                        "-map", "0", "-map", "1:s", "-c", "copy", "-metadata:s:s:0", "language=eng",
+                        str(self.source)], check=True)
+        self.movie.video.file_size = self.source.stat().st_size
+        session = await ui.open_editor_sync(self, 42, self.cmd, self.movie, self.sub, AsyncMock(return_value=True))
+        await self.click("eng2")
+        self.assertFalse(session.local)
+        await self.click("approve")
+        self.assertEqual(session.screen, "methods")
+        await self.click("advanced")
+        await self.click("apply")
+        self.assertFalse(session.current())
+        self.assertEqual(ui.cached_video(42, self.movie), session.local)
 
     async def test_reference_embedded_approval_and_mux(self):
         import test_manual_preview as manual_tests

@@ -38,6 +38,7 @@ class Editor:
     preview_index: int | None = None
     position: object = "beginning"
     slot: str = ""
+    sync_session: object = None
 
     @classmethod
     def create(cls, queue, identities, filename, catalog, store):
@@ -88,6 +89,7 @@ class Editor:
             row(("🔊 Audio", "audio"), ("💬 Subtitles", "subtitle"))
             row(("✏️ File name", "file"), ("🎬 Preview", "video"))
             row(("🧹 Option C", "clean"), ("💾 Presets", "presets"))
+            row(("🎯 Subtitle sync", "sync"))
             row(("✅ Start mux", "mux"), ("Cancel", "cancel"))
         elif self.screen == "list":
             group = self.plan.group(self.kind)
@@ -122,6 +124,8 @@ class Editor:
                 if any(x is not t and x.signature == t.signature for x in self.plan.group("audio")):
                     lines.append("Similar audio metadata. Listen before removing a track.")
                 row(("🎧 Listen 30s", "listen"), ("🎬 Video with audio", "video"))
+            if t.kind == "subtitle" and t.source and t.keep:
+                row(("🎯 Sync this subtitle", "sync"))
             row(("Rename", "rename"), ("Language", "language"))
             row(("⭐ Set default", "default"), ("Remove" if t.keep else "Restore", "toggle"))
             row(("↑ Earlier", "up"), ("↓ Later", "down"))

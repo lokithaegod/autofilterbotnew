@@ -39,8 +39,6 @@ from __init__ import (
     MERGE_MODE,
     SUBTITLE_EXTENSIONS,
     SUBTITLE_VIDEO_EXTENSIONS,
-    UPLOAD_AS_DOC,
-    UPLOAD_TO_DRIVE,
     VIDEO_EXTENSIONS,
     bMaker,
     formatDB,
