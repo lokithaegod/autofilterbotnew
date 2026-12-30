@@ -520,3 +520,41 @@ class Msone(unittest.IsolatedAsyncioTestCase):
                 m.addon,"fetch",AsyncMock(return_value=SRT)), patch.object(
                 m,"browser_download",AsyncMock(return_value=b"fallback")):
             self.assertEqual(await m.download(page,509,{ident}),b"fallback")
+
+    async def test_prefetch_overlaps_forward_and_cleans_up(self):
+        import asyncio
+        for fail in (True, False):
+            started, finish, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            order = []
+            async def download(*args):
+                try:
+                    started.set()
+                    await finish.wait()
+                    return SRT
+                finally:
+                    closed.set()
+            async def send(dest, key, *args):
+                await asyncio.wait_for(started.wait(), 1)
+                order.append(key.split(":")[0])
+                if fail:
+                    raise ConnectionError()
+                finish.set()
+                return True
+            self.p.deliver = send
+            with patch.object(m, "collect", AsyncMock(return_value=(PAGE, {"video": 4}))), \
+                    patch.object(m, "download", download):
+                if fail:
+                    with self.assertRaises(ConnectionError):
+                        await self.p.one(None, self.reader, 7, -100, 491, True)
+                    self.assertEqual(order, ["video"])
+                else:
+                    await self.p.one(None, self.reader, 7, -100, 491, True)
+                    self.assertEqual(order, ["video", "srt"])
+                self.assertTrue(closed.is_set())
+
+    async def test_stable_movie_page_without_video_in_srt_mode(self):
+        self.rows = [self.header]
+        with patch.object(m.asyncio, "sleep", AsyncMock()) as sleep:
+            page, _ = await m.collect(self.reader, 7, 491, subtitles_only=True)
+            self.assertEqual(page, PAGE)
+            self.assertEqual([c.args[0] for c in sleep.await_args_list], [2, 3])

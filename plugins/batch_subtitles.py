@@ -16,6 +16,7 @@ from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
 from helpers.channel_review import Review
 from helpers.direct_mux import matching_name, alias_for_pair, remember_pair, explain_miss
+from helpers.cine_speed import Timer
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from contextlib import nullcontext
 from helpers.destination import Duplicate, destination_lock, history
@@ -95,10 +96,6 @@ async def cancel_direct_batch(user_id, *, any_batch=False):
     if batches.get(user_id) is batch:
         batches.pop(user_id)
     return "Batch cancelled. Files already posted remain in Muxed files."
-
-
-async def cancel_all_batches():
-    await asyncio.gather(*(cancel_direct_batch(user_id, any_batch=True) for user_id in tuple(batches)))
 
 
 async def collect_batch_file(message):
@@ -310,6 +307,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
     for position, (episode, video, subtitle) in enumerate(pairs, 1):
         label = f"{display_filename(episode)} ({position}/{len(pairs)})"
         try:
+            timing = Timer("Batch mux")
             video = await refresh_item(client, uid, fingerprint(video), False)
             subtitle = await refresh_item(client, uid, fingerprint(subtitle), True)
             guard = destination_lock(video[1]) if direct else nullcontext()
@@ -333,8 +331,10 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                         raise ValueError("Download failed.")
                     if direct and any(Path(path).stat().st_size > MAX_FILE_BYTES for path in (video_path, subtitle_path)):
                         raise ValueError("Downloaded file exceeds 2 GB.")
+                    timing.mark("Source checks + downloads")
                     original = subtitle_path
                     subtitle_path = await prepare(client, uid, mode, video_path, subtitle_path, video[1])
+                    timing.mark("Sync")
                     output = folder / suggested_name(video[1])
                     await progress_status.edit(f"{label} · Muxing…")
                     result = await MergeSubNew(
@@ -345,6 +345,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                         raise ValueError("Mux failed.")
                     if direct and output.stat().st_size > MAX_FILE_BYTES:
                         raise ValueError("Finished MKV exceeds 2 GB.")
+                    timing.mark("Mux + validation")
                     thumbnail = None
                     if direct:
                         thumbnail = await retry_flood_wait("batch-download", owner_thumbnail, client, folder)
@@ -366,6 +367,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                     if direct:
                         await history.check(client, video[1], output.stat().st_size)
                     await checkpoint(position, "sending")
+                    timing.mark("Upload preparation")
                     try:
                         if direct:
                             sent = await paced_send(
@@ -378,7 +380,9 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                             raise ValueError("Telegram did not confirm delivery.")
                         if direct:
                             history.remember(sent)
+                        timing.mark("Upload + Telegram waits")
                         await checkpoint(position, "sent")
+                        timing.finish()
                         await ops.count(sent=1, synced=int(original != subtitle_path))
                         cleared = ops.temporary_bytes(folder)
                     except Exception:

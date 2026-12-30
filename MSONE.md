@@ -41,3 +41,15 @@ A verified season can use one unprotected ZIP in the source reply. Otherwise the
 The owner can also reply to their own matching season ZIP with `/msone zip 509` in private. This verifies the source release and year, then posts the supplied subtitles to CB Files without forwarding videos or changing the range checkpoint. The owner selects the correct archive. Use `/msone srt 509` for automatic retrieval.
 
 Only validated Malayalam SRTs are sent, in episode order where identifiable. Unnumbered entries retain a sanitized filename. Other seasons, invalid subtitles and duplicate contents are skipped. Delivery records are per release and content, including on retry. ZIPs stay in memory (12 MB archive, 150 SRTs, 32 MB expanded total, 3 MB per entry). No recursive extraction.
+
+Movie subtitle downloads start while videos are being forwarded. Telegram sends remain
+sequential, with subtitles last. A source ZIP is read after forwarding. The owner can
+use /speed to see recent in-memory stage averages since restart. Msone samples cover
+normal imports with eligible video, including subtitle fallback results, excluding SRT-only retries.
+
+Mux controls are personal even for the owner. /cancel and /cancelall stop your manual
+and batch muxes, discard your range review and pause your channel jobs. /channelmux
+cancel interrupts only your channel jobs. /channelmux off or /queue pause lets the
+current job finish. Personal pauses survive restarts and new approvals. Resume your
+jobs with /channelmux on or /queue resume. Verify interrupted sends before retrying.
+Msone uses its own /msone stop and /msone resume commands.

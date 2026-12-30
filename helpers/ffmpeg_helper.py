@@ -1,4 +1,5 @@
 import asyncio
+import math
 import subprocess
 import shutil
 import os
@@ -121,7 +122,13 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
         for index in range(1, sub_track + len(kept)):
             muxcmd += [f"-disposition:s:{index}", "-default"]
     muxcmd.append(output)
-    duration = await media_duration(filePath)
+    # The input probe already includes format.duration. Use the old probe as fallback.
+    try:
+        duration = float((original.get("format") or {}).get("duration"))
+    except (ValueError, TypeError):
+        duration = None
+    if not duration or not math.isfinite(duration) or duration < 0:
+        duration = await media_duration(filePath)
     for attempt in range(2):
         verified = False
         try:

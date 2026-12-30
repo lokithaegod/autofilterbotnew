@@ -11,7 +11,7 @@ MAX_AGE = 24 * 60 * 60
 logger = logging.getLogger(__name__)
 active_channel = set()
 active_media_jobs = Counter()
-active_manual_muxes = set()
+active_manual_muxes = {}
 DOWNLOADS = Path("downloads")
 
 
@@ -29,20 +29,20 @@ def media_job(handler):
     return protected
 
 
-async def run_manual_mux(operation):
+async def run_manual_mux(user_id, operation):
     task = asyncio.create_task(operation)
-    active_manual_muxes.add(task)
+    active_manual_muxes[task] = user_id
     try:
         result, = await asyncio.gather(task, return_exceptions=True)
         if isinstance(result, Exception):
             raise result
         return result
     finally:
-        active_manual_muxes.discard(task)
+        active_manual_muxes.pop(task, None)
 
 
-async def cancel_manual_muxes():
-    tasks = tuple(task for task in active_manual_muxes if not task.done())
+async def cancel_manual_muxes(user_id):
+    tasks = tuple(task for task, uid in active_manual_muxes.items() if uid == user_id and not task.done())
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)

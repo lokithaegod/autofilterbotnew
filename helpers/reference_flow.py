@@ -228,7 +228,7 @@ class ReferenceFlow:
                     return "This private upload exceeds 2 GB. Save the SRT and use /addsubs."
                 output = self.folder / suggested_name(self.video.name)
                 await self.control.edit("Muxing and verifying the reviewed file…")
-                result = await run_manual_mux(MergeSubNew(
+                result = await run_manual_mux(self.uid, MergeSubNew(
                     str(self.local), str(path), self.uid, [str(self.local), str(path)],
                     output_path=output, status=self.control, track_preset="option_c"))
                 if not result or isinstance(result, asyncio.CancelledError):

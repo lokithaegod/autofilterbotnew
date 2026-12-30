@@ -219,7 +219,7 @@ class Check(ReferenceFlow):
             return
         self.partial.movie = fresh
         await self.control.edit("Downloading and verifying the approved video…")
-        path = await run_manual_mux(verified_download(
+        path = await run_manual_mux(self.uid, verified_download(
             self.partial, fresh, file_name=self.folder / "source.video", verify_video=True,
             progress=stage_progress(self.control, "Downloading…", unit="bytes", transfer_details=True)))
         if isinstance(path, asyncio.CancelledError):

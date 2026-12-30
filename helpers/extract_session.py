@@ -193,7 +193,7 @@ class Session:
             await self.message.edit("Downloading the approved video…")
             self.partial.movie = latest
             progress = stage_progress(self.message, "Downloading…", unit="bytes", transfer_details=True)
-            path = await run_manual_mux(verified_download(self.partial, latest, file_name=self.target,
+            path = await run_manual_mux(self.uid, verified_download(self.partial, latest, file_name=self.target,
                                                            verify_video=True, progress=progress))
             if isinstance(path, asyncio.CancelledError):
                 self.close()

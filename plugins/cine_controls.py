@@ -11,7 +11,7 @@ from helpers import operations as ops
 from helpers.destination import history, identity, matches
 from helpers.direct_mux import media_key
 from helpers.job_sync import MODES, decide
-from plugins.channel_mux import SOURCE, posts, settings, can_select_range, range_lock
+from plugins.channel_mux import SOURCE, posts, can_select_range, set_channel_enabled
 from plugins.batch_subtitles import batches, restore, batch_media_key
 
 
@@ -76,12 +76,10 @@ async def queue(client, message, args):
     if args == ["restore"]:
         return await restore(client,message)
     if args in (["pause"],["resume"]):
-        async with range_lock(client):
-            await asyncio.to_thread(settings.update_one, {"_id":SOURCE},
-                                    {"$set":{"range_enabled":args[0]=="resume"}}, upsert=True)
-        return "Paused after current job." if args[0]=="pause" else "Channel queue resumed."
+        await set_channel_enabled(client, uid, args[0] == "resume")
+        return "Your queue paused after current job." if args[0]=="pause" else "Your channel queue resumed."
     base = {"source":SOURCE,"range_subtitle":{"$exists":True}}
-    if not owner:
+    if not owner or args[:1] in (["skip"], ["remove"]):
         base["approved_by"] = uid
     if args == ["skip"]:
         current = getattr(client,"current_channel",None)

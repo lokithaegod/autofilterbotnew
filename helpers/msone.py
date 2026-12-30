@@ -142,7 +142,7 @@ async def collect(reader, peer, number, *, subtitles_only=False):
     while command:
         try:
             sent = await reader.send_message(peer, command)
-            (page, batch), replies = await read_page(reader, peer, number, sent, page)
+            (page, batch), replies = await read_page(reader, peer, number, sent, page, subtitles_only=subtitles_only)
             if index == 1:
                 year = check_year(page, replies)
             for msg in replies:
@@ -169,11 +169,11 @@ async def collect(reader, peer, number, *, subtitles_only=False):
     return page, files
 
 
-async def read_page(reader, peer, number, sent, verified_page):
+async def read_page(reader, peer, number, sent, verified_page, *, subtitles_only=False):
     previous = None
     result = None
     # Re-read the same request on a delayed reply. Sending it twice can mix replies.
-    for delay in (2, 2, 3, 3, 4, 5, 6, 8, 12, 15):
+    for delay in (2, 3, 3, 4, 5, 6, 8, 12, 17):
         await asyncio.sleep(delay)
         replies = []
         async for m in reader.get_chat_history(peer, limit=80):
@@ -191,8 +191,9 @@ async def read_page(reader, peer, number, sent, verified_page):
         result = parse(replies, number, verified_page)
         ids = [m.id for m in replies]
         has_media = any((m.document or m.video) and VIDEO.fullmatch((m.document or m.video).file_name or "") for m in replies)
-        if result and has_media and previous == ids and delay >= 3:
-            return result, replies
+        if result and previous == ids and delay >= 3:
+            if has_media or (subtitles_only and msone_pack.season_info(result[0])[1] is None):
+                return result, replies
         previous = ids
     if result and (not verified_page or has_media):
         return result, replies
