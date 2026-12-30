@@ -2,13 +2,13 @@
 
 Use the CineBuddy owner's private chat. The existing Telegram user session needs access to @msone_app and posting rights in @trymoviesgsllery (CB Files). Open the source bot once if it needs Start. Only import files you have permission to share.
 
-- `/msone 491` sends /491 to the source and forwards eligible videos to CB Files. It tries to upload the verified Malayalam SRT there too.
-- `/msone 491 500` runs an inclusive range, up to 20 releases per command. Avoid other searches in the source chat during collection.
-- `/msone 491 manual` sends the SRT privately for manual posting. Videos still go to CB Files.
+- `/msone 491` asks @msone_app for /new and runs from 491 through the highest recognizable release in that fresh reply. It forwards eligible videos to CB Files. Use /msone 491 491 for a single release. It tries to upload the verified Malayalam SRT there too.
+- `/msone 491 500` runs an inclusive range, without the old 20-release cap. Avoid other searches in the source chat during collection.
+- `/msone 491 491 manual` sends the SRT privately for manual posting. Videos still go to CB Files.
 - `/msone stop` finishes the current release and stops the range.
 
 File sizes are inclusive, 450,000,000 through 2,000,000,000 bytes regardless of resolution. Protected media are excluded. The collector requires the requested release label and one Msone language page in the fresh reply. It waits for a quiet sample within a 25-second polling schedule. Late files may require repeating the command.
 
 The public page must confirm the release number and offer one recognizable same-site download. One UTF-8 Malayalam SRT, direct or inside a ZIP, is accepted. Otherwise follow the private page link and upload manually. Timing and edition are not verified. This command does not start a mux or change existing channel automation.
 
-MongoDB tracks this importer's sends by destination and Telegram file identity, or by release and SRT digest. It does not scan older manual posts. A send with unknown outcome stays pending to prevent accidental duplicates. Compare CB Files with the source before resolving a pending record in msone_imports. Ranges do not resume automatically after restart.
+MongoDB tracks this importer's sends by destination and Telegram file identity, or by release and SRT digest. It does not scan older manual posts. A send with unknown outcome stays pending to prevent accidental duplicates. Compare CB Files with the source before resolving a pending record in msone_imports. Use /msone status and /msone resume after a restart or interruption. Starting another range replaces the last checkpoint. The end is fixed at launch. If /new is unreadable, supply both numbers. Unexpected replies pause the range for review.
