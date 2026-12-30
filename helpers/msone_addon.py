@@ -2,13 +2,19 @@
 import asyncio
 import json
 import re
+import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 API = "https://addon.malayalamsubtitles.org"
 LIMIT = 3_000_000
 IMDB = re.compile(r"tt[0-9]{7,10}")
 # Independently confirmed release mapping. Never match by number alone.
-VERIFIED = {(491, "/languages/english/saw-2004"): "tt0387564"}
+VERIFIED = {
+    (491, "/languages/english/saw-2004"): "tt0387564",
+    (492, "/languages/english/death-by-hanging-1968"): "tt0063198",
+    (493, "/languages/english/memories-of-underdevelopment-1968"): "tt0063291",
+}
+CINEMETA = "https://v3-cinemeta.strem.io"
 
 
 class Unavailable(Exception):
@@ -17,7 +23,7 @@ class Unavailable(Exception):
 
 async def fetch(url, stage):
     # Keep signed URLs out of process arguments and diagnostic messages.
-    if not re.fullmatch(r'https://[a-z.]+/[^\x00-\x20"\\\x7f]*', url):
+    if not re.fullmatch(r'https://[a-z0-9.-]+/[^\x00-\x20"\\\x7f]*', url):
         raise Unavailable("Invalid URL")
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -41,14 +47,16 @@ async def fetch(url, stage):
     return data
 
 
-async def rows(path, key):
-    result = json.loads(await fetch(API + path, key))
+async def rows(path, key, origin=API):
+    result = json.loads(await fetch(origin + path, key))
     if not isinstance(result, dict) or not isinstance(result.get(key), list):
         raise Unavailable(f"Invalid {key} response")
     return [item for item in result[key] if isinstance(item, dict)]
 
 
 def title_key(name):
+    name = unicodedata.normalize("NFKD", name.replace("&", " and "))
+    name = "".join(c for c in name if not unicodedata.combining(c))
     return " ".join(re.findall(r"[^\W_]+", name.casefold()))
 
 
@@ -69,20 +77,47 @@ async def resolve(page, number, hints):
     name = title_key(title)
     if not name:
         raise Unavailable("Empty title")
-    catalog = await rows("/catalog/movie/msone-movies/search=" + quote(name, safe="") + ".json", "metas")
-    ids = set()
-    for item in catalog:
-        if item.get("type", "movie") != "movie" or title_key(str(item.get("name"))) != name:
-            continue
-        date = str(item.get("year") or item.get("releaseInfo") or item.get("released") or "")
-        if not re.fullmatch(year + r"(?:-\d\d-\d\d(?:T.*)?)?", date):
-            continue
-        ident = item.get("imdb_id") or item.get("id")
-        if isinstance(ident, str) and IMDB.fullmatch(ident):
-            ids.add(ident)
+    query = quote(name, safe="") + ".json"
+    try:
+        catalog = await rows("/catalog/movie/msone-movies/search=" + query, "metas")
+    except (Unavailable, ValueError):
+        catalog = []
+    ids, undated = candidates(catalog, name, year)
+    if not ids:
+        # Send only the public title. Never send the signed link or chat data.
+        try:
+            other = await rows("/catalog/movie/top/search=" + query, "metas", CINEMETA)
+        except (Unavailable, ValueError) as exc:
+            raise Unavailable("No Msone match and Cinemeta unavailable") from exc
+        ids, _ = candidates(other, name, year)
+        if undated:
+            ids &= undated
     if len(ids) != 1:
-        raise Unavailable("No unique catalogue match")
+        raise Unavailable("Multiple movie IDs" if ids else "No verified title and year")
     return ids.pop()
+
+
+def candidates(catalog, name, year):
+    ids, undated = set(), set()
+    for item in catalog:
+        if item.get("type", "movie") != "movie":
+            continue
+        raw = item.get("name") or item.get("title")
+        if not isinstance(raw, str):
+            continue
+        title = re.fullmatch(r"(.+?)\s*\(((?:19|20)\d{2})\)\s*", raw)
+        if title_key(title[1] if title else raw) != name:
+            continue
+        date = str(item.get("year") or item.get("releaseInfo") or item.get("released")
+                   or item.get("release_date") or "").strip()
+        if title and title[2] != year:
+            continue
+        if date and not re.fullmatch(year + r"(?:-\d\d-\d\d(?:T.*)?)?", date):
+            continue
+        ident = item.get("imdb_id") or item.get("imdbId") or item.get("id")
+        if isinstance(ident, str) and IMDB.fullmatch(ident):
+            (ids if date or title else undated).add(ident)
+    return ids, undated
 
 
 async def download(page, number, hints=()):
