@@ -26,6 +26,10 @@ func PrivateAutofilter(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if handled, err := aliasEditReply(bot, ctx.Message); handled {
 		return err
 	}
+	if ctx.Data == nil {
+		ctx.Data = make(map[string]any)
+	}
+	ctx.Data["directImportSearch"] = true
 	return Autofilter(bot, ctx)
 }
 
@@ -209,8 +213,13 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	if premiumErr != nil {
 		_app.Log.Warn("premium search unavailable", zap.Error(premiumErr))
 	}
-	if premiumErr == nil && searchContext.Err() == nil && discussionSources.accepts(ctx.Message, time.Now()) {
-		queueDiscussion(ctx.Message, search)
+	var confirm []gotgbot.InlineKeyboardButton
+	if premiumErr == nil && searchContext.Err() == nil {
+		if discussionSources.accepts(ctx.Message, time.Now()) {
+			queueDiscussion(ctx.Message, search)
+		} else if ctx.Data["directImportSearch"] == true && importReady.Load() {
+			confirm = privateImport(ctx.Message, search, len(files) > 0 || len(premiumPages) > 0)
+		}
 	}
 	if len(files) == 0 && len(premiumPages) == 0 {
 		if premiumErr == nil && searchContext.Err() == nil && ctx.Message != nil {
@@ -223,7 +232,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 				text := "🔎 No exact match for “" + query + "”.\nDid you mean one of these? Tap to search:"
 				return bot.SendMessage(inputMessage.GetChat().Id, text, &gotgbot.SendMessageOpts{
 					ReplyParameters: &gotgbot.ReplyParameters{MessageId: inputMessage.GetMessageId()},
-					ReplyMarkup:     gotgbot.InlineKeyboardMarkup{InlineKeyboard: suggestionButtons(token, suggestions)},
+					ReplyMarkup:     gotgbot.InlineKeyboardMarkup{InlineKeyboard: addImportPrompt(suggestionButtons(token, suggestions), confirm)},
 				})
 			}
 		}
@@ -234,6 +243,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		if inputMessage.GetChat().Type == "private" && len("notify|"+query) <= 64 {
 			rows = append([][]gotgbot.InlineKeyboardButton{{{Text: "Notify me when available", CallbackData: "notify|" + query}}}, rows...)
 		}
+		rows = addImportPrompt(rows, confirm)
 		vals := _app.BasicMessageValues(ctx, map[string]any{"query": query})
 		return bot.SendMessage(inputMessage.GetChat().Id, format.KeyValueFormat(_app.Config.GetNoResultText(), vals), &gotgbot.SendMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{
