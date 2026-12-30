@@ -2,14 +2,13 @@ import asyncio
 import os
 import time
 
-from bot import (AUDIO_EXTENSIONS, LOGGER, UPLOAD_AS_DOC, UPLOAD_TO_DRIVE,
+from bot import (AUDIO_EXTENSIONS, LOGGER,
                  VIDEO_EXTENSIONS, delete_all, formatDB, gDict, queueDB)
 from config import Config
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
 from helpers.display_progress import Progress
 from helpers.ffmpeg_helper import MergeAudio, take_screen_shot
-from helpers.rclone_upload import rclone_driver, rclone_upload
 from helpers.uploader import uploadVideo
 from helpers.utils import UserSettings
 from PIL import Image
@@ -19,7 +18,6 @@ from pyrogram.types import CallbackQuery, Message
 
 
 async def mergeAudio(c: Client, cb: CallbackQuery, new_file_name: str):
-    omess = cb.message.reply_to_message
     files_list = []
     await cb.message.edit("⭕ Processing...")
     duration = 0
@@ -94,14 +92,6 @@ async def mergeAudio(c: Client, cb: CallbackQuery, new_file_name: str):
     await asyncio.sleep(4)
     merged_video_path = new_file_name
 
-    if UPLOAD_TO_DRIVE[f"{cb.from_user.id}"]:
-        # uploads to drive using rclone
-        await rclone_driver(omess, cb, merged_video_path)
-        await delete_all(root=f"downloads/{str(cb.from_user.id)}")
-        queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
-        formatDB.update({cb.from_user.id: None})
-        return
-
     if file_size > 2044723200 and Config.IS_PREMIUM == False:
         await cb.message.edit(
             f"Video is Larger than 2GB Can't Upload,\n\n Tell {Config.OWNER_USERNAME} to add premium account to get 4GB TG uploads"
@@ -168,12 +158,7 @@ async def mergeAudio(c: Client, cb: CallbackQuery, new_file_name: str):
         c=c,
         cb=cb,
         merged_video_path=merged_video_path,
-        width=width,
-        height=height,
-        duration=duration,
         video_thumbnail=video_thumbnail,
-        file_size=os.path.getsize(merged_video_path),
-        upload_mode=UPLOAD_AS_DOC[f"{cb.from_user.id}"],
     )
     await cb.message.delete(True)
     await delete_all(root=f"downloads/{str(cb.from_user.id)}")

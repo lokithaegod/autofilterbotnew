@@ -17,12 +17,7 @@ async def uploadVideo(
     c: Client,
     cb: CallbackQuery,
     merged_video_path,
-    width,
-    height,
-    duration,
     video_thumbnail,
-    file_size,
-    upload_mode: bool,
 ):
     filename = os.path.basename(merged_video_path)
     # Report your errors in telegram group (@yo_codes).
@@ -30,35 +25,18 @@ async def uploadVideo(
         sent_ = None
         prog = Progress(cb.from_user.id, c, cb.message)
         async with userBot:
-            if upload_mode is False:
-                c_time = time.time()
-                sent_: Message = await userBot.send_video(
-                    chat_id=int(LOGCHANNEL),
-                    video=merged_video_path,
-                    height=height,
-                    width=width,
-                    duration=duration,
-                    thumb=video_thumbnail,
-                    caption=f"{mux_caption(f'`{filename}`')}\n\nMerged for: {cb.from_user.mention}",
-                    progress=prog.progress_for_pyrogram,
-                    progress_args=(
-                        f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
-                        c_time,
-                    ),
-                )
-            else:
-                c_time = time.time()
-                sent_: Message = await userBot.send_document(
-                    chat_id=int(LOGCHANNEL),
-                    document=merged_video_path,
-                    thumb=video_thumbnail,
-                    caption=f"{mux_caption(f'`{filename}`')}\n\nMerged for: <a href='tg://user?id={cb.from_user.id}'>{cb.from_user.first_name}</a>",
-                    progress=prog.progress_for_pyrogram,
-                    progress_args=(
-                        f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
-                        c_time,
-                    ),
-                )
+            c_time = time.time()
+            sent_: Message = await userBot.send_document(
+                chat_id=int(LOGCHANNEL),
+                document=merged_video_path,
+                thumb=video_thumbnail,
+                caption=f"{mux_caption(f'`{filename}`')}\n\nMerged for: <a href='tg://user?id={cb.from_user.id}'>{cb.from_user.first_name}</a>",
+                progress=prog.progress_for_pyrogram,
+                progress_args=(
+                    f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
+                    c_time,
+                ),
+            )
             if sent_ is not None:
                 await paced_send(
                     cb.message.chat.id, c.copy_message, media=True,
@@ -73,39 +51,20 @@ async def uploadVideo(
         try:
             sent_ = None
             prog = Progress(cb.from_user.id, c, cb.message)
-            if upload_mode is False:
-                c_time = time.time()
-                sent_: Message = await paced_send(
-                    cb.message.chat.id, c.send_video, media=True,
-                    chat_id=cb.message.chat.id,
-                    video=merged_video_path,
-                    height=height,
-                    width=width,
-                    duration=duration,
-                    thumb=video_thumbnail,
-                    caption=mux_caption(filename),
-                    parse_mode=enums.ParseMode.DISABLED,
-                    progress=prog.progress_for_pyrogram,
-                    progress_args=(
-                        f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
-                        c_time,
-                    ),
-                )
-            else:
-                c_time = time.time()
-                sent_: Message = await paced_send(
-                    cb.message.chat.id, c.send_document, media=True,
-                    chat_id=cb.message.chat.id,
-                    document=merged_video_path,
-                    thumb=video_thumbnail,
-                    caption=mux_caption(filename),
-                    parse_mode=enums.ParseMode.DISABLED,
-                    progress=prog.progress_for_pyrogram,
-                    progress_args=(
-                        f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
-                        c_time,
-                    ),
-                )
+            c_time = time.time()
+            sent_: Message = await paced_send(
+                cb.message.chat.id, c.send_document, media=True,
+                chat_id=cb.message.chat.id,
+                document=merged_video_path,
+                thumb=video_thumbnail,
+                caption=mux_caption(filename),
+                parse_mode=enums.ParseMode.DISABLED,
+                progress=prog.progress_for_pyrogram,
+                progress_args=(
+                    f"Uploading: `{merged_video_path.rsplit('/',1)[-1]}`",
+                    c_time,
+                ),
+            )
         except Exception as err:
             LOGGER.info(err)
             await cb.message.edit("Failed to upload")

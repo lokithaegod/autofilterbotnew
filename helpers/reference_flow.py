@@ -21,6 +21,7 @@ worker = asyncio.Semaphore(1)
 
 
 class ReferenceFlow:
+    apply_to_editor = None
     reference_mode = False
     page = 0
     result = None
@@ -32,8 +33,11 @@ class ReferenceFlow:
         if self.screen == "methods":
             row(("Save repaired Malayalam copy", "clean"))
         if self.screen == "collect":
-            lines.append("Send a video with English subtitles, then the Malayalam SRT. "
-                         "Or send English SRT first, then Malayalam SRT. A video is optional with two SRTs.")
+            if self.apply_to_editor:
+                lines.append("Using your /addsubs selection. You can send a separate English SRT here.")
+            else:
+                lines.append("Send a video with English subtitles, then the Malayalam SRT. "
+                             "Or send English SRT first, then Malayalam SRT. A video is optional with two SRTs.")
             if self.movie:
                 media = self.movie.video or self.movie.document
                 lines.append("Video · " + (media.file_name or "received")[:100])
@@ -41,7 +45,10 @@ class ReferenceFlow:
                 role = "Malayalam" if i or (self.movie and len(self.files) == 1) else "English"
                 lines.append(f"{role} · {message.document.file_name[:100]}")
             if len(self.files) == 2:
-                row(("Use English SRT", "external"), ("Swap files", "swap"))
+                if self.apply_to_editor:
+                    row(("Use English SRT", "external"))
+                else:
+                    row(("Use English SRT", "external"), ("Swap files", "swap"))
             elif self.movie and self.files:
                 row(("Find English tracks", "scanref"))
             lines.append("UTF-8 or UTF-16 SRT · 4 MB and 6,000 cues per file. /subtitle stop to exit.")
@@ -101,7 +108,10 @@ class ReferenceFlow:
             if self.movie:
                 row(("3-point preview", "p3"), ("6-point preview", "p6"))
                 self.scene_buttons(lines, row)
-                row(("Mux and send MKV", "mux"))
+                if self.apply_to_editor:
+                    row(("✅ Apply to /addsubs and send SRT", "apply"))
+                else:
+                    row(("Mux and send MKV", "mux"))
             row(("Send synced SRT", "sendref"), ("Reset / change method", "methods"))
 
     def pages(self, row, total, count):
@@ -214,6 +224,13 @@ class ReferenceFlow:
             self.screen = "summary"
         elif action in ("p3", "p6"):
             return await self.samples(client, int(action[1]), done)
+        elif action == "apply" and self.apply_to_editor:
+            path = self.folder / output_name(Path(self.selected.name).stem + ".synced", "srt")
+            self.selected.write(self.video, path)
+            if not await self.apply_to_editor(path):
+                return "Track review changed or is busy. Reopen the editor before applying."
+            self.close()
+            await self.control.edit("Synced SRT applied. Use Start mux in the track editor.")
         elif action in ("sendref", "mux"):
             if action == "mux" and not self.local:
                 self.pending = (action, 0)

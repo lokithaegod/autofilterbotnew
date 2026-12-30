@@ -511,6 +511,29 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         result = await self.edited_mux(editor)
         self.assertEqual((await probe_media(result))["streams"][-1]["codec_name"], "subrip")
 
+    async def test_linked_editor_apply(self):
+        callbacks.queueDB = {42: {"videos": [7], "subtitles": [8]}}
+        callbacks.pending_subtitle_previews.clear()
+        callbacks.subtitle_preview_choices[(42, 10, 42)] = callbacks.subtitle_queue(42)
+        await self.click("preview_skip", 10)
+        editor = callbacks.pending_subtitle_previews[(42, 11, 42)]
+        preset = editor.plan.preset()
+        start = AsyncMock(return_value=MagicMock())
+        sent = SimpleNamespace(id=55, video=None, document=SimpleNamespace(
+            file_name="adjusted.srt", file_unique_id="adjusted", file_size=125))
+        send = AsyncMock(return_value=sent)
+        with patch.dict(sys.modules, {"helpers.sync_session": SimpleNamespace(open_editor_sync=start),
+                                     "helpers.telegram_flood": SimpleNamespace(paced_send=send)}), \
+                patch.object(self, "send_document", AsyncMock(), create=True):
+            await self.click("tm:1:sync", 11)
+            apply = start.await_args.args[-1]
+            self.assertTrue(await apply("adjusted.srt"))
+            self.assertEqual(editor.queue, ((7,), (55,)))
+            self.assertEqual(editor.identities[1], (55, "adjusted", 125))
+            self.assertEqual(editor.plan.preset(), preset)
+            self.assertFalse(await apply("adjusted.srt"))
+            send.assert_awaited_once()
+
     async def test_editor_clicks_stale_and_cross_user(self):
         callbacks.queueDB = {42: {"videos": [7], "subtitles": [8]}}
         callbacks.pending_subtitle_previews.clear()
@@ -768,3 +791,47 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.local)
         self.assertEqual(self.downloads, 0)
         self.assertLess(len(set(self.offsets)), session.partial.count)
+
+
+class DocumentDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_merge_skips_upload_questions_for_every_mode(self):
+        for mode in (1, 2, 3):
+            for action in ("merge", "to_telegram", "to_drive", "video", "document"):
+                cb = SimpleNamespace(data=action, message=AsyncMock(),
+                                     from_user=SimpleNamespace(id=mode, first_name="Test"))
+                with patch.object(callbacks, "UserSettings", return_value=SimpleNamespace(merge_mode=mode)), \
+                        patch.object(callbacks, "request_subtitle_approval", AsyncMock()) as review, \
+                        patch.object(callbacks, "show_output_name", AsyncMock()) as name:
+                    await callbacks.callback_handler(self, cb)
+                    cb.message.edit.assert_not_awaited()
+                    (review if mode == 3 else name).assert_awaited_once_with(self, cb)
+                    (name if mode == 3 else review).assert_not_awaited()
+
+    async def test_standard_and_premium_document_delivery(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("delivery", "helpers/uploader.py")
+        delivery = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {k: MagicMock() for k in (
+                "__init__", "bot", "config", "pyrogram", "pyrogram.types",
+                "helpers.display_progress", "helpers.mux_caption", "helpers.telegram_flood")}):
+            spec.loader.exec_module(delivery)
+        delivery.LOGCHANNEL = -100
+        delivery.Config.LOGCHANNEL = None
+        delivery.userBot = AsyncMock()
+        delivery.paced_send = AsyncMock()
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=42, first_name="A"), message=AsyncMock())
+        cb.message.chat.id = 42
+        client = AsyncMock()
+        delivery.Config.IS_PREMIUM = False
+        await delivery.uploadVideo(client, cb, "out.mkv", "cover.jpg")
+        call = delivery.paced_send.await_args
+        self.assertEqual(call.args, (42, client.send_document))
+        self.assertEqual(call.kwargs["document"], "out.mkv")
+        self.assertEqual(call.kwargs["thumb"], "cover.jpg")
+        delivery.Config.IS_PREMIUM = True
+        await delivery.uploadVideo(client, cb, "second.mkv", "cover.jpg")
+        self.assertEqual(delivery.userBot.send_document.await_args.kwargs["document"], "second.mkv")
+        self.assertEqual(delivery.paced_send.await_args.args, (42, client.copy_message))
+        self.assertEqual(delivery.paced_send.await_args.kwargs["chat_id"], 42)
+        delivery.userBot.send_video.assert_not_awaited()
+        client.send_video.assert_not_awaited()

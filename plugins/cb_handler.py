@@ -1,6 +1,6 @@
 import asyncio
-import os
 import time
+import weakref
 from pyrogram import enums, filters
 from pyrogram.errors import RPCError
 from pyrogram.types import (
@@ -25,8 +25,6 @@ from helpers.track_presets import presets
 from helpers.utils import UserSettings
 from bot import (
     LOGGER,
-    UPLOAD_AS_DOC,
-    UPLOAD_TO_DRIVE,
     delete_all,
     formatDB,
     gDict,
@@ -101,6 +99,62 @@ async def editor_sample(c, cb, editor, current, approved):
         editor.expires = time.monotonic() + 600
 
 
+async def editor_sync(c, cb, editor, current):
+    from helpers.sync_session import open_editor_sync
+    from helpers.telegram_flood import paced_send
+
+    uid = cb.from_user.id
+    videos, subtitles = editor.queue
+    movie = await c.get_messages(uid, videos[0])
+    uploads = await queued_subtitles(c, uid, subtitles)
+    if not current() or media_ids([movie, *uploads]) != editor.identities:
+        raise ValueError("Files changed. Reopen Merge Now.")
+    candidates = [t.source for t in editor.plan.group("subtitle", True)
+                  if t.source and (editor.screen != "track" or t.key == editor.selected)
+                  and (uploads[t.source-1].document.file_name or "").lower().endswith(".srt")]
+    if not candidates:
+        raise ValueError("Keep an uploaded Malayalam SRT to sync.")
+    if len(candidates) > 1:
+        editor.screen, editor.kind, editor.page = "list", "subtitle", 0
+        editor.note = "Choose the Malayalam track, then tap Sync this subtitle."
+        return
+    source = candidates[0]
+    subtitle = uploads[source-1]
+    if not 0 < (subtitle.document.file_size or 0) <= 4_000_000:
+        raise ValueError("Sync supports SRT files up to 4 MB.")
+    original_queue = editor.queue
+
+    async def apply(path):
+        if not current() or editor.busy or editor.queue != original_queue:
+            return False
+        editor.busy = True
+        try:
+            sent = await paced_send(uid, c.send_document, uid, str(path), media=True)
+            if not sent or not sent.document or not current():
+                return False
+            identity = media_ids([sent])[0]
+            queueDB[uid]["subtitles"][source-1] = sent.id
+            editor.queue = subtitle_queue(uid)
+            editor.identities[source] = identity
+            editor.screen, editor.selected = "home", ""
+            editor.note = f"Synced · {sent.document.file_name}. Preview or start mux."
+            text, markup = editor_view(editor)
+            try:
+                await cb.message.edit(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
+            except RPCError:
+                # The new SRT is queued even if Telegram cannot refresh the menu.
+                await cb.message.reply_text("SRT updated. Reopen Merge Now to review it.")
+            return True
+        finally:
+            editor.busy = False
+
+    session = await open_editor_sync(c, uid, cb.message, movie, subtitle, apply)
+    if not session:
+        return
+    editor.sync_session = weakref.ref(session)
+    editor.note = "Use the sync menu below. Apply there before starting mux."
+
+
 async def handle_editor(c, cb):
     user_id = cb.from_user.id
     key = (cb.message.chat.id, cb.message.id, user_id)
@@ -112,6 +166,11 @@ async def handle_editor(c, cb):
         await cb.answer("Use the latest track editor or reopen Merge Now.", show_alert=True)
         return
     action = parts[2]
+    session = editor.sync_session and editor.sync_session()
+    if session and session.current():
+        await cb.answer("Apply or close subtitle sync first. Use /subtitle stop to exit.", show_alert=True)
+        return
+    editor.sync_session = None
     editor.busy = True
 
     def current():
@@ -128,6 +187,9 @@ async def handle_editor(c, cb):
             formatDB[user_id] = None
             await delete_all(root=f"downloads/{user_id}/")
             await cb.message.edit("Track review cancelled.")
+            return
+        if action == "sync":
+            await editor_sync(c, cb, editor, current)
             return
         if action == "mux":
             settings = editor.plan.preset()
@@ -473,76 +535,13 @@ async def callback_handler(c: Client, cb: CallbackQuery):
     if cb.data == "approve_subtitle_mux" or cb.data.startswith("subs_"):
         await cb.answer("Reopen Merge Now to review your tracks.", show_alert=True)
         return
-    if cb.data == "merge":
-        await cb.message.edit(
-            text="Where do you want to upload?",
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            "📤 To Telegram", callback_data="to_telegram"
-                        ),
-                        InlineKeyboardButton("🌫️ To Drive", callback_data="to_drive"),
-                    ],
-                    [InlineKeyboardButton("⛔ Cancel ⛔", callback_data="cancel")],
-                ]
-            ),
-        )
-        return
-
-    elif cb.data == "to_drive":
-        try:
-            urc = await database.getUserRcloneConfig(cb.from_user.id)
-            await c.download_media(
-                message=urc, file_name=f"userdata/{cb.from_user.id}/rclone.conf"
-            )
-        except Exception:
-            await cb.message.reply_text("Rclone not Found, Unable to upload to drive")
-        if os.path.exists(f"userdata/{cb.from_user.id}/rclone.conf") is False:
-            await cb.message.delete()
-            await delete_all(root=f"downloads/{cb.from_user.id}/")
-            queueDB.update(
-                {cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}}
-            )
-            formatDB.update({cb.from_user.id: None})
-            return
-        UPLOAD_TO_DRIVE.update({f"{cb.from_user.id}": True})
+    # Old keyboards may still exist after an upgrade. Keep the same review
+    # and naming steps, with Telegram document delivery for every account.
+    if cb.data in ("merge", "to_telegram", "document", "video", "to_drive"):
         if UserSettings(cb.from_user.id, cb.from_user.first_name).merge_mode == 3:
             await request_subtitle_approval(c, cb)
-            return
-        await show_output_name(c, cb)
-        return
-
-    elif cb.data == "to_telegram":
-        UPLOAD_TO_DRIVE.update({f"{cb.from_user.id}": False})
-        await cb.message.edit(
-            text="How do yo want to upload file",
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton("🎞️ Video", callback_data="video"),
-                        InlineKeyboardButton("📁 File", callback_data="document"),
-                    ],
-                    [InlineKeyboardButton("⛔ Cancel ⛔", callback_data="cancel")],
-                ]
-            ),
-        )
-        return
-
-    elif cb.data == "document":
-        UPLOAD_AS_DOC.update({f"{cb.from_user.id}": True})
-        if UserSettings(cb.from_user.id, cb.from_user.first_name).merge_mode == 3:
-            await request_subtitle_approval(c, cb)
-            return
-        await show_output_name(c, cb)
-        return
-
-    elif cb.data == "video":
-        UPLOAD_AS_DOC.update({f"{cb.from_user.id}": False})
-        if UserSettings(cb.from_user.id, cb.from_user.first_name).merge_mode == 3:
-            await request_subtitle_approval(c, cb)
-            return
-        await show_output_name(c, cb)
+        else:
+            await show_output_name(c, cb)
         return
 
     elif cb.data.startswith("rclone_"):
