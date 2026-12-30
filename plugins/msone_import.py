@@ -47,12 +47,12 @@ async def one(client, reader, peer, dest, number, auto):
     for uid, mid in files.items():
         count += await deliver(dest, uid, reader.forward_messages, peer, mid)
     summary = f"/{number} · {count} forwarded · {len(files)-count} already sent"
-    return await send_subtitle(client, reader, dest, number, auto, page, summary)
+    return await send_subtitle(client, reader, dest, number, auto, page, summary, files)
 
 
-async def send_subtitle(client, reader, dest, number, auto, page, summary):
+async def send_subtitle(client, reader, dest, number, auto, page, summary, files):
     try:
-        data = await msone.download(page, number)
+        data = await msone.download(page, number, getattr(files, "imdb_ids", ()))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, msone.Problem) else type(exc).__name__
         logging.warning("Msone %s manual subtitle (%s)", number, reason)
@@ -121,9 +121,9 @@ async def run(client, message, args):
             for number in range(start, end+1):
                 if stop.is_set():
                     return await message.reply_text(f"Stopped. Continue with /msone srt {number} {end}")
-                page, _ = await msone.collect(reader, source.id, number)
+                page, files = await msone.collect(reader, source.id, number)
                 result = await send_subtitle(client, reader, channel.id, number, auto, page,
-                                             f"/{number} · subtitle only")
+                                             f"/{number} · subtitle only", files)
                 await message.reply_text(result, disable_web_page_preview=True)
             return
         progress = await message.reply_text(f"Msone · /{start} through /{end}")

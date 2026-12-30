@@ -157,6 +157,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             await p.run(client,AsyncMock(),["494"])
             p.one.assert_not_awaited()
 
+    @patch.object(m.addon, "download", AsyncMock(side_effect=m.addon.Unavailable("missing")))
     async def test_button_route(self):
         tab = AsyncMock(url=PAGE)
         tab.goto.return_value = NS(status=200)

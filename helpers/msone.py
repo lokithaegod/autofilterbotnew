@@ -7,19 +7,26 @@ import zipfile
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
+from helpers import msone_addon as addon
 from helpers.store_selection import VIDEO
 
 RELEASE = re.compile(r"(?:റിലീസ്|release)\s*(?:no\.?|number)?\s*[-–—:#]*\s*(\d+)\b", re.I)
 PAGE = re.compile(r"https://(?:www\.)?malayalamsubtitles\.org/languages/[\w%./-]+", re.I)
-LIMIT = 3_000_000
+LIMIT = addon.LIMIT
 
 
 class Problem(Exception):
     pass
 
 
+class ReleaseFiles(dict):
+    def __init__(self):
+        super().__init__()
+        self.imdb_ids = set()
+
+
 def parse(messages, number):
-    files, links, releases = {}, set(), []
+    files, links, releases = ReleaseFiles(), set(), []
     for m in messages:
         text = m.text or m.caption or ""
         found = RELEASE.findall(text)
@@ -29,6 +36,15 @@ def parse(messages, number):
         for entity in (getattr(m, "entities", None) or getattr(m, "caption_entities", None) or []):
             if PAGE.fullmatch(entity.url or ""):
                 links.add(entity.url)
+        if found or PAGE.search(text):
+            urls = [text]
+            urls.extend(e.url or "" for e in (getattr(m, "entities", None)
+                        or getattr(m, "caption_entities", None) or []))
+            for row in getattr(getattr(m, "reply_markup", None), "inline_keyboard", []) or []:
+                urls.extend(button.url or "" for button in row)
+            for url in urls:
+                files.imdb_ids.update(re.findall(
+                    r"(?<!\S)https?://(?:www\.|m\.)?imdb\.com/title/(tt[0-9]{7,10})\b", url))
         media = m.document or m.video
         if (not media or m.has_protected_content or not media.file_unique_id
                 or not VIDEO.fullmatch(media.file_name or "")):
@@ -189,10 +205,18 @@ async def release_download(tab, url, number):
         return subtitle(body)
 
 
-async def download(page, number):
+async def download(page, number, hints=()):
     if not PAGE.fullmatch(page) or not allowed(page):
         raise Problem("Unexpected release URL")
-    return await browser_download(page, number)
+    try:
+        return subtitle(await addon.download(page, number, hints))
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, (addon.Unavailable, Problem)) else type(exc).__name__
+    try:
+        return await browser_download(page, number)
+    except Exception as exc:
+        fallback = str(exc) if isinstance(exc, Problem) else type(exc).__name__
+        raise Problem(f"Add-on {reason} · {fallback}") from None
 
 
 COMMAND = re.compile(r"(?<![\w/])/([1-9]\d{0,5})(?![\w/])")
