@@ -1,5 +1,6 @@
 """Read one numbered Msone reply and its public subtitle link."""
 import asyncio
+import codecs
 import io
 import os
 import re
@@ -127,6 +128,29 @@ async def read(client, url):
     raise Problem("Direct file redirect rejected")
 
 
+def decode_srt(data):
+    if len(data) > LIMIT:
+        raise Problem("SRT too large")
+    if data.startswith((b"Rar!", b"7z\xbc\xaf")):
+        raise Problem("Unsupported RAR/7z archive")
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encoding = "utf-32"
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    elif data.startswith(b"\x00\x00\x00") or data[1:4] == b"\x00\x00\x00":
+        encoding = "utf-32-be" if data.startswith(b"\x00") else "utf-32-le"
+    elif b"\x00" in data[:2]:
+        encoding = "utf-16-be" if data.startswith(b"\x00") else "utf-16-le"
+    else:
+        encoding = "utf-8-sig"
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise Problem(f"SRT invalid {encoding} at byte {exc.start}") from None
+    # Preserve the existing digest for all previously accepted UTF-8 files.
+    return text, data if encoding == "utf-8-sig" else text.encode("utf-8")
+
+
 def subtitle(data):
     if data.startswith(b"PK"):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -135,7 +159,7 @@ def subtitle(data):
                 raise Problem("Check archive manually")
             with archive.open(entries[0]) as stream:
                 data = stream.read(LIMIT + 1)
-    text = data.decode("utf-8-sig")
+    text, data = decode_srt(data)
     if (len(data) > LIMIT or "\x00" in text or
             not re.match(r"\s*\d+\s+\d{1,2}:\d\d:\d\d[,.]\d{3}\s*-->\s*\d{1,2}:\d\d:\d\d[,.]\d{3}", text)
             or not re.search(r"[\u0d00-\u0d7f]", text)):

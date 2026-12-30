@@ -1,6 +1,9 @@
 """Resolve a verified Msone release to a Malayalam Stremio add-on download."""
 import asyncio
+import gzip
+import io
 import json
+import zlib
 import re
 import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -44,11 +47,23 @@ async def fetch(url, stage):
         raise Unavailable(f"{stage} HTTP {status.decode()}")
     if proc.returncode or status != b"200" or not 0 < len(data) <= LIMIT:
         raise Unavailable(f"{stage} transfer failed")
+    if data.startswith(b"\x1f\x8b"):
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                data = stream.read(LIMIT + 1)
+        except (OSError, EOFError, zlib.error) as exc:
+            raise Unavailable(f"{stage} invalid gzip") from exc
+        if not 0 < len(data) <= LIMIT:
+            raise Unavailable(f"{stage} gzip size rejected")
     return data
 
 
 async def rows(path, key, origin=API):
-    result = json.loads(await fetch(origin + path, key))
+    body = await fetch(origin + path, key)
+    try:
+        result = json.loads(body)
+    except ValueError as exc:
+        raise Unavailable(f"Invalid {key} JSON") from exc
     if not isinstance(result, dict) or not isinstance(result.get(key), list):
         raise Unavailable(f"Invalid {key} response")
     return [item for item in result[key] if isinstance(item, dict)]
@@ -125,10 +140,20 @@ async def download(page, number, hints=()):
     if not IMDB.fullmatch(ident):
         raise Unavailable("Invalid IMDb ID")
     entries = await rows(f"/subtitles/movie/{ident}.json", "subtitles")
-    matches = [item for item in entries if item.get("lang") in ("mal", "ml")]
-    if len(matches) != 1:
-        raise Unavailable("No unique Malayalam subtitle")
-    item = matches[0]
+    matches = [item for item in entries if str(item.get("lang")).strip().casefold()
+               in ("mal", "ml", "malayalam", "ml-in", "ml_in")]
+    if not matches:
+        raise Unavailable(f"{ident} · 0 Malayalam tracks of {len(entries)}")
+    links = {}
+    for item in matches:
+        file_id, url = checked_link(item, ident)
+        links.setdefault(file_id, url)
+    if len(links) != 1:
+        raise Unavailable(f"{ident} · {len(links)} different Malayalam files")
+    return await fetch(next(iter(links.values())), "SRT")
+
+
+def checked_link(item, ident):
     url = item.get("url")
     if not isinstance(url, str) or not str(item.get("id", "")).startswith(ident + "-"):
         raise Unavailable("Subtitle identity mismatch")
@@ -137,6 +162,7 @@ async def download(page, number, hints=()):
     if (parsed.scheme != "https" or parsed.netloc != "malayalamsubtitles.org"
             or parsed.path != "/" or parsed.fragment or params.get("imdb_id") != [ident]
             or params.get("type") != ["movie"] or not params.get("sig", [""])[0]
+            or len(params.get("wpdmdl", [])) != 1
             or not re.fullmatch(r"[0-9]+", params.get("wpdmdl", [""])[0])):
         raise Unavailable("Unexpected subtitle link")
-    return await fetch(url, "SRT")
+    return params["wpdmdl"][0], url
