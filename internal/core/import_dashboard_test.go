@@ -84,3 +84,11 @@ func TestImportControls(t *testing.T) {
 		t.Fatal("wrong status")
 	}
 }
+
+func TestImportMessagesAllowSaving(t *testing.T) {
+	_, keys := statusView(nil, mongo.ImportSettings{}, 0, time.Now())
+	opts := importMessageOptions(keys)
+	if opts.ProtectContent || opts.ReplyMarkup == nil {
+		t.Fatal("import dashboard must allow saving and retain controls")
+	}
+}

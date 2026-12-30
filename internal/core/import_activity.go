@@ -96,7 +96,7 @@ func recordPostedFile(name string, size int64, post int32, tv bool) {
 	}
 	keys := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{storeButton(post)}, {impButton("🔕 Turn alerts OFF", "alertmute"), impButton("Dashboard", "alertstatus")}}}
 	text := fmt.Sprintf("✅ Posted to Movies Store\n%s\n%s · %s IST", event.Name, functions.FileSizeToString(size), event.At.In(availabilityIST).Format("15:04"))
-	if _, err := _app.Bot.SendMessage(id, text, &gotgbot.SendMessageOpts{ReplyMarkup: keys, ProtectContent: true}); err != nil {
+	if _, err := _app.Bot.SendMessage(id, text, importMessageOptions(keys)); err != nil {
 		_app.Log.Warn("import alert delivery failed")
 	}
 }
@@ -127,6 +127,14 @@ func runImportReports(ctx context.Context, bot *gotgbot.Bot) {
 		if importOwner.Load() > 0 && !announced {
 			_app.Log.Info("private import dashboard ready with 21:00 IST reports")
 			announced = true
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			posted, requests, events, err := _app.DB.ImportCounts(check, now.Add(-24*time.Hour))
+			cancel()
+			if err == nil {
+				_app.Log.Info(fmt.Sprintf("import totals 24h posted=%d requests=%d events=%d", posted, requests, events))
+			} else {
+				_app.Log.Warn("import totals unavailable")
+			}
 		}
 		end := reportCutoff(now)
 		if id := importOwner.Load(); id > 0 && !now.Before(end) && !done.Equal(end) {
@@ -154,7 +162,7 @@ func deliverImportReport(parent context.Context, bot *gotgbot.Bot, id int64, end
 		return false
 	}
 	text, keys := reportView(list, end, 0)
-	if _, err = bot.SendMessage(id, text, &gotgbot.SendMessageOpts{ProtectContent: true, ReplyMarkup: keys}); err != nil {
+	if _, err = bot.SendMessage(id, text, importMessageOptions(keys)); err != nil {
 		_app.Log.Warn("daily import report delivery failed")
 		return false
 	}
