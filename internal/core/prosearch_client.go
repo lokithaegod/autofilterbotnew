@@ -63,6 +63,11 @@ func importProSearch(ctx context.Context, store int64, title, year, audio string
 	if query == "" || store >= 0 {
 		return noProviderMatch
 	}
+	return withImportAccount(ctx, func(ctx context.Context, client *telegram.Client, id int64) error {
+		return fetchImports(ctx, client, id, store, title, year, audio)
+	})
+}
+func withImportAccount(ctx context.Context, work func(context.Context, *telegram.Client, int64) error) (err error) {
 	appID, e := strconv.ParseInt(os.Getenv("APP_ID"), 10, 32)
 	session, hash := os.Getenv("FORWARD_ACCOUNT_SESSION"), os.Getenv("APP_HASH")
 	if e != nil || appID <= 0 || session == "" || hash == "" {
@@ -102,7 +107,14 @@ func importProSearch(ctx context.Context, store int64, title, year, audio string
 			_ = _app.DB.SaveAccountForwardWait(c, owner.ID, time.Now().Add(wait))
 		}
 	}()
-	until, e := _app.DB.AccountForwardWait(ctx, owner.ID)
+	importOwner.Store(owner.ID)
+	if work == nil {
+		return nil
+	}
+	return work(ctx, client, owner.ID)
+}
+func fetchImports(ctx context.Context, client *telegram.Client, ownerID, store int64, title, year, audio string) error {
+	until, e := _app.DB.AccountForwardWait(ctx, ownerID)
 	if e != nil {
 		return e
 	}

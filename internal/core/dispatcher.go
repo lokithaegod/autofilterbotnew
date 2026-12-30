@@ -68,6 +68,8 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(posterPublishAction), publishMoviePoster), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("watch|"),seriesProfile),callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("revenue", revenueHandler), commandHandlerGroup)
+	d.AddHandlerToGroup(exthandlers.NewCommands([]string{"importstatus","importhistory"}, importDashboard), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("imp|"), importDashboard), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("premiumstats", PremiumStats), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("reportfile|"), ReportFile), callbackQueryGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("checkfsub", CheckForceSub), commandHandlerGroup)
