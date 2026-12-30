@@ -20,10 +20,21 @@ class Problem(Exception):
     pass
 
 
+class AccessRequired(Problem):
+    """The source explicitly requests user action."""
+
+
+ACCESS = re.compile(
+    r"\b(?:please|must|need to|required to)\s+(?:join|subscribe to)\s+(?:our|the|this|my|all|below)\b"
+    r"|\b(?:verify (?:yourself|you are human)|complete (?:the )?captcha)\b"
+    r"|(?:ചാനലിൽ|ചാനലിൽ ആദ്യം)\s+ജോയിൻ ചെയ്യ", re.I)
+
+
 class ReleaseFiles(dict):
     def __init__(self):
         super().__init__()
         self.imdb_ids = set()
+        self.issue = None
 
 
 def parse(messages, number, verified_page=None):
@@ -86,13 +97,22 @@ async def collect(reader, peer, number, *, subtitles_only=False):
     command, index, page = f"/{number}", 1, None
     files = ReleaseFiles()
     while command:
-        sent = await reader.send_message(peer, command)
-        (page, batch), replies = await read_page(reader, peer, number, sent, page)
-        files.update(batch)
-        files.imdb_ids.update(batch.imdb_ids)
-        if subtitles_only:
+        try:
+            sent = await reader.send_message(peer, command)
+            (page, batch), replies = await read_page(reader, peer, number, sent, page)
+            files.update(batch)
+            files.imdb_ids.update(batch.imdb_ids)
+            if subtitles_only:
+                break
+            command = next_command(replies, number, index)
+        except AccessRequired:
+            raise
+        except (Problem, TimeoutError, ConnectionError) as exc:
+            if not page:
+                raise
+            reason = str(exc) if isinstance(exc, Problem) else type(exc).__name__
+            files.issue = f"Partial release · page {index} · {reason}"
             break
-        command = next_command(replies, number, index)
         index += 1
     return page, files
 
@@ -100,7 +120,8 @@ async def collect(reader, peer, number, *, subtitles_only=False):
 async def read_page(reader, peer, number, sent, verified_page):
     previous = None
     result = None
-    for delay in (2, 2, 3, 3, 4, 5, 6):
+    # Re-read the same request on a delayed reply. Sending it twice can mix replies.
+    for delay in (2, 2, 3, 3, 4, 5, 6, 8, 12, 15):
         await asyncio.sleep(delay)
         replies = []
         async for m in reader.get_chat_history(peer, limit=80):
@@ -112,6 +133,9 @@ async def read_page(reader, peer, number, sent, verified_page):
                 replies.append(m)
         else:
             raise Problem("Could not isolate the requested reply.")
+        if any(not (m.document or m.video) and ACCESS.search(m.text or m.caption or "")
+               and not RELEASE.search(m.text or m.caption or "") for m in replies):
+            raise AccessRequired("Check the access prompt in @msone_app.")
         result = parse(replies, number, verified_page)
         ids = [m.id for m in replies]
         has_media = any(m.document or m.video for m in replies)
@@ -122,7 +146,7 @@ async def read_page(reader, peer, number, sent, verified_page):
         return result, replies
     if verified_page:
         raise Problem("Missing media on next page. Check the source chat.")
-    raise Problem("No verified release and page. Check the source chat for access prompts.")
+    raise Problem("No verified release and page after waiting.")
 
 
 def allowed(url):

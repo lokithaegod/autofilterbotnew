@@ -5,8 +5,9 @@ import io
 import logging
 import re
 
+from pymongo.errors import PyMongoError
 from pyrogram import Client, enums, filters
-from pyrogram.errors import FloodWait
+from pyrogram.errors import FloodWait, Forbidden, Unauthorized
 
 from config import Config
 from helpers import msone
@@ -41,13 +42,18 @@ async def deliver(dest, identity, operation, *args):
 
 async def one(client, reader, peer, dest, number, auto):
     page, files = await msone.collect(reader, peer, number)
+    issue = getattr(files, "issue", None)
     if not files:
-        return f"/{number} · No eligible video (450 MB to 2 GB).\n{page}"
+        reason = issue or "No eligible video (450 MB to 2 GB)."
+        return f"/{number} · {reason}\n{page}"
     count = 0
     for uid, mid in files.items():
         count += await deliver(dest, uid, reader.forward_messages, peer, mid)
     summary = f"/{number} · {count} forwarded · {len(files)-count} already sent"
-    return await send_subtitle(client, reader, dest, number, auto, page, summary, files)
+    if issue:
+        summary += f" · {issue}"
+    result = await send_subtitle(client, reader, dest, number, auto, page, summary, files)
+    return result + "\n" + page if issue and page not in result else result
 
 
 async def send_subtitle(client, reader, dest, number, auto, page, summary, files):
@@ -69,6 +75,23 @@ async def send_subtitle(client, reader, dest, number, auto, page, summary, files
 
 
 JOBS = Database.mergebot.msone_jobs
+
+
+async def process_release(client, reader, peer, dest, number, auto, retry):
+    while not stop.is_set():
+        try:
+            if not retry:
+                return await one(client, reader, peer, dest, number, auto)
+            page, files = await msone.collect(reader, peer, number, subtitles_only=True)
+            return await send_subtitle(client, reader, dest, number, auto, page,
+                                       f"/{number} · subtitle only", files)
+        except FloodWait as wait:
+            logging.warning("Msone /%s waiting %ss", number, wait.value)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=max(1, wait.value) + 1)
+            except TimeoutError:
+                continue
+    return None
 
 
 async def run(client, message, args):
@@ -129,18 +152,25 @@ async def run(client, message, args):
             for number in range(start, end+1):
                 if stop.is_set():
                     break
-                if retry:
-                    page, files = await msone.collect(reader, source.id, number, subtitles_only=True)
-                    result = await send_subtitle(client, reader, channel.id, number, auto, page,
-                                                 f"/{number} · subtitle only", files)
-                else:
-                    try:
-                        result = await one(client, reader, source.id, channel.id, number, auto)
-                    except msone.Problem as exc:
-                        raise msone.Problem(f"/{number} · {exc} · /msone resume") from exc
+                failed = False
+                try:
+                    result = await process_release(client, reader, source.id, channel.id, number, auto, retry)
+                    if result is None:
+                        break
+                except msone.AccessRequired as exc:
+                    command = f"/msone srt {number} {end}" if retry else "/msone resume"
+                    raise msone.Problem(f"/{number} · {exc} · {command}") from exc
+                except (Forbidden, Unauthorized, PyMongoError):
+                    raise
+                except Exception as exc:
+                    # A failed release goes to review. Do not hide storage failures.
+                    reason = str(exc) if isinstance(exc, msone.Problem) else type(exc).__name__
+                    logging.warning("Msone /%s needs review (%s)", number, reason)
+                    result = f"/{number} · {reason}"
+                    failed = True
                 if total == 1:
                     await message.reply_text(result, disable_web_page_preview=True)
-                elif "https://" in result:
+                elif failed or "https://" in result:
                     failures += 1
                     pending.append(result.replace("\nUpload the subtitle manually to CB Files", ""))
                     if len(pending) == 10:
