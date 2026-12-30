@@ -1,0 +1,112 @@
+"""Owner-initiated numbered imports into the existing CB Files staging channel."""
+import asyncio
+import hashlib
+import io
+import logging
+import re
+
+from pyrogram import Client, enums, filters
+from pyrogram.errors import FloodWait
+
+from config import Config
+from helpers import msone
+from helpers.database import Database
+from helpers.telegram_flood import paced_send
+
+SOURCE = "msone_app"
+DEST = "trymoviesgsllery"
+ledger = Database.mergebot.msone_imports
+lock = asyncio.Lock()
+stop = asyncio.Event()
+USAGE = "CB Files gets videos and SRT by default. Append manual for private SRT delivery. Use /msone 491 or /msone 491 500 (up to 20 releases). /msone stop stops after the current release."
+
+
+async def deliver(dest, identity, operation, *args):
+    key = f"{dest}:{identity}"
+    row = await asyncio.to_thread(ledger.find_one_and_update, {"_id": key},
+                                  {"$setOnInsert": {"state": "pending"}}, upsert=True)
+    if row:
+        if row["state"] != "sent":
+            raise msone.Problem("Unconfirmed earlier send. Check CB Files before retrying.")
+        return False
+    try:
+        result = await paced_send(dest, operation, dest, *args, media=True)
+    except FloodWait:
+        await asyncio.to_thread(ledger.delete_one, {"_id": key})
+        raise
+    await asyncio.to_thread(ledger.update_one, {"_id": key},
+                            {"$set": {"state": "sent", "mid": result.id}})
+    return True
+
+
+async def one(client, reader, peer, dest, number, auto):
+    page, files = await msone.collect(reader, peer, number)
+    if not files:
+        return f"/{number} · No eligible video (450 MB to 2 GB).\n{page}"
+    count = 0
+    for uid, mid in files.items():
+        count += await deliver(dest, uid, reader.forward_messages, peer, mid)
+    summary = f"/{number} · {count} forwarded · {len(files)-count} already sent"
+    try:
+        data = await msone.download(page, number)
+    except Exception as exc:
+        logging.info("Msone %s manual subtitle (%s)", number, type(exc).__name__)
+        return f"{summary}\nUpload the subtitle manually to CB Files\n{page}"
+    file = io.BytesIO(data)
+    file.name = page.rstrip("/").split("/")[-1][:120] + ".Malayalam.srt"
+    if auto:
+        key = f"srt:{number}:{hashlib.sha256(data).hexdigest()}"
+        sent = await deliver(dest, key, reader.send_document, file)
+        return summary + (" · SRT uploaded" if sent else " · SRT already sent")
+    owner = int(Config.OWNER)
+    await paced_send(owner, client.send_document, owner, file, media=True)
+    return summary + " · Forward the SRT to CB Files."
+
+
+async def run(client, message, args):
+    if args == ["stop"]:
+        stop.set()
+        return await message.reply_text("Stopping after this release." if lock.locked() else "No active import.")
+    auto = args[-1:] != ["manual"]
+    if args[-1:] in (["auto"], ["manual"]):
+        args = args[:-1]
+    if len(args) not in (1, 2) or not all(re.fullmatch("[1-9][0-9]{0,5}", a) for a in args):
+        return await message.reply_text(USAGE)
+    start, end = int(args[0]), int(args[-1])
+    if not 0 <= end-start < 20:
+        return await message.reply_text(USAGE)
+    if lock.locked():
+        return await message.reply_text("An Msone import is already running.")
+    reader = getattr(client, "history_reader", None)
+    if not reader:
+        raise msone.Problem("Telegram user session required.")
+    async with lock:
+        stop.clear()
+        source = await reader.get_users(SOURCE)
+        channel = await reader.get_chat(DEST)
+        if not source.is_bot or channel.type != enums.ChatType.CHANNEL:
+            raise msone.Problem("Check @msone_app and CB Files. Nothing sent.")
+        for number in range(start, end+1):
+            if stop.is_set():
+                break
+            await message.reply_text(f"Msone {number-start+1}/{end-start+1} · searching /{number}")
+            try:
+                result = await one(client, reader, source.id, channel.id, number, auto)
+            except msone.Problem as exc:
+                raise msone.Problem(f"/{number} · {exc}") from exc
+            await message.reply_text(result, disable_web_page_preview=True)
+
+
+@Client.on_message(filters.private & filters.command("msone"), group=-82)
+async def msone_command(client, message):
+    if message.from_user and message.from_user.id == int(Config.OWNER):
+        try:
+            await run(client, message, message.command[1:])
+        except msone.Problem as exc:
+            await message.reply_text(str(exc))
+        except FloodWait as exc:
+            await message.reply_text(f"Paused. Retry after {exc.value}s.")
+        except Exception as exc:
+            logging.warning("Msone error %s", type(exc).__name__)
+            await message.reply_text(f"Stopped ({type(exc).__name__}). Check source and CB Files before retrying.")
+    message.stop_propagation()
