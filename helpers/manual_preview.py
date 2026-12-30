@@ -65,7 +65,7 @@ async def manual_preview(client, movie, user_id, status, tracks, position, curre
         raise ValueError("Queue changed.")
     local = cached_video(user_id, movie)
     if not local and approved:
-        local = await run_manual_mux(download_source(client, movie, user_id, status, current))
+        local = await run_manual_mux(user_id, download_source(client, movie, user_id, status, current))
         if isinstance(local, asyncio.CancelledError) or not local or not current():
             raise ValueError("Video download cancelled.")
     partial = info = None

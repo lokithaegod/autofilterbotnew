@@ -486,3 +486,70 @@ class Safety(unittest.IsolatedAsyncioTestCase):
             text = await batch.ops.report("2026-12-25")
             for phrase in ("Sent 8","synced 2","1.50 GB","duplicates 3"):
                 self.assertIn(phrase,text)
+
+    async def test_personal_cancellation_including_owner(self):
+        for caller, other in ((10, 20), (20, 10)):
+            with patch.object(channel, "Config", NS(OWNER=10)), patch.object(channel, "settings") as db, \
+                    patch.object(channel, "posts") as posts, patch.object(batch, "batches", {}):
+                client = NS(channel_range_reviews={caller: 1, other: 2})
+                event = asyncio.Event()
+                manual = {uid: asyncio.create_task(cleanup.run_manual_mux(uid, event.wait()))
+                          for uid in (caller, other)}
+                for uid in manual:
+                    batch.batches[uid] = NS(direct=False, stage="running", task=asyncio.create_task(event.wait()))
+                active = asyncio.create_task(event.wait())
+                client.current_channel = ({"approved_by": other, "_id": "vid", "token": "lease"}, active)
+                await asyncio.sleep(0)
+                await asyncio.gather(cleanup.cancel_manual_muxes(caller),
+                                     batch.cancel_direct_batch(caller, any_batch=True),
+                                     channel.pause_and_stop_channel_mux(client, caller))
+                self.assertIsInstance(await manual[caller], asyncio.CancelledError)
+                self.assertFalse(manual[other].done())
+                self.assertEqual(list(batch.batches), [other])
+                self.assertFalse(batch.batches[other].task.done())
+                self.assertFalse(active.done())
+                self.assertEqual(client.channel_range_reviews, {other: 2})
+                posts.update_one.assert_not_called()
+                self.assertEqual(db.update_one.call_args.args[1], {"$addToSet": {"paused_users": caller}})
+                await channel.pause_and_stop_channel_mux(client, other)
+                self.assertTrue(active.cancelled())
+                self.assertEqual(posts.update_one.call_args.args[0],
+                                 {"_id": "vid", "token": "lease", "state": "processing"})
+                await channel.set_channel_enabled(client, caller, True)
+                self.assertEqual(db.update_one.call_args.args[1]["$pull"], {"paused_users": caller})
+                event.set()
+                await asyncio.gather(manual[other], batch.batches[other].task)
+
+    def test_claim_excludes_paused_users_after_restart(self):
+        with patch.object(channel, "Config", NS(OWNER=10)), patch.object(channel, "settings") as db, \
+                patch.object(channel, "posts") as posts:
+            posts.find_one_and_update.return_value = None
+            for paused in ([20], [10, 20], []):
+                db.find_one.return_value = {"paused_users": paused}
+                channel.claim_job()
+                query = posts.find_one_and_update.call_args.args[0]["approved_by"]
+                self.assertEqual(query["$nin"], paused)
+                self.assertEqual(bool(query.get("$exists")), 10 in paused)
+
+    def test_bounded_speed_samples(self):
+        from helpers import cine_speed
+        with patch.dict(cine_speed.samples, {}, clear=True), patch.object(cine_speed, "monotonic",
+                                                                        side_effect=[0, 3, 5]*21):
+            for _ in range(21):
+                timer = cine_speed.Timer("Channel mux")
+                timer.mark("Stage")
+                timer.finish()
+            self.assertIn("20 samples · 5.0s/job", cine_speed.report())
+            self.assertIn("Stage · 3.0s", cine_speed.report())
+            self.assertEqual(channel.POST_UPLOAD_PAUSE, 2)
+
+    def test_paused_view_stops_polling_only_when_all_waiting_are_paused(self):
+        with patch.object(channel, "Config", NS(OWNER=10)), patch.object(channel, "settings") as db, \
+                patch.object(channel, "posts") as posts:
+            db.find_one.return_value = {"paused_users": [10], "range_enabled": True}
+            posts.find.return_value = [{"state": "pending", "approved_by": 10}]
+            text, active = channel.queue_snapshot(10, show_all=True)
+            self.assertIn("Your jobs paused", text)
+            self.assertFalse(active)
+            posts.find.return_value.append({"state": "pending", "approved_by": 20})
+            self.assertTrue(channel.queue_snapshot(20, show_all=True)[1])

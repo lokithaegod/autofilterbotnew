@@ -134,7 +134,7 @@ async def handle_editor(c, cb):
             pending_subtitle_previews.pop(key, None)
             active_subtitle_muxes.add(user_id)
             try:
-                await run_manual_mux(mergeSub(c, cb, editor.filename, track_preset=settings,
+                await run_manual_mux(cb.from_user.id, mergeSub(c, cb, editor.filename, track_preset=settings,
                                               identities=editor.identities))
             finally:
                 active_subtitle_muxes.discard(user_id)
@@ -575,9 +575,9 @@ async def callback_handler(c: Client, cb: CallbackQuery):
                 return
             new_file_name = f"downloads/{cb.from_user.id}/{name}"
             if user.merge_mode == 1:
-                await run_manual_mux(mergeNow(c, cb, new_file_name))
+                await run_manual_mux(cb.from_user.id, mergeNow(c, cb, new_file_name))
             elif user.merge_mode == 2:
-                await run_manual_mux(mergeAudio(c, cb, new_file_name))
+                await run_manual_mux(cb.from_user.id, mergeAudio(c, cb, new_file_name))
             elif user.merge_mode == 3:
                 await request_subtitle_approval(c, cb)
             return
@@ -587,9 +587,9 @@ async def callback_handler(c: Client, cb: CallbackQuery):
                 f"downloads/{cb.from_user.id}/{await proposed_name(c, cb)}"
             )
             if user.merge_mode == 1:
-                await run_manual_mux(mergeNow(c, cb, new_file_name))
+                await run_manual_mux(cb.from_user.id, mergeNow(c, cb, new_file_name))
             elif user.merge_mode == 2:
-                await run_manual_mux(mergeAudio(c, cb, new_file_name))
+                await run_manual_mux(cb.from_user.id, mergeAudio(c, cb, new_file_name))
             elif user.merge_mode == 3:
                 await request_subtitle_approval(c, cb)
 

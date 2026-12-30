@@ -12,6 +12,7 @@ from pyrogram.errors import FloodWait, Forbidden, Unauthorized
 from config import Config
 from helpers import msone, msone_pack
 from helpers.database import Database
+from helpers.cine_speed import Timer, report
 from helpers.telegram_flood import paced_send
 
 SOURCE = "msone_app"
@@ -41,18 +42,34 @@ async def deliver(dest, identity, operation, *args):
 
 
 async def one(client, reader, peer, dest, number, auto):
+    timing = Timer("Msone")
     page, files = await msone.collect(reader, peer, number)
     issue = getattr(files, "issue", None)
     if not files:
         reason = issue or "No eligible video (450 MB to 2 GB)."
         return f"/{number} · {reason}\n{page}"
-    count = 0
-    for uid, mid in files.items():
-        count += await deliver(dest, uid, reader.forward_messages, peer, mid)
-    summary = f"/{number} · {count} forwarded · {len(files)-count} already sent"
-    if issue:
-        summary += f" · {issue}"
-    result = await send_subtitle(client, reader, dest, number, auto, page, summary, files)
+    timing.mark("Source lookup")
+    # Overlap only HTTP work. Telegram ZIP reads and sends stay sequential.
+    prepared = None
+    if not getattr(files, "archives", None):
+        prepared = asyncio.create_task(msone.download(page, number, getattr(files, "imdb_ids", ())))
+    try:
+        count = 0
+        for uid, mid in files.items():
+            count += await deliver(dest, uid, reader.forward_messages, peer, mid)
+        timing.mark("Forwarding")
+        summary = f"/{number} · {count} forwarded · {len(files)-count} already sent"
+        if issue:
+            summary += f" · {issue}"
+        result = await send_subtitle(client, reader, dest, number, auto, page, summary, files,
+                                     prepared=prepared)
+        timing.mark("Remaining SRT work + send")
+        timing.finish()
+    finally:
+        if prepared is not None:
+            if not prepared.done():
+                prepared.cancel()
+            await asyncio.gather(prepared, return_exceptions=True)
     return result + "\n" + page if issue and page not in result else result
 
 
@@ -72,10 +89,12 @@ async def read_zip(account, message, page):
     return await asyncio.to_thread(msone.subtitle, body, page)
 
 
-async def send_subtitle(client, reader, dest, number, auto, page, summary, files, supplied=None):
+async def send_subtitle(client, reader, dest, number, auto, page, summary, files, supplied=None, *, prepared=None):
     try:
         archives = getattr(files, "archives", {})
-        if supplied is not None:
+        if prepared is not None:
+            data = await prepared
+        elif supplied is not None:
             data = await read_zip(client, supplied, page)
         elif len(archives) == 1 and msone_pack.season_info(page)[1] is not None:
             try:
@@ -261,11 +280,14 @@ async def report_issues(message, pending):
         await message.reply_document(document)
 
 
-@Client.on_message(filters.private & filters.command("msone"), group=-82)
+@Client.on_message(filters.private & filters.command(["msone", "speed"]), group=-82)
 async def msone_command(client, message):
     if message.from_user and message.from_user.id == int(Config.OWNER):
         try:
-            await run(client, message, message.command[1:])
+            if message.command[0].split("@")[0].lower() == "speed":
+                await message.reply_text(report())
+            else:
+                await run(client, message, message.command[1:])
         except msone.Problem as exc:
             await message.reply_text(str(exc))
         except FloodWait as exc:

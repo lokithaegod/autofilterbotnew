@@ -18,6 +18,7 @@ from config import Config
 from helpers.mux_integrity import MuxIntegrityError, check_video, verified_download
 from helpers.database import Database
 from helpers.channel_review import Review
+from helpers.cine_speed import Timer
 from helpers.channel_progress import ChannelProgress, bar
 from helpers.destination import Duplicate, destination_lock, history
 from helpers.direct_mux import DESTINATION_CHANNEL_ID, MAX_FILE_BYTES, episode_year, media_key, assume_season_one, batch_media_key, owner_thumbnail, release_cut, subtitle_candidates, apply_title_alias, load_title_aliases
@@ -33,7 +34,7 @@ from helpers.media_cleanup import active_channel
 
 
 SOURCE = "trymoviesgsllery"
-POST_UPLOAD_PAUSE = 10
+POST_UPLOAD_PAUSE = 2
 logger = logging.getLogger(__name__)
 settings = Database.mergebot.channel_mux_settings
 posts = Database.mergebot.channel_mux_posts
@@ -509,10 +510,10 @@ async def channel_mux_command(client, message):
         await review_range(client, message, args)
         return
     if args == ["cancel"]:
-        await pause_and_stop_channel_mux(client, clear_reviews=False)
+        await pause_and_stop_channel_mux(client, user.id, clear_reviews=False)
         await paced_send(
             message.chat.id, message.reply_text,
-            "Channel muxing stopped and paused. Queued jobs are saved. "
+            "Your channel jobs are paused. Resume with /channelmux on. "
             "Check interrupted uploads before asking the owner to retry.",
         )
         return
@@ -521,13 +522,9 @@ async def channel_mux_command(client, message):
         return
     if args in (["on"], ["off"]):
         enabled = args[0] == "on"
-        async with range_lock(client):
-            changes = {"automation_enabled": False, "range_enabled": enabled}
-            await asyncio.to_thread(settings.update_one, {"_id": SOURCE}, {"$set": changes}, upsert=True)
-        reply = (
-            "Approved range queue resumed. Only approved range videos will be sent to Muxed files. Send /channelmux to check progress."
-            if enabled else "Approved range queue paused. The current job can finish."
-        )
+        await set_channel_enabled(client, user.id, enabled)
+        reply = ("Your channel queue resumed." if enabled else
+                 "Your channel queue is paused. Your current job can finish.")
         if enabled:
             await open_dashboard(client, message, user, show_all=True, intro=reply)
         else:
@@ -606,6 +603,9 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
     queue = settings.find_one({"_id": SOURCE}) or {}
     query = {"source": SOURCE, "subtitle": False, "range_subtitle": {"$exists": True}}
     heading = "Approved channel ranges"
+    paused = set(queue.get("paused_users", []))
+    if user_id in paused:
+        heading += " · Your jobs paused (/channelmux on)"
     if ids is not None:
         query.update(range_video_message_id={"$in": ids})
         heading = "Selected batch"
@@ -616,9 +616,9 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
     now = datetime.now(UTC)
     jobs = posts.find(query, {
         "name": 1, "state": 1, "lease_until": 1, "range_video_message_id": 1,
-        "token": 1, "last_error": 1,
+        "token": 1, "last_error": 1, "approved_by": 1,
     })
-    delivered = waiting = duplicates = 0
+    delivered = waiting = duplicates = paused_count = 0
     review = []
     current = []
     errors = []
@@ -634,6 +634,8 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
             duplicates += 1
         elif state == "pending" or (state == "processing" and expired):
             waiting += 1
+            if job.get("approved_by", int(Config.OWNER)) in paused:
+                paused_count += 1
             if job.get("last_error"):
                 errors.append(f"#{job['range_video_message_id']} · {job['last_error']} · retry pending")
         elif state in ("processing", "sending") and not expired:
@@ -648,7 +650,8 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
     total = delivered + duplicates + waiting + len(current) + len(review)
     finished = delivered + duplicates + len(review)
     percent = 100 * finished // total if total else 0
-    status = "running" if queue.get("range_enabled") else "paused"
+    runnable = queue.get("range_enabled") and waiting > paused_count
+    status = "running" if current or runnable else "paused"
     if total and finished == total:
         status = "finished with errors" if review else "complete"
     lines = [
@@ -659,8 +662,10 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
         "",
         *current[:3],
     ]
-    if waiting and not current:
-        lines.append("Waiting for the next job" if queue.get("range_enabled") else "Paused · /channelmux on to resume")
+    if paused_count:
+        lines.append(f"{paused_count} waiting for their approving account to resume")
+    if waiting and not current and not paused_count:
+        lines.append("Waiting for the next job" if runnable else "Paused · /channelmux on to resume")
     if errors:
         lines.extend(["", "⚠️ Errors and retries", *errors[:6]])
         if len(errors) > 6:
@@ -670,18 +675,25 @@ def queue_snapshot(user_id, *, show_all=False, ids=None, live=None):
         lines.append(f"Review post IDs: {', '.join(review[:12])}. Check /queue. Retry only after verifying delivery.")
     if not total:
         lines.append("No approved videos in this view.")
-    return "\n".join(lines), bool(current or (waiting and queue.get("range_enabled")))
+    return "\n".join(lines), bool(current or runnable)
 
 
 def claim_job():
     now = datetime.now(UTC)
-    if not settings.find_one({
+    queue = settings.find_one({
         "_id": SOURCE, "range_enabled": True, "cooldown_until": {"$not": {"$gt": now}},
-    }):
+    })
+    if not queue:
         return None
+    paused = queue.get("paused_users", [])
+    allowed = {"$nin": paused}
+    # Older jobs without an approver belong to the owner.
+    if int(Config.OWNER) in paused:
+        allowed["$exists"] = True
     job = posts.find_one_and_update(
         {
             "source": SOURCE, "subtitle": False, "range_subtitle": {"$exists": True},
+            "approved_by": allowed,
             "$or": [
                 {"state": "pending", "retry_at": {"$not": {"$gt": now}}},
                 {"state": "processing", "lease_until": {"$lte": now}},
@@ -770,23 +782,27 @@ async def process_job(client, video, subtitle):
     lease = asyncio.create_task(renew_lease(video))
     sending = False
     live = client.channel_progress = ChannelProgress(video["token"])
+    timing = Timer("Channel mux")
     try:
         async with destination_lock(video["name"]):
             folder.mkdir(parents=True, exist_ok=True)
             await ops.capacity(client, folder, video.get("file_size"))
             source = await download_post(client, video, folder, "video", live)
             subs = await download_post(client, subtitle, folder, "subtitle", live)
+            timing.mark("Source checks + downloads")
             live.stage("Checking subtitle timing")
             original = subs
             subs = await prepare(client, video.get("approved_by", int(Config.OWNER)), video.get("sync_mode","original"),
                                  source, subs, video["name"])
             output = folder / suggested_name(video["name"])
+            timing.mark("Sync")
             live.stage("Probing media")
             result = await MergeSubNew(source, subs, Config.OWNER, [source, subs], output_path=output, live=live, brand_batch=True)
             if not result:
                 raise ValueError("FFmpeg could not mux the channel video.")
             if output.stat().st_size > MAX_FILE_BYTES:
                 raise FileTooLarge("The finished MKV exceeds 2 GB.")
+            timing.mark("Mux + validation")
             live.stage("Preparing upload and checking duplicates")
             thumbnail = await owner_thumbnail(client, folder)
             await history.check(client, video["name"], output.stat().st_size)
@@ -797,6 +813,7 @@ async def process_job(client, video, subtitle):
             if not update.modified_count:
                 return
             sending = True
+            timing.mark("Upload preparation")
             sent = await paced_send(
                 DESTINATION_CHANNEL_ID, client.send_document, DESTINATION_CHANNEL_ID, str(output),
                 media=True, thumb=thumbnail, progress=live.stage("Uploading MKV"),
@@ -804,6 +821,7 @@ async def process_job(client, video, subtitle):
             )
             if not sent:
                 raise ValueError("Telegram did not confirm the upload.")
+            timing.mark("Upload + Telegram waits")
             history.remember(sent)
         await asyncio.to_thread(
             posts.update_one, key, {"$set": {
@@ -818,6 +836,7 @@ async def process_job(client, video, subtitle):
         except OSError:
             logger.warning("Could not clean the completed channel mux directory.")
         await ops.count(sent=1, synced=int(original != subs))
+        timing.finish()
         return True
     except (SourceChanged, ReviewRequired) as exc:
         state = "changed" if isinstance(exc, SourceChanged) else "held"
@@ -885,10 +904,13 @@ async def process_job(client, video, subtitle):
 async def channel_mux_worker(client):
     while True:
         try:
-            job = await asyncio.to_thread(claim_job)
+            # Serialize claim and registration with personal pause/cancel.
+            async with channel_control_lock(client):
+                job = await asyncio.to_thread(claim_job)
+                if job:
+                    task = asyncio.create_task(process_job(client, *job))
+                    client.current_channel = (job[0], task)
             if job:
-                task = asyncio.create_task(process_job(client, *job))
-                client.current_channel = (job[0], task)
                 try:
                     completed, = await asyncio.gather(task, return_exceptions=True)
                     if isinstance(completed, Exception):
@@ -903,18 +925,34 @@ async def channel_mux_worker(client):
         await asyncio.sleep(15)
 
 
-async def pause_and_stop_channel_mux(client, *, clear_reviews=True):
-    async with range_lock(client):
-        if clear_reviews:
-            range_reviews(client).clear()
-        await asyncio.to_thread(
-            settings.update_one, {"_id": SOURCE},
-            {"$set": {"automation_enabled": False, "range_enabled": False}}, upsert=True,
-        )
-        worker = getattr(client, "channel_mux_task", None)
-        if worker is not None:
-            worker.cancel()
-            await asyncio.gather(worker, return_exceptions=True)
-            if client.channel_mux_task is not worker:
-                return
-        client.channel_mux_task = asyncio.create_task(channel_mux_worker(client))
+def channel_control_lock(client):
+    if not hasattr(client, "channel_control_lock"):
+        client.channel_control_lock = asyncio.Lock()
+    return client.channel_control_lock
+
+
+async def set_channel_enabled(client, uid, enabled, *, interrupt=False):
+    async with channel_control_lock(client):
+        changes = {"$pull" if enabled else "$addToSet": {"paused_users": uid}}
+        if enabled:
+            changes["$set"] = {"range_enabled": True, "automation_enabled": False}
+        await asyncio.to_thread(settings.update_one, {"_id": SOURCE}, changes, upsert=True)
+        current = getattr(client, "current_channel", None)
+        if interrupt and not enabled and current:
+            job, task = current
+            if job.get("approved_by", int(Config.OWNER)) == uid and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                # Covers cancellation before process_job entered its try block.
+                await asyncio.to_thread(
+                    posts.update_one,
+                    {"_id": job["_id"], "token": job["token"], "state": "processing"},
+                    {"$set": {"state": "pending"}},
+                )
+
+
+async def pause_and_stop_channel_mux(client, uid, *, clear_reviews=True):
+    await set_channel_enabled(client, uid, False, interrupt=True)
+    if clear_reviews:
+        async with range_lock(client):
+            range_reviews(client).pop(uid, None)

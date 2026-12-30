@@ -69,6 +69,7 @@ MEDIA_COMMANDS = {
 }
 BOT_MENU = [
     *[BotCommand(name, description) for name, (_, description, _) in MEDIA_COMMANDS.items()],
+    BotCommand("cancel", "Stop my muxes and pause my channel jobs"),
     BotCommand("queue", "Manage channel jobs or restore your batch"),
     BotCommand("syncmode", "Set subtitle synchronization for new approvals"),
     BotCommand("season", "Check collected episodes and subtitles"),
@@ -88,7 +89,7 @@ BOT_MENU = [
 
 OWNER_MENU = [*BOT_MENU, BotCommand("storehelp", "Catalogue and transfers"), BotCommand("health","Server health"), BotCommand("report","Daily totals"), BotCommand("dmmux", "Mux private batches to Muxed files"),
     BotCommand("channelmux", "Control automatic channel muxing"),
-    BotCommand("cancelall", "Stop active muxes"),
+    BotCommand("cancelall", "Stop my muxes"), BotCommand("speed", "Recent processing times"),
     BotCommand("ffmpeg", "Apply stream-copy metadata options")]
 
 
@@ -350,18 +351,19 @@ async def direct_mux_handler(c: Client, m: Message):
 
 @mergeApp.on_message(filters.command(["cancelall", "cancel"]) & filters.private)
 async def cancel_all_muxes_handler(c: Client, m: Message):
-    if m.from_user.id != int(Config.OWNER):
-        return
     from helpers.media_cleanup import cancel_manual_muxes
-    from plugins.batch_subtitles import cancel_all_batches
-    from plugins.channel_mux import pause_and_stop_channel_mux
+    from plugins.batch_subtitles import cancel_direct_batch
+    from plugins.channel_mux import pause_and_stop_channel_mux, can_select_range
 
-    await asyncio.gather(
-        cancel_manual_muxes(),
-        cancel_all_batches(),
-        pause_and_stop_channel_mux(c),
-    )
-    await m.reply_text("Active muxes stopped. Channel muxing is paused.")
+    uid = m.from_user.id
+    jobs = [cancel_manual_muxes(uid), cancel_direct_batch(uid, any_batch=True)]
+    if await asyncio.to_thread(can_select_range, m.from_user):
+        jobs.append(pause_and_stop_channel_mux(c, uid))
+    await asyncio.gather(*jobs)
+    reply = "Only your active muxes were targeted."
+    if len(jobs) == 3:
+        reply += " Your channel queue is paused. Resume with /channelmux on."
+    await m.reply_text(reply)
 
 
 @mergeApp.on_message(
