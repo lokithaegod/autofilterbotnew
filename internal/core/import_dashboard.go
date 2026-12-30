@@ -226,6 +226,11 @@ func importDashboard(bot *gotgbot.Bot, u *ext.Context) error {
 		}
 		return err
 	}
-	_, err = bot.SendMessage(id, text, &gotgbot.SendMessageOpts{ReplyMarkup: keys, ProtectContent: true})
+	_, err = bot.SendMessage(id, text, importMessageOptions(keys))
 	return err
+}
+
+// Access stays restricted to the owner. Allow saving the delivered import message.
+func importMessageOptions(keys gotgbot.InlineKeyboardMarkup) *gotgbot.SendMessageOpts {
+	return &gotgbot.SendMessageOpts{ReplyMarkup: keys, ProtectContent: false}
 }

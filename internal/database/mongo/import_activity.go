@@ -81,3 +81,18 @@ func (c *Client) FinishImportReport(ctx context.Context, key string) error {
 	_, err := c.db.Collection(importControl).UpdateOne(ctx, bson.M{"_id": key}, bson.M{"$set": bson.M{"sent": true}})
 	return err
 }
+
+// ImportCounts exposes only operational totals. Confirmed documents also cover
+// successful posts made before the detailed import history was introduced.
+func (c *Client) ImportCounts(ctx context.Context, since time.Time) (posted, requests, events int64, err error) {
+	posted, err = c.db.Collection("ImportedDocuments").CountDocuments(ctx, bson.M{"posted": bson.M{"$gte": since}})
+	if err != nil {
+		return
+	}
+	requests, err = c.db.Collection(importQueue).CountDocuments(ctx, bson.M{"last": bson.M{"$gte": since}})
+	if err != nil {
+		return
+	}
+	events, err = c.db.Collection(importActivity).CountDocuments(ctx, bson.M{"at": bson.M{"$gte": since}})
+	return
+}
