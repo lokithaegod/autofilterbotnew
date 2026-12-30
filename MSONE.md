@@ -12,3 +12,7 @@ File sizes are inclusive, 450,000,000 through 2,000,000,000 bytes regardless of 
 The public page must confirm the release number and offer one recognizable same-site download. One UTF-8 Malayalam SRT, direct or inside a ZIP, is accepted. Otherwise follow the private page link and upload manually. Timing and edition are not verified. This command does not start a mux or change existing channel automation.
 
 MongoDB tracks this importer's sends by destination and Telegram file identity, or by release and SRT digest. It does not scan older manual posts. A send with unknown outcome stays pending to prevent accidental duplicates. Compare CB Files with the source before resolving a pending record in msone_imports. Use /msone status and /msone resume after a restart or interruption. Starting another range replaces the last checkpoint. The end is fixed at launch. If /new is unreadable, supply both numbers. Unexpected replies pause the range for review.
+
+Use `/msone srt 491` or `/msone srt 491 493` to request subtitles only. This queries the source again without forwarding videos or replacing the normal checkpoint. It cannot detect manually posted SRTs. Use /msone resume for the normal range.
+
+For a release with a translation button, CineBuddy uses the existing Playwright Chromium setup (tools/store-browser-setup.sh). It checks the displayed release number before clicking. Downloads are temporary. Only the validated SRT bytes go to Telegram. Archives containing multiple SRTs require manual selection.

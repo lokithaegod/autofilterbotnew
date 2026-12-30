@@ -153,3 +153,49 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             p.one.reset_mock()
             await p.run(client,AsyncMock(),["494"])
             p.one.assert_not_awaited()
+
+    async def test_button_route(self):
+        doc = b'<h4 id="release-number">Release - 491</h4><a id="review-button" href="#">button</a>'
+        with patch.dict(sys.modules, {"helpers.http_input":MagicMock()}), patch.object(
+                m,"read",AsyncMock(return_value=(PAGE,doc))), patch.object(
+                m,"browser_download",AsyncMock(return_value=SRT)) as browser:
+            self.assertEqual(await m.download(PAGE,491), SRT)
+            browser.assert_awaited_once_with(PAGE,491)
+
+    async def test_srt_retry(self):
+        p = self.p
+        self.reader.get_chat.return_value = NS(id=-100,type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7,is_bot=True)
+        p.deliver = AsyncMock(return_value=True)
+        with patch.object(m,"collect",AsyncMock(return_value=(PAGE,{"video":10}))), patch.object(
+                m,"download",AsyncMock(return_value=SRT)), patch.object(m,"latest",AsyncMock()) as latest:
+            await p.run(NS(history_reader=self.reader),AsyncMock(),["srt","491"])
+            latest.assert_not_awaited()
+            p.deliver.assert_awaited_once()
+            self.assertEqual(p.deliver.await_args.args[2],self.reader.send_document)
+            self.assertEqual(p.deliver.await_args.args[-1].getvalue(),SRT)
+            p.JOBS.update_one.assert_not_called()
+
+    async def test_click_zip(self):
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"download"
+            with zipfile.ZipFile(path,"w",zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("subs/file.SRT",SRT)
+                archive.writestr("notes.txt","notes")
+            tab = MagicMock(url=PAGE)
+            heading = AsyncMock()
+            heading.inner_text.return_value = "എംസോൺ റിലീസ് – 491"
+            button = AsyncMock()
+            button.inner_text.return_value = "പരിഭാഷ"
+            tab.locator.side_effect = {"#release-number":heading,"#review-button":button}.__getitem__
+            event = asyncio.Future()
+            event.set_result(NS(url="blob:https://malayalamsubtitles.org/test",path=AsyncMock(return_value=path)))
+            tab.expect_download.return_value.__aenter__.return_value = NS(value=event)
+            with self.assertRaises(m.Problem):
+                await m.click_subtitle(tab,492)
+            button.click.assert_not_awaited()
+            self.assertEqual(await m.click_subtitle(tab,491),SRT)
+            button.click.assert_awaited_once()

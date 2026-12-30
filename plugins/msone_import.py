@@ -18,7 +18,7 @@ DEST = "trymoviesgsllery"
 ledger = Database.mergebot.msone_imports
 lock = asyncio.Lock()
 stop = asyncio.Event()
-USAGE = "Use /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Controls · /msone status, /msone stop, /msone resume"
+USAGE = "Use /msone srt 491 493 for subtitles only, /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Controls · /msone status, /msone stop, /msone resume"
 
 
 async def deliver(dest, identity, operation, *args):
@@ -47,11 +47,16 @@ async def one(client, reader, peer, dest, number, auto):
     for uid, mid in files.items():
         count += await deliver(dest, uid, reader.forward_messages, peer, mid)
     summary = f"/{number} · {count} forwarded · {len(files)-count} already sent"
+    return await send_subtitle(client, reader, dest, number, auto, page, summary)
+
+
+async def send_subtitle(client, reader, dest, number, auto, page, summary):
     try:
         data = await msone.download(page, number)
     except Exception as exc:
-        logging.info("Msone %s manual subtitle (%s)", number, type(exc).__name__)
-        return f"{summary}\nUpload the subtitle manually to CB Files\n{page}"
+        reason = str(exc) if isinstance(exc, msone.Problem) else type(exc).__name__
+        logging.warning("Msone %s manual subtitle (%s)", number, reason)
+        return f"{summary} · {reason}\nUpload the subtitle manually to CB Files\n{page}"
     file = io.BytesIO(data)
     file.name = page.rstrip("/").split("/")[-1][:120] + ".Malayalam.srt"
     if auto:
@@ -71,8 +76,11 @@ async def run(client, message, args):
         stop.set()
         return await message.reply_text("Stopping after this release." if lock.locked() else "No active import.")
     owner = int(Config.OWNER)
-    resume = args == ["resume"]
-    if resume or args == ["status"]:
+    retry = args[:1] == ["srt"]
+    if retry:
+        args = args[1:]
+    resume = not retry and args == ["resume"]
+    if resume or (not retry and args == ["status"]):
         job = await asyncio.to_thread(JOBS.find_one, {"_id": owner})
         if not job or job["next"] > job["end"]:
             return await message.reply_text("No unfinished Msone import.")
@@ -87,7 +95,7 @@ async def run(client, message, args):
         if len(args) not in (1, 2) or not all(re.fullmatch("[1-9][0-9]{0,5}", a) for a in args):
             return await message.reply_text(USAGE)
         start = int(args[0])
-        end = int(args[1]) if len(args) == 2 else None
+        end = int(args[1]) if len(args) == 2 else (start if retry else None)
         if end is not None and end < start:
             return await message.reply_text(USAGE)
     if lock.locked():
@@ -107,6 +115,16 @@ async def run(client, message, args):
             if end < start:
                 return await message.reply_text(f"Latest listed release /{end} is below /{start}.")
         if stop.is_set():
+            return
+        if retry:
+            # Keep the normal import checkpoint intact, including after a restart.
+            for number in range(start, end+1):
+                if stop.is_set():
+                    return await message.reply_text(f"Stopped. Continue with /msone srt {number} {end}")
+                page, _ = await msone.collect(reader, source.id, number)
+                result = await send_subtitle(client, reader, channel.id, number, auto, page,
+                                             f"/{number} · subtitle only")
+                await message.reply_text(result, disable_web_page_preview=True)
             return
         progress = await message.reply_text(f"Msone · /{start} through /{end}")
         await asyncio.to_thread(JOBS.update_one, {"_id": owner},
