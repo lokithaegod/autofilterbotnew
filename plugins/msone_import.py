@@ -116,33 +116,60 @@ async def run(client, message, args):
                 return await message.reply_text(f"Latest listed release /{end} is below /{start}.")
         if stop.is_set():
             return
-        if retry:
-            # Keep the normal import checkpoint intact, including after a restart.
+        # SRT retries never replace the regular import checkpoint.
+        if not retry:
+            await asyncio.to_thread(JOBS.update_one, {"_id": owner},
+                                    {"$set": {"next": start, "end": end, "auto": auto}}, upsert=True)
+        total = end - start + 1
+        label = "Msone SRT" if retry else "Msone"
+        progress = await message.reply_text(f"{label} · /{start} through /{end}") if total > 1 else None
+        pending = []
+        failures = 0
+        try:
             for number in range(start, end+1):
                 if stop.is_set():
-                    return await message.reply_text(f"Stopped. Continue with /msone srt {number} {end}")
-                page, files = await msone.collect(reader, source.id, number)
-                result = await send_subtitle(client, reader, channel.id, number, auto, page,
-                                             f"/{number} · subtitle only", files)
-                await message.reply_text(result, disable_web_page_preview=True)
-            return
-        progress = await message.reply_text(f"Msone · /{start} through /{end}")
-        await asyncio.to_thread(JOBS.update_one, {"_id": owner},
-                                {"$set": {"next": start, "end": end, "auto": auto}}, upsert=True)
-        for number in range(start, end+1):
-            if stop.is_set():
-                return await message.reply_text(f"Paused at /{number} · /msone resume")
-            try:
-                result = await one(client, reader, source.id, channel.id, number, auto)
-            except msone.Problem as exc:
-                raise msone.Problem(f"/{number} · {exc} · /msone resume") from exc
-            if "https://" in result:
-                await message.reply_text(result, disable_web_page_preview=True)
-            await asyncio.to_thread(JOBS.update_one, {"_id": owner}, {"$set": {"next": number+1}})
-            if number == start or (number-start+1) % 10 == 0:
-                await progress.edit_text(f"Msone · {number-start+1}/{end-start+1}\n{result}",
-                                         disable_web_page_preview=True)
-        await message.reply_text(f"Msone finished · /{start} through /{end}")
+                    break
+                if retry:
+                    page, files = await msone.collect(reader, source.id, number, subtitles_only=True)
+                    result = await send_subtitle(client, reader, channel.id, number, auto, page,
+                                                 f"/{number} · subtitle only", files)
+                else:
+                    try:
+                        result = await one(client, reader, source.id, channel.id, number, auto)
+                    except msone.Problem as exc:
+                        raise msone.Problem(f"/{number} · {exc} · /msone resume") from exc
+                if total == 1:
+                    await message.reply_text(result, disable_web_page_preview=True)
+                elif "https://" in result:
+                    failures += 1
+                    pending.append(result.replace("\nUpload the subtitle manually to CB Files", ""))
+                    if len(pending) == 10:
+                        await report_issues(message, pending)
+                if not retry:
+                    await asyncio.to_thread(JOBS.update_one, {"_id": owner}, {"$set": {"next": number+1}})
+                done = number - start + 1
+                if progress and (done == 1 or done % 10 == 0) and done < total:
+                    await progress.edit_text(f"{label} · {done}/{total} · Needs review {failures}")
+            else:
+                if progress:
+                    await progress.edit_text(f"{label} finished · {total}/{total} · Needs review {failures}")
+                return
+        finally:
+            if pending:
+                await report_issues(message, pending)
+        command = f"/msone srt {number} {end}" if retry else "/msone resume"
+        await message.reply_text(f"Paused at /{number} · {command}")
+
+
+async def report_issues(message, pending):
+    report = f"Msone · Needs review ({len(pending)})\n\n" + "\n\n".join(pending)
+    pending.clear()  # Never repeat a send with an uncertain outcome in finally.
+    if len(report.encode("utf-16-le")) <= 8000:
+        await message.reply_text(report, disable_web_page_preview=True, parse_mode=enums.ParseMode.DISABLED)
+    else:
+        document = io.BytesIO(report.encode())
+        document.name = "msone-review.txt"
+        await message.reply_document(document)
 
 
 @Client.on_message(filters.private & filters.command("msone"), group=-82)
