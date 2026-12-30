@@ -34,7 +34,27 @@ def episode_markers(name):
     return re.sub(r"(?i)\[\s*(s\d{1,3}[ ._-]*e\d{1,4}[^\]]*)\]", r".\1.", name)
 
 
+_SOURCE_SITE = re.compile(
+    r"(?i)\[\s*@?t4tsa\.cc\s*\]|\(\s*@?t4tsa\.cc\s*\)|(?<![^\W_])@?t4tsa\.cc(?![^\W_])"
+)
+
+
+def clean_site_tag(name):
+    """Remove this provider tag without changing other bracketed metadata."""
+    if not _SOURCE_SITE.search(name):
+        return name
+    pieces = _SOURCE_SITE.split(name)
+    result = pieces[0]
+    for part in pieces[1:]:
+        left = result.rstrip(" ._-")
+        right = part.lstrip(" ._-")
+        separator = (part[:len(part)-len(right)] or result[len(left):])[-1:]
+        result = left + ((separator or " ") if left and right else "") + right
+    return result
+
+
 def output_name(name, extension="mkv"):
+    name = clean_site_tag(name)
     safe = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', ".", name.strip())
     stem = MEDIA_SUFFIXES.sub("", safe).strip(" .")
     if not stem or not any(char.isalnum() for char in stem):
@@ -68,7 +88,7 @@ def _keep_possible_title(match):
 
 def strip_release_prefix(stem, *, episode_title=False):
     """Normalize channel tags identically for naming, pairing and duplicate checks."""
-    stem = episode_markers(stem).strip(" ._-")
+    stem = episode_markers(clean_site_tag(stem)).strip(" ._-")
     original = stem
     stem = re.sub(r"(?i)(?<!\w)@[a-z0-9]+_(?=(?:the|a|an)[._ -])", ".", stem)
     stem = _HANDLE.sub(".", stem).strip(" ._-")

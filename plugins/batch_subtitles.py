@@ -27,7 +27,7 @@ from helpers import operations as ops
 from helpers.job_sync import prepare, ReviewRequired
 from uuid import uuid4
 from helpers.mux_caption import mux_caption
-from helpers.output_name import EPISODE, EPISODE_RANGE, episode_markers, suggested_name
+from helpers.output_name import EPISODE, EPISODE_RANGE, episode_markers, suggested_name, clean_site_tag
 from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, subtitle_preview
 from helpers.telegram_flood import paced_send, retry_flood_wait
 from helpers.utils import UserSettings
@@ -194,6 +194,7 @@ async def send_batch_reply(message, text, **kwargs):
 async def send_summary(message, lines):
     chunk = ""
     for line in lines:
+        line = clean_site_tag(line)
         if len(chunk) + len(line) > 3500:
             await send_batch_reply(message, chunk, parse_mode=enums.ParseMode.DISABLED)
             chunk = ""
@@ -208,7 +209,7 @@ async def send_sample(client, status, pair, position):
         try:
             async with subtitle_preview(client, video[0], [subtitle[0]], status=status, position=position) as (sample, start, _):
                 await paced_send(
-                    status.chat.id, status.reply_document, str(sample), media=True, caption=f"{video[1][:180]}\nSample from {start}",
+                    status.chat.id, status.reply_document, str(sample), media=True, caption=f"{display_filename(video[1])[:180]}\nSample from {start}",
                     progress=stage_progress(status, "Uploading the batch sample…", unit="bytes"),
                 )
             return
@@ -263,7 +264,7 @@ async def restore(client, message):
     batch.stage = "reviewing"
     batches[uid] = batch
     try:
-        await send_summary(message, [f"{v[1][:140]} → {s[1][:140]}" for _,v,s in batch.pairs])
+        await send_summary(message, [f"{display_filename(v[1])[:140]} → {display_filename(s[1])[:140]}" for _,v,s in batch.pairs])
         await batch_approval_prompt(batch, message, f"Recovered {len(batch.pairs)} waiting pairs. "
                                      f"Changed or missing · {unavailable}. Check any unconfirmed uploads separately.")
     except BaseException:
@@ -389,15 +390,15 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                         await ops.count(failed=1)
                         await ops.alert(client, "Batch upload unconfirmed. Check delivery before retry.")
                         logger.exception("Batch upload was not confirmed for %s", video[1])
-                        failures.append(f"Check the destination before retrying · {video[1][:180]}")
+                        failures.append(f"Check the destination before retrying · {display_filename(video[1])[:180]}")
                         continue
                 await ops.count(freed=cleared)
         except ReviewRequired as exc:
-            failures.append(f"{video[1][:140]} · {exc}")
+            failures.append(f"{display_filename(video[1])[:140]} · {exc}")
             await ops.count(held=1)
         except Duplicate as duplicate:
             await ops.count(duplicates=1)
-            skipped.append(f"Existing post {duplicate} · {video[1][:180]}")
+            skipped.append(f"Existing post {duplicate} · {display_filename(video[1])[:180]}")
         except Exception as exc:
             await ops.count(failed=1)
             await ops.alert(client, f"Batch download or mux failed · {type(exc).__name__}")
@@ -405,7 +406,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
             reason = f" · {exc}" if isinstance(exc, MuxIntegrityError) else ""
             if track_preset and isinstance(exc, ValueError) and not reason:
                 reason = " · Check preset compatibility and track layout."
-            failures.append(video[1][:180] + reason)
+            failures.append(display_filename(video[1])[:180] + reason)
     if not direct:
         await asyncio.to_thread(ops.saved.delete_one, {"_id":key,"run":run,"jobs.state":{"$nin":["waiting","sending"]}})
     unit = "files"
@@ -462,7 +463,7 @@ async def direct_batch_action(client, message, user, action):
         pairs, issues = await asyncio.to_thread(match_direct_files, tuple(batch.files.values()))
         batch.pairs = pairs
         batch.stage = "reviewing" if pairs else "collect"
-        lines = [f"{video[1][:180]} → {sub[1][:180]}" for _, video, sub in pairs]
+        lines = [f"{display_filename(video[1])[:180]} → {display_filename(sub[1])[:180]}" for _, video, sub in pairs]
         if issues:
             lines.extend(["Files that will be skipped", *issues])
         await send_summary(message, lines)
@@ -517,7 +518,7 @@ async def choose_sample_file(batch, message, page):
     page_size = 8
     start = page * page_size
     buttons = [
-        (f"{index + 1}. {pair[1][1][:55]}", f"sample_file:{index}")
+        (f"{index + 1}. {display_filename(pair[1][1])[:55]}", f"sample_file:{index}")
         for index, pair in enumerate(batch.pairs[start:start + page_size], start)
     ]
     if page:
@@ -530,6 +531,7 @@ async def choose_sample_file(batch, message, page):
 
 def display_filename(name):
     # Keep the source fingerprint intact for Telegram refresh and recovery.
+    name = clean_site_tag(name)
     return re.sub(r"(?i)(\.(?:mkv|mp4|webm|avi|mov|m4v|srt|ass|ssa|vtt))\1+$", r"\1", name)
 
 
@@ -717,7 +719,7 @@ async def batch_callback(client, callback, user):
         batch.stage = "sampling"
         await callback.answer()
         await batch_prompt(batch, status, "sample_position",
-                           f"Choose a start point for {batch.pairs[batch.sample_index][1][1]}.",
+                           f"Choose a start point for {display_filename(batch.pairs[batch.sample_index][1][1])}.",
                            [("Beginning", "sample_at:beginning"), ("Middle", "sample_at:middle"),
                             ("Custom start time", "sample_at:custom"), ("Back to approval", "skip"),
                             ("Cancel batch", "cancel")])
