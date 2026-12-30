@@ -311,15 +311,15 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			result, e := c.Forward(target, peer, []int32{m.ID}, &telegram.ForwardOptions{Silent: true, HideAuthor: true, HideCaption: true})
+			result, e := c.SendMedia(target, m.Document(), storeMediaOptions(m.File.Name, m.Message.Message))
 			if e != nil {
 				return e
 			}
-			if len(result) == 0 || result[0].ID <= 0 {
+			if result == nil || result.ID <= 0 {
 				return noProviderMatch
 			}
 			p.posted++
-			recordPostedFile(m.File.Name, m.File.Size, result[0].ID, tv)
+			recordPostedFile(m.File.Name, m.File.Size, result.ID, tv)
 			_app.Log.Info("group import forwarded to movie store")
 			if e = _app.DB.ConfirmImport(ctx, m.Document().ID); e != nil {
 				return e
@@ -371,4 +371,48 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		}
 	}
 	return nil
+}
+
+// Copy Telegram's existing document reference, replacing only the caption.
+// Never reuse source entities, which can carry hidden links.
+var storeNameLink = regexp.MustCompile(`(?i)(?:https?://|tg://|www\.|(?:t|telegram)\.me/|telegram\.dog/)\S+|@[a-z0-9_]+`)
+var storeLink = regexp.MustCompile(`(?i)(?:https?://|tg://|www\.|(?:t|telegram)\.me/|telegram\.dog/)\S+|@[a-z0-9_]+|\b[a-z0-9-]+\.(?:com|org|net|xyz|site|online|link|club|cc|me|in|io|to|app|info|pro|co)\b(?:/\S*)?`)
+var storePromo = regexp.MustCompile(`(?i)\b(?:join|follow|subscribe|updates?|channels?|telegram|prosearch\w*|latest uploads?|download|click|share|forward|deleted?|support us|watch now|premium access)\b`)
+var storeDetail = regexp.MustCompile(`(?i)\b(?:audio|subtitles?|subs?|esub|msub|duration|bitrate|size|resolution|quality|language|codec|video|hevc|av1|x26[45]|h\.?26[45]|aac|e?ac3|ddp?|dts|\d{3,4}p|\d{1,2}\s*bit|\d+\s*(?:kbps|mbps|mb|gb)|hindi|tamil|english|korean|malayalam|telugu|kannada|japanese|dual|multi|web[- ]?dl|webrip|bluray|hdr|4k)\b|\d+:\d\d|[🎧🔊💬]`)
+
+func storeMediaOptions(name, caption string) *telegram.MediaOptions {
+	clean := func(line string) string {
+		return strings.Trim(strings.Join(strings.Fields(storeLink.ReplaceAllString(line, " ")), " "), " .|-")
+	}
+	// Dotted movie titles can contain words like "in" and "to" that resemble domains.
+	title := strings.Trim(strings.Join(strings.Fields(storeNameLink.ReplaceAllString(name, " ")), " "), " .|-")
+	if title == "" {
+		title = "Video"
+	}
+	lines := []string{title}
+	for _, raw := range strings.Split(caption, "\n") {
+		line := clean(raw)
+		if line == "" || storePromo.MatchString(line) || !storeDetail.MatchString(line) || strings.Contains(line, "@") || storeLink.MatchString(line) {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.Contains(low, strings.ToLower(title)) || strings.HasSuffix(low, ".mkv") || strings.HasSuffix(low, ".mp4") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	text := strings.Join(lines, "\n")
+	// Limit in UTF-16 units without splitting emoji.
+	units := 0
+	for i, r := range text {
+		units++
+		if r > 0xffff {
+			units++
+		}
+		if units > 1024 {
+			text = text[:i]
+			break
+		}
+	}
+	return &telegram.MediaOptions{Silent: true, ParseMode: "plain", Caption: text}
 }
