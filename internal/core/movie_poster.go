@@ -13,9 +13,10 @@ import (
 const movieSearchPrefix = "search_"
 
 var (
-	movieLabel  = regexp.MustCompile(`(?im)^[^a-z0-9\n]*(?:movies?(?:[ \t]+(?:name|title))?|title)[ \t]*[:–—-][ \t]*([^\n]*)`)
-	titleWords  = regexp.MustCompile(`[A-Za-z0-9]+`)
-	searchToken = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	movieLabel        = regexp.MustCompile(`(?im)^[^a-z0-9\n]*(?:(?:movies?|(?:(?:web|tv)[ \t]+)?series)(?:[ \t]+(?:name|title))?|title)[ \t]*[:–—-][ \t]*([^\n]*)`)
+	legacySeriesLabel = regexp.MustCompile(`(?i)^(?:(?:web|tv) )?series (?:name|title)(?: |$)`)
+	titleWords        = regexp.MustCompile(`[A-Za-z0-9]+`)
+	searchToken       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
 func posterCandidate(m *gotgbot.Message, admin bool) bool {
@@ -47,6 +48,8 @@ func movieQuery(token string) string {
 		return ""
 	}
 	query := strings.Join(titleWords.FindAllString(strings.TrimPrefix(token, movieSearchPrefix), -1), " ")
+	// Older published buttons include the caption label in their start payload.
+	query = legacySeriesLabel.ReplaceAllString(query, "")
 	if len(query) < 2 {
 		return ""
 	}

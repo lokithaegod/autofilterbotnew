@@ -44,3 +44,30 @@ func TestPosterScope(t *testing.T) {
 		t.Fatal("group")
 	}
 }
+
+func TestSeriesPosterLinks(t *testing.T) {
+	for _, caption := range []string{
+		"Series Name : The Mentalist\n\nMentalist New Episode 14 Malayalam Files Added ✅",
+		"New episodes\n📺 𝐒𝐞𝐫𝐢𝐞𝐬 𝐍𝐚𝐦𝐞 : The Mentalist",
+		"Web Series Title — The Mentalist",
+		"TV Series: The Mentalist",
+	} {
+		if token := posterToken(caption); token != "search_The_Mentalist" {
+			t.Errorf("%q produced %q", caption, token)
+		}
+	}
+	for token, want := range map[string]string{
+		"search_Series_Name_The_Mentalist":          "The Mentalist",
+		"search_The_Mentalist":                      "The Mentalist",
+		"search_TV_Series_Title_The_Mentalist_2008": "The Mentalist 2008",
+		"search_web_series_name_THE_MENTALIST":      "THE MENTALIST",
+		"search_Series_7_The_Contenders":            "Series 7 The Contenders",
+		"search_The_Series_Name":                    "The Series Name",
+		"search_Series_Name":                        "",
+		"search_Series_Name_/start":                 "",
+	} {
+		if got := movieQuery(token); got != want {
+			t.Errorf("%s produced %q, want %q", token, got, want)
+		}
+	}
+}
