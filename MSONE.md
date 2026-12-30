@@ -21,6 +21,6 @@ When the add-on cannot deliver a verified SRT, Chromium opens the release page d
 
 ## Movie add-on
 
-Both normal imports and subtitle retries first try the Msone add-on with curl on PATH. A fresh verified reply may supply an IMDb title link. The confirmed 491 and /languages/english/saw-2004 mapping is also available. Otherwise the final page slug must contain the title and year and the add-on movie catalogue must return one matching IMDb ID. Series pages with season or episode markers use the existing browser path. Catalogue coverage is not guaranteed.
+Both normal imports and subtitle retries first try the Msone add-on with curl on PATH. A fresh verified reply may supply an IMDb title link. Verified release and page pairs for 491 through 493 have IMDb mappings. Otherwise the final page slug must contain the title and year and the movie lookup must yield one matching IMDb ID. If Msone has no dated match, the public movie title alone is also queried on Cinemeta. Undated Msone candidates must agree with that lookup. Series pages with season or episode markers use the existing browser path. Catalogue coverage is not guaranteed.
 
 The importer requests a fresh signed URL for a single Malayalam entry, checks the host and movie ID and accepts no redirects from curl. The same 3 MB limit and Malayalam cue validation apply to both routes. If neither route succeeds the private message includes both failure stages. Test with /msone srt 491 before resuming a large range.

@@ -79,3 +79,36 @@ class Addon(unittest.IsolatedAsyncioTestCase):
                 m, "browser_download", AsyncMock(side_effect=m.Problem("Release page HTTP 403"))):
             with self.assertRaisesRegex(m.Problem, "Add-on subtitles HTTP 403 .*Release page HTTP 403"):
                 await m.download(PAGE, 491)
+
+    async def test_missed_releases(self):
+        for n, slug, ident in [(492, "death-by-hanging-1968", "tt0063198"),
+                               (493, "memories-of-underdevelopment-1968", "tt0063291")]:
+            page = PAGE.replace("saw-2004", slug)
+            entry = dict(ENTRY, id=ident+"-0", url=URL.replace(ID, ident))
+            with patch.object(a, "fetch", AsyncMock(side_effect=[
+                    json.dumps({"subtitles": [entry]}).encode(), SRT])) as fetch:
+                self.assertEqual(await m.download(page, n), SRT)
+                self.assertEqual(fetch.await_args_list[0].args[0], a.API + "/subtitles/movie/"+ident+".json")
+            with self.assertRaises(a.Unavailable):
+                await a.resolve(page, n, {ID})
+
+    async def test_secondary_catalog(self):
+        page = PAGE.replace("saw-2004", "death-by-hanging-1968")
+        movie = {"id": "tt0063198", "name": "Death by Hanging", "releaseInfo": "1968"}
+        for first in ([], a.Unavailable("unavailable"), [dict(movie, releaseInfo="")]):
+            with patch.object(a, "rows", AsyncMock(side_effect=[first, [movie]])) as rows:
+                self.assertEqual(await a.resolve(page, 999, ()), movie["id"])
+                self.assertEqual(rows.await_args.args, ("/catalog/movie/top/search=death%20by%20hanging.json",
+                                                        "metas", a.CINEMETA))
+        for second in ([dict(movie, releaseInfo="1969")], [dict(movie, type="series")],
+                       [movie, dict(movie, id=ID)], [dict(movie, id=ID)]):
+            with patch.object(a, "rows", AsyncMock(side_effect=[[dict(movie, releaseInfo="")], second])):
+                if len(second) == 2:
+                    self.assertEqual(await a.resolve(page, 999, ()), movie["id"])
+                else:
+                    with self.assertRaises(a.Unavailable):
+                        await a.resolve(page, 999, ())
+
+    def test_catalog_variations(self):
+        items = [{"title": "Café (2001)", "imdbId": ID}, {"name": "Cafe (2002)", "id": "tt1234567"}]
+        self.assertEqual(a.candidates(items, "cafe", "2001"), ({ID}, set()))
