@@ -1,21 +1,12 @@
 package mongo
 
-import (
-	"go.mongodb.org/mongo-driver/bson"
-	"testing"
-	"time"
-)
+import "testing"
 
-func TestGroupMissIsolation(t *testing.T) {
-	now := time.Now()
-	q := RequestTitle{Title: "example"}
-	for _, id := range []bool{false, true} {
-		max := missUpdate(q, now, now, id)["$max"].(bson.M)
-		if _, ok := max["discussionMiss"]; ok != id {
-			t.Fatal(id, max)
-		}
-		if !id && len(max) != 2 {
-			t.Fatal(max)
+func TestImportID(t *testing.T) {
+	a := RequestTitle{Title: "example", Year: "2026"}
+	for _, b := range []RequestTitle{{Title: "example"}, {Title: "example", Year: "2026", Audio: "kor"}, {Title: "example 2026"}} {
+		if importID(a) == importID(b) {
+			t.Fatal(b)
 		}
 	}
 }

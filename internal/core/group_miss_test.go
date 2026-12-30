@@ -1,10 +1,8 @@
 package core
 
 import (
-	"context"
-	"errors"
-	"github.com/Jisin0/autofilterbot/internal/database/mongo"
 	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/amarnathcjd/gogram/telegram"
 	"testing"
 	"time"
 )
@@ -34,31 +32,6 @@ func TestGroupMissSource(t *testing.T) {
 		t.Fatal("bot")
 	}
 }
-func TestGroupMissLookup(t *testing.T) {
-	calls := 0
-	q := mongo.RequestTitle{Title: "example", Year: "2003", Audio: "eng", Status: mongo.Pending}
-	lookup := func(ctx context.Context, title, year, audio string) error {
-		calls++
-		if title != q.Title || year != q.Year || audio != q.Audio {
-			t.Fatal("lost constraints")
-		}
-		return nil
-	}
-	failure := errors.New("db unavailable")
-	for _, tc := range []struct {
-		found  bool
-		err    error
-		status string
-		want   int
-	}{{true, nil, mongo.Pending, 0}, {false, failure, mongo.Pending, 0}, {false, nil, mongo.Ignored, 0}, {false, nil, mongo.Fulfilled, 0}, {false, nil, mongo.Pending, 1}} {
-		q.Status = tc.status
-		err := lookupGroupMiss(context.Background(), q, func(context.Context, mongo.RequestTitle) (bool, error) { return tc.found, tc.err }, lookup)
-		if err != tc.err || calls != tc.want {
-			t.Fatal(tc, err, calls)
-		}
-	}
-}
-
 func TestImportMovieIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -83,5 +56,60 @@ func TestImportMovieIdentity(t *testing.T) {
 		if importQuery(v, "", "") != "" {
 			t.Error(v)
 		}
+	}
+}
+
+func resultList(labels ...string) *telegram.ReplyInlineMarkup {
+	k := &telegram.ReplyInlineMarkup{}
+	for i, s := range labels {
+		k.Rows = append(k.Rows, &telegram.KeyboardButtonRow{Buttons: []telegram.KeyboardButton{&telegram.KeyboardButtonCallback{Text: s, Data: []byte{byte(i)}}}})
+	}
+	return k
+}
+func TestProviderTVResults(t *testing.T) {
+	p := newImportPlan("koffee with karan", "2004", "")
+	p.index("Koffee.With.Karan.2004.S04E17.mp4", 100)
+	if p.providers()[0] != tvProvider {
+		t.Fatal(p)
+	}
+	kb := resultList("[1.27 GB] S03E19 Koffee With Karan 2004 Zoya", "[1.29 GB] S04E17 Koffee With Karan 2004 Zoya", "[1.53 GB] S05E17 Koffee With Karan 2004 Director", "[104 MB] Bepannah | Episode 168", "NEXT [1/7] ➡️")
+	picks, next := p.buttons(kb, true, 1)
+	if len(picks) != 2 || picks[0].key != "s5e17" || len(next) == 0 {
+		t.Fatal(picks, next)
+	}
+	if p.fileKey("Koffee.With.Karan.2004.S03E19.Zoya.mp4", 101, true) != "s3e19" {
+		t.Fatal("episode")
+	}
+	if p.fileKey("Koffee.With.Karan.2025.S03E19.mp4", 101, true) != "" {
+		t.Fatal("wrong year")
+	}
+	p = newImportPlan("the mentalist s01e10", "", "")
+	if p.fileKey("The.Mentalist.S.01E10.720p.mkv", 101, true) == "" || p.fileKey("The.Mentalist.S01E09.mkv", 100, true) != "" {
+		t.Fatal(p)
+	}
+	p = newImportPlan("bepannah", "", "")
+	if p.fileKey("Bepannah Episode 168 HD.mp4", 101, true) != "s0e168" {
+		t.Fatal("absolute episode")
+	}
+}
+func TestProviderAdditionalVersions(t *testing.T) {
+	p := newImportPlan("gangubai kathiawadi", "2022", "")
+	for _, size := range []int64{110, 120, 130} {
+		p.index("Gangubai.Kathiawadi.2022.Hindi.mkv", size)
+	}
+	kb := resultList("[1.50 GB] Gangubai Kathiawadi 2022 720p NF x265", "[410 MB] Gangubai Kathiawadi 2024 Hindi", "[15 MB] Other 2022", "Join", "NEXT [1/3] ➡️")
+	picks, next := p.buttons(kb, false, 1)
+	if len(picks) != 1 || len(next) != 1 || !p.movies {
+		t.Fatal(picks, next, p)
+	}
+	for _, size := range []int64{110, 120, 130, 140} {
+		k := p.fileKey("Gangubai.Kathiawadi.2022.Hindi.720P.NF.Web-DL.x264-Tinymkv.xyz.mkv", size, false)
+		if k == "" || p.seen[k] != (size != 140) {
+			t.Fatal(k)
+		}
+	}
+	kb.Rows[0].Buttons[0].(*telegram.KeyboardButtonCallback).RequiresPassword = true
+	if picks, _ := p.buttons(kb, false, 1); len(picks) != 0 {
+		t.Fatal("unsafe callback")
 	}
 }

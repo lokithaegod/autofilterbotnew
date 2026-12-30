@@ -118,57 +118,20 @@ func importProSearch(ctx context.Context, store int64, title, year, audio string
 		return errors.New("store permission unavailable")
 	}
 	target := &telegram.InputPeerChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
-	source, e := client.ResolveUsername(proSearchBot)
-	if e != nil {
+	plan := newImportPlan(title, year, audio)
+	if e = plan.inventory(ctx); e != nil {
 		return e
 	}
-	bot, ok := source.(*telegram.UserObj)
-	if !ok || !bot.Bot || !strings.EqualFold(bot.Username, proSearchBot) {
-		return errors.New("provider unavailable")
-	}
-	peer := &telegram.InputPeerUser{UserID: bot.ID, AccessHash: bot.AccessHash}
-	if e = ctx.Err(); e != nil {
-		return e
-	}
-	sent, e := client.SendMessage(peer, query, &telegram.SendOptions{Silent: true})
-	if e != nil {
-		return e
-	}
-	if sent == nil || sent.ID <= 0 {
-		return noProviderMatch
-	}
-	for i := 0; i < 5; i++ {
-		select {
-		case <-ctx.Done():
+	for _, provider := range plan.providers() {
+		if ctx.Err() != nil {
 			return ctx.Err()
-		case <-time.After(4 * time.Second):
 		}
-		messages, e := client.GetHistory(peer, &telegram.HistoryOption{Limit: 20, MinID: sent.ID})
-		if e != nil {
+		if e = plan.search(ctx, client, target, provider); e != nil {
 			return e
 		}
-		for _, m := range messages {
-			if m.ID <= sent.ID || m.Message == nil || m.Message.Out || m.Message.Noforwards || m.SenderID() != bot.ID || m.File == nil || m.Document() == nil || m.File.Size <= 0 {
-				continue
-			}
-			if m.IsReply() && m.ReplyToMsgID() != sent.ID {
-				continue
-			}
-			if !matchesImport(m.File.Name, title, year, audio) {
-				continue
-			}
-			if e = ctx.Err(); e != nil {
-				return e
-			}
-			posted, e := client.Forward(target, peer, []int32{m.ID}, &telegram.ForwardOptions{Silent: true, HideAuthor: true, HideCaption: true})
-			if e != nil {
-				return e
-			}
-			if len(posted) == 0 {
-				return noProviderMatch
-			}
-			return nil
+		if plan.posted > 0 || plan.matched {
+			break
 		}
 	}
-	return noProviderMatch
+	return nil
 }

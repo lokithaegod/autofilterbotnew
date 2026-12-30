@@ -93,8 +93,7 @@ func trackMissingRequest(m *gotgbot.Message, s movieSearch) {
 		return
 	}
 	now := time.Now()
-	source := discussionSources.accepts(m, now)
-	if err := _app.DB.RecordScopedMiss(ctx, q, m.From.Id, requestDay(now), now, source); err != nil {
+	if err := _app.DB.RecordMiss(ctx, q, m.From.Id, requestDay(now), now); err != nil {
 		_app.Log.Warn("request count unavailable", zap.Error(err))
 	}
 }
@@ -229,23 +228,4 @@ func runRequestDashboard(ctx context.Context, bot *gotgbot.Bot) {
 			stop()
 		}
 	}
-}
-
-// Recheck the local catalog immediately before a provider lookup. Hand off
-// only validated search fields, never the original Telegram message.
-func lookupGroupMiss(ctx context.Context, q mongo.RequestTitle, check func(context.Context, mongo.RequestTitle) (bool, error), lookup func(context.Context, string, string, string) error) error {
-	if q.Status != mongo.Pending || q.Title == "" || unwantedRequest.MatchString(q.Title) {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	found, err := check(ctx, q)
-	if err != nil || found {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return lookup(ctx, q.Title, q.Year, q.Audio)
 }

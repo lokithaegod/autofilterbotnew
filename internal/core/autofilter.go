@@ -10,8 +10,8 @@ import (
 	"github.com/Jisin0/autofilterbot/internal/button"
 	"github.com/Jisin0/autofilterbot/internal/format"
 	"github.com/Jisin0/autofilterbot/internal/functions"
-	"github.com/Jisin0/autofilterbot/pkg/conversation"
 	"github.com/Jisin0/autofilterbot/pkg/callbackdata"
+	"github.com/Jisin0/autofilterbot/pkg/conversation"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 	"go.uber.org/zap"
@@ -60,26 +60,26 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 
 		// callback data structure: af:<query>_<user_id>
 		callbackData := callbackdata.FromString(c.Data)
-        if len(callbackData.Path)>0 && callbackData.Path[0]=="sug" {
-            // Suggestions always re-run the existing search path so movie cards,
-            // season sorting, and file delivery behave unchanged.
-            suggested,ok:=suggestionFromCallback(c.Data,c.From.Id,c.Message.GetChat().Id)
-            if !ok {
-                _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Suggestion expired or unavailable. Search again.",ShowAlert:true})
-                return nil,nil
-            }
-            blocked,e:=_app.DB.IsUserBlocked(c.From.Id)
-            if e!=nil||blocked||!SearchAllowed(c.From.Id){
-                _,_ = c.Answer(bot,&gotgbot.AnswerCallbackQueryOpts{Text:"Search temporarily unavailable.",ShowAlert:true})
-                return nil,nil
-            }
-            _,_=c.Answer(bot,nil)
-            query=suggested
-            inputMessage=c.Message
-            fromUser=&c.From
-            defer _app.DB.LogSearch(query)
-            break
-        }
+		if len(callbackData.Path) > 0 && callbackData.Path[0] == "sug" {
+			// Suggestions always re-run the existing search path so movie cards,
+			// season sorting, and file delivery behave unchanged.
+			suggested, ok := suggestionFromCallback(c.Data, c.From.Id, c.Message.GetChat().Id)
+			if !ok {
+				_, _ = c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Suggestion expired or unavailable. Search again.", ShowAlert: true})
+				return nil, nil
+			}
+			blocked, e := _app.DB.IsUserBlocked(c.From.Id)
+			if e != nil || blocked || !SearchAllowed(c.From.Id) {
+				_, _ = c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Search temporarily unavailable.", ShowAlert: true})
+				return nil, nil
+			}
+			_, _ = c.Answer(bot, nil)
+			query = suggested
+			inputMessage = c.Message
+			fromUser = &c.From
+			defer _app.DB.LogSearch(query)
+			break
+		}
 		if len(callbackData.Args) < 2 {
 			_, err := c.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{
 				Text:      "Malformed Query: Not Enough Arguments",
@@ -142,14 +142,22 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	}
 
 	if ctx.Message != nil {
-        if !CheckSearchAccess(bot,ctx) {return nil,nil}
-        handled,filterErr:=handleKeywordReply(bot,ctx)
-        if filterErr!=nil { _app.Log.Warn("keyword reply lookup failed",zap.Error(filterErr)) }
-        if handled{return nil,nil}
-        defer _app.DB.LogSearch(query)
-    }
+		if !CheckSearchAccess(bot, ctx) {
+			return nil, nil
+		}
+		handled, filterErr := handleKeywordReply(bot, ctx)
+		if filterErr != nil {
+			_app.Log.Warn("keyword reply lookup failed", zap.Error(filterErr))
+		}
+		if handled {
+			return nil, nil
+		}
+		defer _app.DB.LogSearch(query)
+	}
 	search := parseMovieSearch(query)
-	if ctx.Message != nil { recordActivity(fromUser.Id,"search",query,search.audio) }
+	if ctx.Message != nil {
+		recordActivity(fromUser.Id, "search", query, search.audio)
+	}
 	searchContext, cancel := context.WithTimeout(_app.Ctx, 15*time.Second)
 	defer cancel()
 	options := fullSeriesSearchOptions{perPage: _app.Config.GetMaxPerPage()}
@@ -201,6 +209,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	if premiumErr != nil {
 		_app.Log.Warn("premium search unavailable", zap.Error(premiumErr))
 	}
+	if premiumErr == nil && searchContext.Err() == nil && discussionSources.accepts(ctx.Message, time.Now()) {
+		queueDiscussion(ctx.Message, search)
+	}
 	if len(files) == 0 && len(premiumPages) == 0 {
 		if premiumErr == nil && searchContext.Err() == nil && ctx.Message != nil {
 			trackMissingRequest(ctx.Message, search)
@@ -212,7 +223,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 				text := "🔎 No exact match for “" + query + "”.\nDid you mean one of these? Tap to search:"
 				return bot.SendMessage(inputMessage.GetChat().Id, text, &gotgbot.SendMessageOpts{
 					ReplyParameters: &gotgbot.ReplyParameters{MessageId: inputMessage.GetMessageId()},
-					ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: suggestionButtons(token, suggestions)},
+					ReplyMarkup:     gotgbot.InlineKeyboardMarkup{InlineKeyboard: suggestionButtons(token, suggestions)},
 				})
 			}
 		}
@@ -220,16 +231,16 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			{{Text: "Sᴇᴀʀᴄʜ Oɴ Gᴏᴏɢʟᴇ 🔎", Url: fmt.Sprintf("https://google.com/?q=%s", query)}},
 			{{Text: "Cᴏᴘʏ", CopyText: &gotgbot.CopyTextButton{Text: query}}, button.Close(fromUser.Id)},
 		}
-		if inputMessage.GetChat().Type=="private" && len("notify|"+query)<=64 {
-			rows=append([][]gotgbot.InlineKeyboardButton{{{Text:"Notify me when available",CallbackData:"notify|"+query}}},rows...)
+		if inputMessage.GetChat().Type == "private" && len("notify|"+query) <= 64 {
+			rows = append([][]gotgbot.InlineKeyboardButton{{{Text: "Notify me when available", CallbackData: "notify|" + query}}}, rows...)
 		}
 		vals := _app.BasicMessageValues(ctx, map[string]any{"query": query})
 		return bot.SendMessage(inputMessage.GetChat().Id, format.KeyValueFormat(_app.Config.GetNoResultText(), vals), &gotgbot.SendMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{
 				MessageId: inputMessage.GetMessageId(),
 			},
-			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard:rows},
-			ParseMode: gotgbot.ParseModeHTML,
+			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows},
+			ParseMode:   gotgbot.ParseModeHTML,
 		})
 	}
 
@@ -249,33 +260,33 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 
 	var audioSections []string
 	var alternates map[string]autofilter.Files
-    if useMovieAudioPages(search.title,files) {
-        files,alternates=groupMovieButtons(files)
-        files,audioSections=audioPages(files,originalLanguage,search.audio,options.GetMaxPerPage())
-    } else if len(premiumPages) == 0 && (!hasEpisodes(files) || hasMixedMovieFranchise(search.title,files)) {
-        groups,groupErr:=directMovieGroupsFromDB(files)
-        if groupErr!=nil {
-            _app.Log.Warn("autofilter: movie language tags unavailable",zap.Error(groupErr))
-            buttons=append(buttons,[]gotgbot.InlineKeyboardButton{{Text:"⚠️ Language tags unavailable — original files below",CallbackData:"ignore"}})
-            buttons=append(buttons,headerRow(uniqueId,0))
-            buttons=append(buttons,downloadHelpButton())
-			buttons=append(buttons,filterButtons(uniqueId)...)
-            buttons=append(buttons,searchFileRows(uniqueId,originalLanguage,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
-            buttons=append(buttons,footerRow(uniqueId,0,len(files)))
-        } else {
-            kind := groups.firstKind()
-            if search.audio == "tam" && len(groups.TamilVideos) > 0 {
-                kind = "ta"
-            }
-            buttons=directFileKeyboard(uniqueId,groups,kind,0,inputMessage.GetChat().Id,bot.Username,_app.Config,originalLanguage,search.title)
-        }
-    } else if len(premiumPages) == 0 {
-        buttons = append(buttons, headerRow(uniqueId, 0))
-        buttons = append(buttons, downloadHelpButton())
-        buttons = append(buttons, filterButtons(uniqueId)...)
-        buttons = append(buttons, searchFileRows(uniqueId,originalLanguage,files[0],len(files)==1,inputMessage.GetChat().Id,bot.Username,_app.Config)...)
-        buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
-    }
+	if useMovieAudioPages(search.title, files) {
+		files, alternates = groupMovieButtons(files)
+		files, audioSections = audioPages(files, originalLanguage, search.audio, options.GetMaxPerPage())
+	} else if len(premiumPages) == 0 && (!hasEpisodes(files) || hasMixedMovieFranchise(search.title, files)) {
+		groups, groupErr := directMovieGroupsFromDB(files)
+		if groupErr != nil {
+			_app.Log.Warn("autofilter: movie language tags unavailable", zap.Error(groupErr))
+			buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: "⚠️ Language tags unavailable — original files below", CallbackData: "ignore"}})
+			buttons = append(buttons, headerRow(uniqueId, 0))
+			buttons = append(buttons, downloadHelpButton())
+			buttons = append(buttons, filterButtons(uniqueId)...)
+			buttons = append(buttons, searchFileRows(uniqueId, originalLanguage, files[0], len(files) == 1, inputMessage.GetChat().Id, bot.Username, _app.Config)...)
+			buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
+		} else {
+			kind := groups.firstKind()
+			if search.audio == "tam" && len(groups.TamilVideos) > 0 {
+				kind = "ta"
+			}
+			buttons = directFileKeyboard(uniqueId, groups, kind, 0, inputMessage.GetChat().Id, bot.Username, _app.Config, originalLanguage, search.title)
+		}
+	} else if len(premiumPages) == 0 {
+		buttons = append(buttons, headerRow(uniqueId, 0))
+		buttons = append(buttons, downloadHelpButton())
+		buttons = append(buttons, filterButtons(uniqueId)...)
+		buttons = append(buttons, searchFileRows(uniqueId, originalLanguage, files[0], len(files) == 1, inputMessage.GetChat().Id, bot.Username, _app.Config)...)
+		buttons = append(buttons, footerRow(uniqueId, 0, len(files)))
+	}
 
 	result := &autofilter.SearchResult{
 		UniqueId: uniqueId, Query: query, FromUser: fromUser.Id,
@@ -289,15 +300,15 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			unlocked = err == nil && expiry.After(time.Now())
 		}
 		buttons = premiumSearchKeyboard(result, 0, bot.Username, _app.Config, unlocked)
-	} else if len(audioSections)>0 {
-        buttons=movieAudioKeyboard(result,0,bot.Username,_app.Config)
-    } else if groups, movies := splitSeriesResults(files); len(groups) > 0 {
-		if (len(groups)>1 && groups[0].title==groups[len(groups)-1].title) || (len(movies)>0 && !hasMixedMovieFranchise(search.title,files)) {
+	} else if len(audioSections) > 0 {
+		buttons = movieAudioKeyboard(result, 0, bot.Username, _app.Config)
+	} else if groups, movies := splitSeriesResults(files); len(groups) > 0 {
+		if (len(groups) > 1 && groups[0].title == groups[len(groups)-1].title) || (len(movies) > 0 && !hasMixedMovieFranchise(search.title, files)) {
 			buttons = seriesKeyboard(result, -1, 0, bot.Username, _app.Config)
-		} else if len(groups)>1 {
-            buttons=append([][]gotgbot.InlineKeyboardButton{seasonsRow(uniqueId)},buttons...)
-        } else if result.ChatID == result.FromUser {
-            buttons=append(buttons,followSeriesRow(uniqueId,0))
+		} else if len(groups) > 1 {
+			buttons = append([][]gotgbot.InlineKeyboardButton{seasonsRow(uniqueId)}, buttons...)
+		} else if result.ChatID == result.FromUser {
+			buttons = append(buttons, followSeriesRow(uniqueId, 0))
 		}
 	}
 
@@ -317,7 +328,7 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	}
 
 	if err == nil && msg != nil && ctx.Message != nil && ctx.Message.Chat.Type == "private" {
-		maybeSendAdsGram(bot,ctx,fromUser.Id)
+		maybeSendAdsGram(bot, ctx, fromUser.Id)
 	}
 
 	err = _app.Cache.Autofilter.Save(result)
@@ -330,10 +341,16 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 
 // The DB fetches up to 500 matches so earlier seasons aren't lost to newest-first
 // limits. Sorting happens before pagination; this is a bounded result window.
-type fullSeriesSearchOptions struct { perPage int }
+type fullSeriesSearchOptions struct{ perPage int }
+
 func (o fullSeriesSearchOptions) GetMaxResults() int { return 500 }
-func (o fullSeriesSearchOptions) GetMaxPerPage() int { if o.perPage<=0 || o.perPage>20 {return 10};return o.perPage }
-func (o fullSeriesSearchOptions) GetMaxPages() int { return 500/o.GetMaxPerPage() }
+func (o fullSeriesSearchOptions) GetMaxPerPage() int {
+	if o.perPage <= 0 || o.perPage > 20 {
+		return 10
+	}
+	return o.perPage
+}
+func (o fullSeriesSearchOptions) GetMaxPages() int { return 500 / o.GetMaxPerPage() }
 
 func headerRow(uniqueId string, pageIndex int) []gotgbot.InlineKeyboardButton {
 	return []gotgbot.InlineKeyboardButton{allButton(uniqueId, pageIndex), selectButton(uniqueId, pageIndex)}

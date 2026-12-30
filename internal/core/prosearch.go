@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/Jisin0/autofilterbot/pkg/env"
@@ -81,12 +82,10 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 			}
 		}
 		if store != 0 {
-			cycle, stop := context.WithTimeout(ctx, 90*time.Second)
-			q, err := _app.DB.ClaimGroupMiss(cycle, now.Add(-24*time.Hour), now, 6*time.Hour)
+			cycle, stop := context.WithTimeout(ctx, 3*time.Minute)
+			q, err := _app.DB.ClaimImport(cycle, now.Add(-24*time.Hour), now, 6*time.Hour)
 			if err == nil {
-				err = lookupGroupMiss(cycle, q, checkRequest, func(c context.Context, title, year, audio string) error {
-					return provider(c, store, title, year, audio)
-				})
+				err = provider(cycle, store, q.Title, q.Year, q.Audio)
 			}
 			stop()
 			if err != nil && !errors.Is(err, driver.ErrNoDocuments) {
@@ -99,4 +98,28 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 		case <-ticker.C:
 		}
 	}
+}
+
+var importSlots = make(chan struct{}, 8)
+
+func queueDiscussion(m *gotgbot.Message, s movieSearch) {
+	if autofilter.IsBadQuery(m.Text, m.Entities) {
+		return
+	}
+	select {
+	case importSlots <- struct{}{}:
+	default:
+		return
+	}
+	go func(raw string) {
+		defer func() { <-importSlots }()
+		ctx, cancel := context.WithTimeout(_app.Ctx, 3*time.Second)
+		defer cancel()
+		q, ok := requestQuery(raw, s, lookupTitleAlias(ctx))
+		if ok && importQuery(q.Title, q.Year, q.Audio) != "" {
+			if err := _app.DB.QueueImport(ctx, q, time.Now()); err != nil {
+				_app.Log.Warn("discussion import queue unavailable")
+			}
+		}
+	}(m.Text)
 }

@@ -1,0 +1,369 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"github.com/Jisin0/autofilterbot/internal/autofilter"
+	"github.com/Jisin0/autofilterbot/internal/captiontags"
+	"github.com/Jisin0/autofilterbot/internal/functions"
+	"github.com/Jisin0/autofilterbot/internal/model"
+	"github.com/amarnathcjd/gogram/telegram"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const tvProvider = "ProSearchY11Bot"
+
+var sizeLabel = regexp.MustCompile(`(?i)^\[([0-9]+(?:\.[0-9]+)?) (MB|GB)\]\s*(.+)$`)
+var nextLabel = regexp.MustCompile(`^NEXT \[([0-9]+)/([0-9]+)\] ?➡️?$`)
+var episodeLabel = regexp.MustCompile(`(?i)^\[?S(\d{1,2})E(\d{1,3})\]?\s*(.+)$`)
+var standaloneEpisode = regexp.MustCompile(`(?i)^(.+?)[ ._|-]+(?:ep|episode)[ ._-]*(\d{1,3})\b`)
+var releaseTail = regexp.MustCompile(`\s+((?:19|20)\d\d)$`)
+var splitWords = regexp.MustCompile("[^a-z0-9]+")
+
+func words(s string) string {
+	return strings.TrimSpace(splitWords.ReplaceAllString(strings.ToLower(s), " "))
+}
+
+type importPlan struct {
+	title, year, audio      string
+	season, episode         int
+	movies, series, matched bool
+	seen                    map[string]bool
+	posted                  int
+}
+
+func newImportPlan(title, year, audio string) *importPlan {
+	p := &importPlan{title: title, year: year, audio: audio, seen: map[string]bool{}}
+	if t, s, e, ok := autofilter.EpisodeInfo(title); ok {
+		p.title, p.season, p.episode, p.series = t, s, e, true
+	} else if t, _, s := functions.SplitSeasonQuery(title); s != "" {
+		p.title = t
+		p.season, _ = strconv.Atoi(s)
+		p.series = true
+	} else if m := standaloneEpisode.FindStringSubmatch(title); m != nil {
+		p.title = m[1]
+		p.episode, _ = strconv.Atoi(m[2])
+		p.series = true
+	}
+	return p
+}
+func (p *importPlan) providers() []string {
+	if p.series {
+		return []string{tvProvider}
+	}
+	if p.movies {
+		return []string{proSearchBot}
+	}
+	return []string{proSearchBot, tvProvider}
+}
+func (p *importPlan) tvKey(name string) (string, int) {
+	t, s, e, ok := autofilter.EpisodeInfo(name)
+	if !ok {
+		m := standaloneEpisode.FindStringSubmatch(name)
+		if m == nil {
+			return "", 0
+		}
+		t = words(m[1])
+		s = 0
+		e, _ = strconv.Atoi(m[2])
+	}
+	if t != p.title {
+		m := releaseTail.FindStringSubmatch(t)
+		if m == nil || p.year != "" && m[1] != p.year {
+			return "", 0
+		}
+		t = releaseTail.ReplaceAllString(t, "")
+	} else if p.year != "" {
+		return "", 0
+	}
+	if t != p.title || e <= 0 || p.season != 0 && p.season != s || p.episode != 0 && p.episode != e {
+		return "", 0
+	}
+	return fmt.Sprintf("s%de%d", s, e), s*10000 + e
+}
+func (p *importPlan) inventory(ctx context.Context) error {
+	cur, e := _app.DB.SearchMovieCandidates(ctx, p.title, p.year, true)
+	if e != nil {
+		return e
+	}
+	defer cur.Close(ctx)
+	pages, e := collectSearchFiles(ctx, cur, 2001, 100, p.audio, _app.DB.FindTamilDubCaptionTags, true)
+	if e != nil {
+		return e
+	}
+	n := 0
+	for _, page := range pages {
+		for _, f := range page {
+			n++
+			if n > 2000 {
+				return noProviderMatch
+			}
+			p.index(sourceFileName(f.File), f.FileSize)
+		}
+	}
+	return ctx.Err()
+}
+func (p *importPlan) index(name string, size int64) {
+	if k, _ := p.tvKey(name); k != "" {
+		p.series = true
+		p.seen[k] = true
+		return
+	}
+	if autofilter.IsEpisode(name) {
+		return
+	}
+	t := words(autofilter.ButtonTitle(name))
+	if t == p.title || strings.HasPrefix(t, p.title+" ") {
+		p.seen[strconv.FormatInt(size, 10)] = true
+		if matchesImport(name, p.title, p.year, "") {
+			p.movies = true
+		}
+	}
+}
+
+type choice struct {
+	data []byte
+	rank int
+	key  string
+}
+
+func (p *importPlan) buttons(kb *telegram.ReplyInlineMarkup, tv bool, page int) ([]choice, []byte) {
+	var picks []choice
+	var next []byte
+	if kb == nil {
+		return nil, nil
+	}
+	for _, row := range kb.Rows {
+		if row == nil {
+			continue
+		}
+		for _, raw := range row.Buttons {
+			b, ok := raw.(*telegram.KeyboardButtonCallback)
+			if !ok || b == nil || b.RequiresPassword || len(b.Data) == 0 || len(b.Data) > 64 {
+				continue
+			}
+			if x := nextLabel.FindStringSubmatch(b.Text); x != nil {
+				total, _ := strconv.Atoi(x[2])
+				if x[1] == strconv.Itoa(page) && page < total {
+					next = b.Data
+				}
+				continue
+			}
+			m := sizeLabel.FindStringSubmatch(b.Text)
+			if m == nil {
+				continue
+			}
+			label := m[3]
+			if tv {
+				if x := episodeLabel.FindStringSubmatch(label); x != nil {
+					rest := words(x[3])
+					prefix := p.title
+					if rest != prefix && !strings.HasPrefix(rest, prefix+" ") {
+						continue
+					}
+					after := strings.Fields(strings.TrimPrefix(rest, prefix))
+					if len(after) > 0 {
+						if !movieYearToken.MatchString(after[0]) {
+							continue
+						}
+						prefix += " " + after[0]
+					}
+					label = prefix + " S" + x[1] + "E" + x[2]
+				}
+				key, r := p.tvKey(label)
+				if key != "" && !p.seen[key] {
+					picks = append(picks, choice{b.Data, r, key})
+				}
+			} else if matchesImport(label+".mkv", p.title, p.year, "") {
+				picks = append(picks, choice{data: b.Data})
+			}
+		}
+	}
+	sort.SliceStable(picks, func(i, j int) bool { return picks[i].rank > picks[j].rank })
+	return picks, next
+}
+func pauseImport(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+func (p *importPlan) fileKey(name string, size int64, tv bool) string {
+	if size <= 0 || !captiontags.IsVideoUpload(name, false) {
+		return ""
+	}
+	if tv {
+		if p.audio != "" && !detectedAudio(model.File{FileName: name}, false)[p.audio] {
+			return ""
+		}
+		k, _ := p.tvKey(name)
+		return k
+	}
+	if !matchesImport(name, p.title, p.year, p.audio) {
+		return ""
+	}
+	return strconv.FormatInt(size, 10)
+}
+
+// Only use file and NEXT callbacks in a direct reply from the resolved bot.
+// Never follow URLs, redirects, password prompts or join requests.
+func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *telegram.InputPeerChannel, provider string) error {
+	tv := provider == tvProvider
+	source, err := c.ResolveUsername(provider)
+	if err != nil {
+		return err
+	}
+	bot, ok := source.(*telegram.UserObj)
+	if !ok || !bot.Bot || !strings.EqualFold(bot.Username, provider) || tv && bot.ID != 7821017513 {
+		return noProviderMatch
+	}
+	peer := &telegram.InputPeerUser{UserID: bot.ID, AccessHash: bot.AccessHash}
+	query := importQuery(p.title, p.year, p.audio)
+	if query == "" || ctx.Err() != nil {
+		return noProviderMatch
+	}
+	sent, err := c.SendMessage(peer, query, &telegram.SendOptions{Silent: true})
+	if err != nil {
+		return err
+	}
+	if sent == nil || sent.ID <= 0 {
+		return noProviderMatch
+	}
+	var menu int32
+	high := sent.ID
+	tap := func(data []byte) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		_, e := c.MessagesGetBotCallbackAnswer(&telegram.MessagesGetBotCallbackAnswerParams{Peer: peer, MsgID: menu, Data: data})
+		return e
+	}
+	attempts := 0
+	used := map[string]bool{}
+	page := 1
+	var waiting string
+	waitUntil := -1
+	for poll := 0; poll < 30 && p.posted < 3; poll++ {
+		if err = pauseImport(ctx, 3*time.Second); err != nil {
+			return err
+		}
+		messages, e := c.GetHistory(peer, &telegram.HistoryOption{Limit: 25, MinID: sent.ID})
+		if e != nil {
+			return e
+		}
+		var picks []choice
+		var next []byte
+		for _, m := range messages {
+			if m.ID > sent.ID && m.Message != nil && m.Message.Out {
+				return noProviderMatch
+			}
+		}
+		for i := range messages {
+			m := &messages[i]
+			if m.Message == nil || m.ID <= sent.ID {
+				continue
+			}
+			if m.Message.Noforwards || m.SenderID() != bot.ID {
+				continue
+			}
+			if m.IsReply() && m.ReplyToMsgID() != sent.ID && m.ReplyToMsgID() != menu {
+				continue
+			}
+			if kb, ok := m.Message.ReplyMarkup.(*telegram.ReplyInlineMarkup); ok && m.IsReply() && m.ReplyToMsgID() == sent.ID && (menu == 0 || menu == m.ID) {
+				menu = m.ID
+				picks, next = p.buttons(kb, tv, page)
+			}
+			if m.ID <= high || m.File == nil || m.Document() == nil || m.Document().ID == 0 || m.Document().Size != m.File.Size {
+				continue
+			}
+			k := p.fileKey(m.File.Name, m.File.Size, tv)
+			if k == "" || waiting != "" && waiting != k {
+				continue
+			}
+			waiting = ""
+			waitUntil = -1
+			p.matched = true
+			if p.seen[k] {
+				continue
+			}
+			if p.posted > 0 {
+				if e = pauseImport(ctx, 10*time.Second); e != nil {
+					return e
+				}
+			}
+			reserved, e := _app.DB.ReserveImport(ctx, m.Document().ID)
+			if e != nil {
+				return e
+			}
+			p.seen[k] = true
+			if !reserved {
+				continue
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			result, e := c.Forward(target, peer, []int32{m.ID}, &telegram.ForwardOptions{Silent: true, HideAuthor: true, HideCaption: true})
+			if e != nil {
+				return e
+			}
+			if len(result) == 0 {
+				return noProviderMatch
+			}
+			p.posted++
+			if e = _app.DB.ConfirmImport(ctx, m.Document().ID); e != nil {
+				return e
+			}
+			if p.posted == 3 {
+				return nil
+			}
+		}
+		for _, m := range messages {
+			if m.ID > high {
+				high = m.ID
+			}
+		}
+		if menu == 0 {
+			if poll >= 3 || p.matched {
+				return nil
+			}
+			continue
+		}
+		// Give the last callback time to deliver before selecting another file.
+		if poll < waitUntil {
+			continue
+		}
+		if attempts >= 10 {
+			return nil
+		}
+		var selected []byte
+		for _, pick := range picks {
+			if !used[string(pick.data)] && !p.seen[pick.key] {
+				selected = pick.data
+				waiting = pick.key
+				waitUntil = poll + 4
+				break
+			}
+		}
+		if selected == nil {
+			if page >= 3 || next == nil || used[string(next)] {
+				return nil
+			}
+			selected = next
+			page++
+			waitUntil = poll + 2
+			waiting = ""
+		}
+		used[string(selected)] = true
+		attempts++
+		if e = tap(selected); e != nil {
+			return e
+		}
+	}
+	return nil
+}
