@@ -206,6 +206,10 @@ def preview_start(cues, duration, position):
         if duration and position >= duration:
             raise ValueError("The timestamp is past the end of the video.")
         return position
+    if position == "end":
+        if not duration:
+            raise ValueError("Duration unknown. Choose a timestamp instead.")
+        return max(0, duration - PREVIEW_SECONDS * 1000)
     starts = [begin for begin, end in cues if end > begin and (not duration or begin < duration)]
     if not starts:
         return 0 if position == "beginning" else (duration or 0) // 2
@@ -284,16 +288,9 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
             except (ValueError, TypeError, OverflowError):
                 duration = None
             cues = [(begin, end) for track in tracks for begin, end, _ in track]
-            if not any(end > begin for begin, end in cues):
+            if tracks and not any(end > begin for begin, end in cues):
                 raise ValueError("No timed subtitle cues were found.")
             start = preview_start(cues, duration, position)
-            if partial:
-                if status is not None:
-                    await edit_mux_progress(status, "Preparing the video segment from cached and requested chunks…")
-                url = await partial.stage_preview(folder / "input.video", start, duration, audio_index, seconds)
-            args = ["ffmpeg", "-nostdin", "-v", "error"]
-            if partial:
-                args.extend(["-protocol_whitelist", "file"])
             maps = ["-map", "0:v:0", "-map", "0:a:0?" if audio_index is None else f"0:{audio_index}"]
             inputs = []
             for track in tracks:
@@ -311,20 +308,48 @@ async def subtitle_preview(client, movie, subtitles, status=None, position="begi
                              f"-metadata:s:s:{index}", f"language={language}"]
             if inputs:
                 metadata += ["-disposition:s:0", "default"]
-            try:
+            async def render(source, options):
                 await preview_command(
-                    url, *args, "-ss", str(start / 1000), "-i", url, *inputs, *maps,
-                    "-t", str(seconds), "-vf", "scale=-2:min(480\\,ih)",
+                    source, "ffmpeg", "-nostdin", "-v", "error", *options,
+                    "-ss", str(start / 1000), "-i", source, *inputs, *maps,
+                    "-t", str(seconds), "-vf", r"scale=-2:min(480\,ih)",
                     "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-c:a", "aac",
                     "-c:s", "srt", *metadata, str(sample),
                     progress=stage_progress(status, "Creating the sync sample…") if status else None,
                     duration=seconds,
                 )
-            except (TimeoutError, ValueError) as exc:
-                if not partial:
-                    raise
-                raise PreviewStreamError("FFmpeg could not decode the local video segment.") from exc
-        if partial:
-            expected = min(seconds, (duration - start) / 1000) if duration else seconds
-            await verify_preview_video(sample, expected)
+                if partial:
+                    expected = min(seconds, (duration - start) / 1000) if duration else seconds
+                    await verify_preview_video(sample, expected)
+
+            if not partial:
+                await render(url, [])
+            else:
+                if status is not None:
+                    await edit_mux_progress(status, "Reading only the selected video segment…")
+                try:
+                    staged = await partial.stage_preview(folder / "input.video", start, duration, audio_index, seconds)
+                    try:
+                        await render(staged, ["-protocol_whitelist", "file"])
+                    except (ValueError, TimeoutError) as err:
+                        raise PreviewStreamError("Incomplete staged preview.") from err
+                except (PreviewStreamError, TimeoutError) as exc:
+                    # Never retry queue changes, FloodWait, exhausted budgets or failed uploads.
+                    if not partial.current() or partial.blocked:
+                        raise
+                    sample.unlink(missing_ok=True)
+                    logger.info("Retrying preview via bounded local ranges (%s)", type(exc).__name__)
+                    if status is not None:
+                        await edit_mux_progress(status, "Retrying with a partial stream…")
+                    async with preview_video_source(partial, movie) as stream:
+                        try:
+                            await render(stream, ["-protocol_whitelist", "http,tcp", "-format_whitelist", "mov,matroska,webm"])
+                        except (ValueError, TimeoutError) as err:
+                            if partial.blocked:
+                                raise partial.blocked from err
+                            if not partial.current():
+                                raise ValueError("Queue changed.") from err
+                            raise PreviewStreamError("Could not verify the partial clip. Try another timestamp.") from err
+                if not partial.current():
+                    raise ValueError("Queue changed.")
         yield sample, timestamp(start), existing

@@ -289,12 +289,13 @@ def preview_choice_buttons(select_position=False):
     location = (
         [InlineKeyboardButton("Beginning", callback_data="preview_beginning"),
          InlineKeyboardButton("Middle", callback_data="preview_middle"),
-         InlineKeyboardButton("Custom time", callback_data="preview_custom")]
+         InlineKeyboardButton("End", callback_data="preview_end")]
         if select_position else
         [InlineKeyboardButton("Generate 30-second preview", callback_data="preview_generate")]
     )
     return InlineKeyboardMarkup([
         location,
+        *([[InlineKeyboardButton("Custom time", callback_data="preview_custom")]] if select_position else []),
         [InlineKeyboardButton("Skip preview", callback_data="preview_skip"),
          InlineKeyboardButton("Cancel", callback_data="cancel")],
     ])
@@ -488,7 +489,7 @@ async def callback_handler(c: Client, cb: CallbackQuery):
             subtitle_preview_choices.pop(key, None)
             subtitle_preview_choices[(prompt.chat.id, prompt.id, cb.from_user.id)] = queue
         return
-    if cb.data in ("preview_beginning", "preview_middle", "preview_custom", "preview_skip"):
+    if cb.data in ("preview_beginning", "preview_middle", "preview_end", "preview_custom", "preview_skip"):
         await prepare_subtitle_approval(c, cb, position=cb.data.split("_", 1)[1])
         return
     if cb.data.startswith(("replace_sub_video:", "keep_sub_video:")):

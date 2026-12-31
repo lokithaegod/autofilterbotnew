@@ -74,6 +74,7 @@ BOT_MENU = [
     BotCommand("versions", "Reply to a video to compare destination versions"),
     BotCommand("subtitle", "/subtitle sync for English reference or /subtitle check for FPS"),
     BotCommand("fps", "Reply to a video to check its frame rate"),
+    BotCommand("sample", "Reply to a video for a 30-second clip, e.g. /sample 00:15:00"),
     BotCommand("batchsubs", "Mux movies or episodes with matching subtitles"),
     BotCommand("removesubs", "Reply to a video to remove embedded subtitles"),
     BotCommand("removeaudio", "Reply to a video to remove embedded audio"),

@@ -9,7 +9,7 @@ from weakref import WeakValueDictionary
 
 from pyrogram.errors import FloodWait, RPCError
 
-from helpers.subtitle_preview import CHUNK_SIZE, PREVIEW_BUDGET, PREVIEW_SECONDS, PreviewStreamError, media_command
+from helpers.subtitle_preview import CHUNK_SIZE, PREVIEW_BUDGET, PREVIEW_SECONDS, PreviewStreamError, media_command, preview_video_source
 from helpers.local_preview import LocalPreview
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,8 @@ class NeedsApproval(PreviewStreamError):
 
 class PartialVideo:
     def __init__(self, client, movie, target, current):
+        self.blocked = None
+        self.retry_after = 0
         self.client = client
         self.movie = movie
         self.current = current
@@ -33,6 +35,13 @@ class PartialVideo:
 
     def length(self, index):
         return min(CHUNK_SIZE, self.size - index * CHUNK_SIZE)
+
+    async def stream_media(self, movie, *, offset, limit):
+        """Loopback retries share the same cache, cancellation and unique chunk cap."""
+        if movie is not self.movie:
+            raise ValueError("Video changed.")
+        for index in range(offset, offset + limit):
+            yield await self.chunk(index)
 
     async def chunk(self, index):
         async with self.lock:
@@ -46,7 +55,11 @@ class PartialVideo:
             # Count cached chunks across retries, seeks and concurrent requests.
             # Even the final short chunk counts, so a partial pass cannot finish the file.
             if sum(1 for p in self.folder.glob("*") if p.name.isdecimal()) >= self.limit:
-                raise NeedsApproval("Partial read limit reached.")
+                self.blocked = NeedsApproval("Partial read limit reached.")
+                raise self.blocked
+            if self.blocked and asyncio.get_running_loop().time() < self.retry_after:
+                raise self.blocked
+            self.blocked = None
             for attempt in range(2):
                 try:
                     async with asyncio.timeout(25), aclosing(
@@ -57,7 +70,9 @@ class PartialVideo:
                         raise EOFError
                     break
                 except FloodWait as exc:
-                    raise ValueError(f"Telegram rate limit. Retry in {exc.value} seconds.") from exc
+                    self.retry_after = asyncio.get_running_loop().time() + max(1, exc.value)
+                    self.blocked = ValueError(f"Telegram rate limit. Retry in {exc.value} seconds.")
+                    raise self.blocked from exc
                 except (StopAsyncIteration, EOFError, RPCError, OSError) as exc:
                     if attempt:
                         raise NeedsApproval("Telegram could not supply a video range.") from exc
@@ -84,8 +99,19 @@ class PartialVideo:
             first = await self.chunk(0)
             path.write_bytes(first)
             if first[4:8] == b"ftyp":
-                self.header_chunks = await self._mp4_header(path)
-                return await self._probe(path)
+                try:
+                    self.header_chunks = await self._mp4_header(path)
+                    return await self._probe(path)
+                except NeedsApproval:
+                    if self.blocked or not self.current():
+                        raise
+                    # Some MP4 layouts are readable by the demuxer but not our atom walker.
+                    self.header_chunks = [0]
+                    async with preview_video_source(self, self.movie) as stream:
+                        info = await self._probe(stream, streaming=True)
+                    if self.blocked:
+                        raise self.blocked
+                    return info
             for index in range(min(8, self.limit)):
                 if index:
                     data = await self.chunk(index)
@@ -108,7 +134,7 @@ class PartialVideo:
         async def fetch(start, end):
             for index in range(start // CHUNK_SIZE, (end - 1) // CHUNK_SIZE + 1):
                 if index not in loaded:
-                    if len(loaded) >= 8:
+                    if len(loaded) >= 16:
                         raise NeedsApproval("MP4 metadata exceeds the scan limit.")
                     data = await self.chunk(index)
                     with path.open("r+b") as out:
@@ -136,10 +162,11 @@ class PartialVideo:
         raise NeedsApproval("Could not locate the MP4 track table.")
 
     @staticmethod
-    async def _probe(path):
+    async def _probe(path, *, streaming=False):
+        options = ["-protocol_whitelist", "http,tcp", "-f", "mov"] if streaming else ["-protocol_whitelist", "file"]
         try:
             raw = await media_command(
-                "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_entries",
+                "ffprobe", "-v", "error", *options, "-show_entries",
                 "stream=index,codec_type,codec_name,channels,channel_layout,bit_rate,width,height,avg_frame_rate,r_frame_rate:"
                 "stream_tags=title,language,BPS:stream_disposition=default:format=duration",
                 "-of", "json", str(path), timeout=12,

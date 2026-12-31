@@ -28,7 +28,7 @@ from helpers.job_sync import prepare, ReviewRequired
 from uuid import uuid4
 from helpers.mux_caption import mux_caption
 from helpers.output_name import EPISODE, EPISODE_RANGE, episode_markers, suggested_name, clean_site_tag
-from helpers.subtitle_preview import PreviewStreamError, parse_preview_time, subtitle_preview
+from helpers.subtitle_preview import parse_preview_time
 from helpers.telegram_flood import paced_send, retry_flood_wait
 from helpers.utils import UserSettings
 from helpers.track_presets import presets
@@ -205,18 +205,21 @@ async def send_summary(message, lines):
 
 async def send_sample(client, status, pair, position):
     _, video, subtitle = pair
-    for attempt in range(2):
-        try:
-            async with subtitle_preview(client, video[0], [subtitle[0]], status=status, position=position) as (sample, start, _):
-                await paced_send(
-                    status.chat.id, status.reply_document, str(sample), media=True, caption=f"{display_filename(video[1])[:180]}\nSample from {start}",
-                    progress=stage_progress(status, "Uploading the batch sample…", unit="bytes"),
-                )
-            return
-        except PreviewStreamError:
-            if attempt:
-                raise
-            await edit_mux_progress(status, "The video stream ended early. Retrying the batch sample…")
+    from helpers.manual_preview import manual_preview
+
+    uid = status.chat.id
+    batch = batches.get(uid)
+
+    def current():
+        return batch is not None and batches.get(uid) is batch and batch.stage == "sampling"
+
+    async with manual_preview(client, video[0], uid, status, [subtitle[0]], position, current) as (sample, start, _):
+        if current():
+            await paced_send(
+                uid, status.reply_document, str(sample), media=True,
+                caption=f"{display_filename(video[1])[:180]}\nSample from {start}",
+                progress=stage_progress(status, "Uploading the batch sample…", unit="bytes"),
+            )
 
 
 def fingerprint(item):
@@ -757,14 +760,14 @@ async def batch_callback(client, callback, user):
         await callback.answer()
         await batch_prompt(batch, status, "sample_position",
                            f"Choose a start point for {display_filename(batch.pairs[batch.sample_index][1][1])}.",
-                           [("Beginning", "sample_at:beginning"), ("Middle", "sample_at:middle"),
+                           [("Beginning", "sample_at:beginning"), ("Middle", "sample_at:middle"), ("End", "sample_at:end"),
                             ("Custom start time", "sample_at:custom"), ("Back to approval", "skip"),
                             ("Cancel batch", "cancel")])
     elif action == "skip" and batch.stage in ("choice", "sample_file", "sample_position"):
         batch.stage = "sampling"
         await callback.answer()
         await batch_approval_prompt(batch, status, "Continue when you’re ready.")
-    elif action == "sample_at" and batch.stage == "sample_position" and argument in ("beginning", "middle", "custom"):
+    elif action == "sample_at" and batch.stage == "sample_position" and argument in ("beginning", "middle", "end", "custom"):
         batch.stage = "sampling"
         await callback.answer()
         try:
