@@ -553,3 +553,55 @@ class Safety(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(active)
             posts.find.return_value.append({"state": "pending", "approved_by": 20})
             self.assertTrue(channel.queue_snapshot(20, show_all=True)[1])
+
+    async def test_one_batch_request_and_reuse_only_original(self):
+        def message(mid, name):
+            return NS(id=mid, empty=False, chat=NS(id=17), video=None,
+                      document=NS(file_name=name, file_unique_id=str(mid), file_size=3))
+        v, s = message(1, "A.mkv"), message(2, "A.srt")
+        client = NS(get_messages=AsyncMock(return_value=[s, v]))
+        async def retry(key, operation, *args, **kwargs):
+            return await operation(*args, **kwargs)
+        async def fetch(client, msg, file_name):
+            Path(file_name).write_bytes(b"abc")
+            return file_name
+        with patch.object(batch, "retry_flood_wait", retry), patch.object(
+                batch, "verified_download", AsyncMock(side_effect=fetch)) as download, tempfile.TemporaryDirectory() as tmp:
+            args = (client, 17, [1, "A.mkv", "1", 3], [2, "A.srt", "2", 3])
+            video, sub = await batch.refresh_pair(*args)
+            client.get_messages.assert_awaited_once_with(17, [1, 2])
+            self.assertIs(video[0], v)
+            cache = {}
+            path = Path(await batch.batch_subtitle(client, sub, Path(tmp), cache))
+            path.write_bytes(b"xyz")
+            await batch.batch_subtitle(client, sub, Path(tmp), cache)
+            self.assertEqual(path.read_bytes(), b"abc")
+            download.assert_awaited_once()
+            s.document.file_unique_id = "changed"
+            with self.assertRaises(batch.ReviewRequired):
+                await batch.refresh_pair(*args)
+            await batch.batch_subtitle(client, sub, Path(tmp), cache)
+            self.assertEqual(download.await_count, 2)
+
+    async def test_channel_resume_wakes_idle_worker(self):
+        client = NS()
+        started, processed = asyncio.Event(), asyncio.Event()
+        loop = asyncio.get_running_loop()
+        def claim():
+            if not started.is_set():
+                loop.call_soon_threadsafe(started.set)
+                return None
+            return ({"approved_by": 42}, {})
+        async def process(*args):
+            processed.set()
+            return True
+        with patch.object(channel, "settings"), patch.object(channel, "claim_job", claim), \
+                patch.object(channel, "process_job", process):
+            worker = asyncio.create_task(channel.channel_mux_worker(client))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                await channel.set_channel_enabled(client, 42, True)
+                await asyncio.wait_for(processed.wait(), 2)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)

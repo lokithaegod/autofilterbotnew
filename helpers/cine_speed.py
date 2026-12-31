@@ -22,7 +22,7 @@ class Timer:
 
 def report():
     lines = ["Average processing time since restart · up to 20 samples each"]
-    for name in ("Channel mux", "Batch mux", "Msone"):
+    for name in ("Addsubs", "Video join", "Audio mux", "Channel mux", "Batch mux", "Msone"):
         rows = samples.get(name)
         if not rows:
             lines.append(f"{name} · no samples yet")

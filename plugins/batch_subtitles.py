@@ -227,12 +227,42 @@ def fingerprint(item):
 
 async def refresh_item(client, uid, stored, subtitle):
     msg = await client.get_messages(uid, stored[0])
+    return checked_item(msg, uid, stored, subtitle)
+
+
+def checked_item(msg, uid, stored, subtitle):
     if not msg or msg.empty or msg.chat.id != uid or not (msg.video or msg.document):
         raise ReviewRequired("Source missing.")
     item = (msg, (msg.video or msg.document).file_name, subtitle)
     if fingerprint(item) != stored:
         raise ReviewRequired("Source changed. Review again.")
     return item
+
+
+async def refresh_pair(client, uid, video, subtitle):
+    ids = [video[0], subtitle[0]]
+    messages = await retry_flood_wait("batch-download", client.get_messages, uid, ids)
+    by_id = {msg.id: msg for msg in messages if msg and not msg.empty}
+    return (checked_item(by_id.get(ids[0]), uid, video, False),
+            checked_item(by_id.get(ids[1]), uid, subtitle, True))
+
+
+async def batch_subtitle(client, item, folder, cache):
+    # Reuse only the verified original bytes, never a previous video's sync.
+    key = tuple(fingerprint(item))
+    path = folder / ("sub" + Path(item[1]).suffix.lower())
+    if key in cache:
+        await asyncio.to_thread(path.write_bytes, cache[key])
+        return str(path)
+    result = await retry_flood_wait("batch-download", verified_download, client, item[0],
+                                    file_name=str(path))
+    if result and key[2] and 0 < (key[3] or 0) <= 2_000_000:
+        data = await asyncio.to_thread(Path(result).read_bytes)
+        if len(data) == key[3]:
+            if len(cache) >= 4:
+                cache.pop(next(iter(cache)))
+            cache[key] = data
+    return result
 
 
 async def restore(client, message):
@@ -305,12 +335,13 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
         await edit_mux_progress(status, text, reply_markup=markup)
 
     progress_status = SimpleNamespace(edit=edit_batch_progress)
+    subtitle_cache = {}
+    saved_artwork = None
     for position, (episode, video, subtitle) in enumerate(pairs, 1):
         label = f"{display_filename(episode)} ({position}/{len(pairs)})"
         try:
             timing = Timer("Batch mux")
-            video = await refresh_item(client, uid, fingerprint(video), False)
-            subtitle = await refresh_item(client, uid, fingerprint(subtitle), True)
+            video, subtitle = await refresh_pair(client, uid, fingerprint(video), fingerprint(subtitle))
             guard = destination_lock(video[1]) if direct else nullcontext()
             async with guard:
                 with tempfile.TemporaryDirectory(prefix="merge-batch-") as temp:
@@ -325,9 +356,7 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                         progress=stage_progress(progress_status, f"{label} · Downloading video…", unit="bytes", edit_interval=edit_interval),
                     )
                     await progress_status.edit(f"{label} · Downloading subtitles…")
-                    subtitle_path = await retry_flood_wait(
-                        "batch-download", verified_download, client, subtitle[0], file_name=str(folder / f"sub{Path(subtitle[1]).suffix.lower()}"),
-                    )
+                    subtitle_path = await batch_subtitle(client, subtitle, folder, subtitle_cache)
                     if not video_path or not subtitle_path:
                         raise ValueError("Download failed.")
                     if direct and any(Path(path).stat().st_size > MAX_FILE_BYTES for path in (video_path, subtitle_path)):
@@ -352,11 +381,19 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
                         thumbnail = await retry_flood_wait("batch-download", owner_thumbnail, client, folder)
                     elif user.thumbnail:
                         try:
-                            thumbnail = await retry_flood_wait(
-                                "batch-download", client.download_media, str(user.thumbnail),
-                                file_name=str(folder / "thumb.jpg"),
-                            )
+                            thumb_path = folder / "thumb.jpg"
+                            thumb_id = str(user.thumbnail)
+                            if saved_artwork and saved_artwork[0] == thumb_id:
+                                await asyncio.to_thread(thumb_path.write_bytes, saved_artwork[1])
+                                thumbnail = str(thumb_path)
+                            else:
+                                thumbnail = await retry_flood_wait(
+                                    "batch-download", client.download_media, thumb_id, file_name=str(thumb_path),
+                                )
+                                if thumbnail and 0 < Path(thumbnail).stat().st_size < 200_000:
+                                    saved_artwork = (thumb_id, await asyncio.to_thread(Path(thumbnail).read_bytes))
                         except (OSError, RPCError):
+                            thumbnail = None
                             logger.warning("Could not load batch thumbnail.")
                     upload = {
                         "thumb": thumbnail,
