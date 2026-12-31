@@ -176,16 +176,65 @@ func accountHistoryMessages(value any) ([]telegram.Message, error) {
 	}
 }
 
+// Retry only idempotent history reads. Never turn a failed read into an
+// empty page or retry a send without checking its confirmation.
+func readHistoryPage(ctx context.Context, read func() (any, error), wait func(time.Duration, string) error) ([]telegram.Message, error) {
+	for attempt := 0; ; attempt++ {
+		if err := transferGate(ctx); err != nil {
+			return nil, err
+		}
+		result, err := read()
+		reason := "network"
+		if err == nil {
+			page, e := accountHistoryMessages(result)
+			if e == nil {
+				return page, nil
+			}
+			err = e
+			reason = fmt.Sprintf("response %T", result)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var rpc *gogram.ErrResponseCode
+		switch {
+		case strings.Contains(err.Error(), "could not save Telegram FloodWait"):
+			return nil, errors.New("could not save Telegram wait")
+		case errors.As(err, &rpc):
+			reason = fmt.Sprintf("Telegram RPC %d", rpc.Code)
+			if rpc.Code >= 400 && rpc.Code < 500 && rpc.Code != 420 && rpc.Code != 429 {
+				return nil, errors.New(reason)
+			}
+		case errors.Is(err, context.DeadlineExceeded):
+			reason = "timeout"
+		}
+		if attempt >= 8 {
+			return nil, errors.New(reason + " after 8 retries")
+		}
+		delay := min(5*time.Second<<attempt, 2*time.Minute)
+		if flood, ok := accountFloodDelay(err); ok {
+			delay = max(delay, flood)
+		}
+		if e := wait(delay, reason); e != nil {
+			return nil, e
+		}
+	}
+}
+
+func accountReadHistory(ctx context.Context, client *telegram.Client, req interface{ CRC() uint32 }, stage string) ([]telegram.Message, error) {
+	return readHistoryPage(ctx, func() (any, error) { return accountRequest(ctx, client, req) }, func(d time.Duration, reason string) error {
+		_app.Log.Warn(fmt.Sprintf("account transfer retry %s %s delay=%s", stage, reason, d))
+		return waitForAccountForward(ctx, time.Now().Add(d), stage+" retry")
+	})
+}
+
 func accountDestinationKeys(ctx context.Context, client *telegram.Client, destination, source *telegram.InputPeerChannel) (map[accountPostKey]struct{}, map[int32]struct{}, error) {
 	keys := map[accountPostKey]struct{}{}
 	forwarded := map[int32]struct{}{}
 	var offset int32
+	scanned := 0
 	for {
-		result, err := accountRequest(ctx, client, &telegram.MessagesGetHistoryParams{Peer: destination, OffsetID: offset, Limit: 100})
-		if err != nil {
-			return nil, nil, err
-		}
-		page, err := accountHistoryMessages(result)
+		page, err := accountReadHistory(ctx, client, &telegram.MessagesGetHistoryParams{Peer: destination, OffsetID: offset, Limit: 100}, "destination")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -219,6 +268,13 @@ func accountDestinationKeys(ctx context.Context, client *telegram.Client, destin
 			return nil, nil, fmt.Errorf("Telegram history cursor did not advance")
 		}
 		offset = next
+		scanned += len(page)
+		if scanned%5000 < len(page) {
+			_app.Log.Info(fmt.Sprintf("account transfer destination checked=%d", scanned))
+		}
+		if next == 1 {
+			return keys, forwarded, nil
+		}
 	}
 }
 
@@ -247,7 +303,11 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 	_app.Log.Info(fmt.Sprintf("account transfer checkpoint loaded: next=%d confirmed=%d", max(int64(first), progress.Last+1), progress.Copied))
 	keys, forwarded, err := accountDestinationKeys(ctx, client, destination, source)
 	if err != nil {
-		return reply("Destination scan stopped. Saved progress can be resumed with the same command.")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		_app.Log.Warn("account transfer destination stopped " + err.Error())
+		return reply("Destination scan stopped (" + err.Error() + "). Progress is saved. No posts sent during this scan.")
 	}
 	firstConfirmation := true
 	var skipped, unavailable int64
@@ -257,15 +317,11 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 		for id := start; id <= end; id++ {
 			ids = append(ids, &telegram.InputMessageID{ID: int32(id)})
 		}
-		raw, err := accountRequest(ctx, client, &telegram.ChannelsGetMessagesParams{
+		page, err := accountReadHistory(ctx, client, &telegram.ChannelsGetMessagesParams{
 			Channel: &telegram.InputChannelObj{ChannelID: source.ChannelID, AccessHash: source.AccessHash}, ID: ids,
-		})
+		}, "source")
 		if err != nil {
-			return reply(fmt.Sprintf("Stopped before source post %d. %d forwards confirmed. Run the same command to resume.", start, progress.Copied))
-		}
-		page, err := accountHistoryMessages(raw)
-		if err != nil {
-			return reply(fmt.Sprintf("Unexpected Telegram response at source post %d. Progress is saved.", start))
+			return reply(fmt.Sprintf("Source read stopped at post %d (%s). Progress is saved.", start, err))
 		}
 		posts := make([]*telegram.MessageObj, 0, len(page))
 		for _, item := range page {
