@@ -45,6 +45,7 @@ with patch.dict(sys.modules, {
         "helpers.destination", "helpers.direct_mux", "helpers.mux_caption", "helpers.telegram_flood",
     )})
     from plugins import batch_subtitles as batch_module
+    from plugins import sample as sample_plugin
     from helpers import extract_session as extractor
     from helpers import subtitle_export as exports
     from helpers.ffmpeg_helper import MergeSubNew
@@ -282,6 +283,74 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.movie.video.file_unique_id = "changed"
         await self.click("partial_full", 11)
         self.assertEqual(self.downloads, 0)
+
+    async def test_stream_recovery_without_whole_video(self):
+        for source in (self.mp4, self.source):
+            with self.subTest(ext=source.suffix):
+                self.movie.id += 1
+                self.source = source
+                self.movie.video.file_size = source.stat().st_size
+                self.offsets.clear()
+                with patch.object(PartialVideo, "stage_preview", AsyncMock(side_effect=PreviewStreamError("bad index"))):
+                    async with self.preview(45000) as (path, start, _):
+                        self.assertEqual(start, "00:00:45,000")
+                        await preview_module.verify_preview_video(path, 30)
+                        tracks = (await probe_media(path))["streams"]
+                        self.assertEqual(tracks[-1]["tags"]["language"], "mal")
+                self.assertLess(len(self.offsets) * CHUNK_SIZE, self.movie.video.file_size)
+                self.assertEqual(len(self.offsets), len(set(self.offsets)))
+                self.assertEqual(self.downloads, 0)
+
+    async def test_mp4_metadata_stream_recovery(self):
+        self.source = self.mp4
+        self.movie.video.file_size = self.source.stat().st_size
+        with patch.object(PartialVideo, "_mp4_header", AsyncMock(side_effect=NeedsApproval("layout"))):
+            async with self.preview(45000) as (path, _, tracks):
+                await preview_module.verify_preview_video(path, 30)
+                self.assertEqual(tracks[0]["index"], 2)
+        self.assertEqual(self.downloads, 0)
+        self.assertLess(len(set(self.offsets)), (self.movie.video.file_size+CHUNK_SIZE-1)//CHUNK_SIZE)
+
+    async def test_recovery_never_overrides_partial_limit(self):
+        p = PartialVideo(self, self.movie, manual.fallback_path(42, self.movie), lambda: True)
+        p.limit = 1
+        info = await p.inspect()
+        with self.assertRaises(NeedsApproval), patch.object(
+            preview_module, "preview_video_source", side_effect=AssertionError("retry after limit")
+        ):
+            async with preview_module.subtitle_preview(self, self.movie, [self.sub], partial=p, info=info):
+                self.fail("sent incomplete sample")
+        self.assertEqual(self.offsets, [0])
+        self.assertEqual(self.downloads, 0)
+
+    async def test_sample_command_end(self):
+        uid = 42
+        self.movie.chat = SimpleNamespace(id=uid)
+        message = SimpleNamespace(chat=self.movie.chat, from_user=SimpleNamespace(id=uid, first_name="T"),
+                                  reply_to_message=self.movie, command=["sample", "end"],
+                                  reply_text=AsyncMock(), reply_document=AsyncMock())
+        async def send(chat, operation, path, **kwargs):
+            self.assertEqual(uid, chat)
+            await preview_module.verify_preview_video(path, 30)
+            self.assertTrue(kwargs["caption"].startswith("Sample from 00:01:06"))
+            await operation(path)
+        with patch.multiple(sample_plugin, Config=SimpleNamespace(OWNER=42), paced_send=send,
+                            UserSettings=lambda *a: SimpleNamespace(banned=False, allowed=True)):
+            await sample_plugin.handle_sample(self, message)
+        message.reply_document.assert_awaited_once()
+        self.assertEqual(self.downloads, 0)
+        self.assertLess(len(set(self.offsets)), (self.movie.video.file_size+CHUNK_SIZE-1)//CHUNK_SIZE)
+        self.assertNotIn(uid, sample_plugin.active)
+
+    async def test_sample_command_access(self):
+        uid = 50
+        msg = SimpleNamespace(chat=SimpleNamespace(id=uid), from_user=SimpleNamespace(id=uid, first_name="T"),
+                              reply_text=AsyncMock())
+        with patch.multiple(sample_plugin, Config=SimpleNamespace(OWNER=42),
+                            UserSettings=lambda *a: SimpleNamespace(banned=False, allowed=False)):
+            await sample_plugin.handle_sample(self, msg)
+        msg.reply_text.assert_awaited_once_with("Preview access is restricted.")
+        self.assertEqual(self.streams, 0)
 
     async def test_mp4_seek_and_complete_after_review(self):
         self.source = self.mp4
