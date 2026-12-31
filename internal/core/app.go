@@ -182,6 +182,7 @@ func Run(opts RunAppOptions) {
 	go runRevenueReports(ctx, bot)
 	go runSeriesAlerts(ctx, bot)
 	go runMetrics(ctx)
+	go restoreForwardJob(ctx, bot)
 	go runRequestDashboard(ctx, bot)
 
 	if appConfig.FileCollectionUpdater {
@@ -199,6 +200,7 @@ func Run(opts RunAppOptions) {
 	updater.Stop()
 
 	cancel() // autodelete & mongo updater should stop with this
+	waitForwardShutdown()
 	_app.DB.Shutdown()
 }
 

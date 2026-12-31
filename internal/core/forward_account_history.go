@@ -21,6 +21,18 @@ func accountRequest(ctx context.Context, client *telegram.Client, req interface{
 		if err := transferGate(ctx); err != nil {
 			return nil, err
 		}
+		if _, sending := req.(*telegram.MessagesForwardMessagesParams); sending {
+			forwardBatch.Lock()
+			if forwardBatch.stats.pause != nil {
+				forwardBatch.Unlock()
+				continue
+			}
+			err := jobAction(ctx, "send")
+			forwardBatch.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		}
 		request, cancel := context.WithTimeout(ctx, accountRequestTimeout)
 		response, err := client.MakeRequestCtx(request, req)
 		cancel()
@@ -232,10 +244,12 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 		defer cancel()
 		return _app.DB.SaveAccountForwardCheckpoint(dbCtx, key, progress)
 	}
+	_app.Log.Info(fmt.Sprintf("account transfer checkpoint loaded: next=%d confirmed=%d", max(int64(first), progress.Last+1), progress.Copied))
 	keys, forwarded, err := accountDestinationKeys(ctx, client, destination, source)
 	if err != nil {
 		return reply("Destination scan stopped. Saved progress can be resumed with the same command.")
 	}
+	firstConfirmation := true
 	var skipped, unavailable int64
 	for start := max(int64(first), progress.Last+1); start <= int64(last); start += 50 {
 		end := min(start+49, int64(last))
@@ -298,6 +312,10 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 			progress.NextSend = time.Now().Add(delay)
 			if err := save(int64(post.ID)); err != nil {
 				return reply("Telegram confirmed a post, but MongoDB could not save the checkpoint. Rerun the same command to rescan the destination before resuming.")
+			}
+			if firstConfirmation {
+				_app.Log.Info(fmt.Sprintf("first account forward confirmed post=%d total=%d", post.ID, progress.Copied))
+				firstConfirmation = false
 			}
 			if hasKey {
 				keys[content] = struct{}{}

@@ -12,6 +12,8 @@ import (
 )
 
 type transferStats struct {
+	jobLease                                              string
+	done                                                  chan struct{}
 	token                                                 string
 	total, scanned, base, duplicates, unavailable, failed int64
 	started, pausedAt                                     time.Time
@@ -85,6 +87,13 @@ func forwardPanel(mode, token string) (string, inlineRows) {
 			return "No channel copy is running.", nil
 		}
 		return fmt.Sprintf("Last transfer · stopped or finished\nScanned IDs: %d / %d · Confirmed: %d\nThis run · duplicates: %d · unavailable: %d · failed/unconfirmed: %d", s.scanned, s.total, forwardBatch.copied, s.duplicates, s.unavailable, s.failed), nil
+	}
+	if s.jobLease != "" && (mode == "pause" || mode == "resume" || mode == "stop") {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := _app.DB.ForwardJobAction(ctx, forwardJobKey(_app.Bot), s.jobLease, mode); err != nil {
+			return "Could not save this action. Check /forwardstatus and try again.", nil
+		}
 	}
 	switch mode {
 	case "stop":
