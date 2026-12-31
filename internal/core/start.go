@@ -27,6 +27,9 @@ func StartCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 	m := ctx.Message
 	user := m.From
 	split := ctx.Args()
+	if len(split) == 2 && split[1] == "test_ready" {
+		return testReadyNotification(bot, m)
+	}
 	if len(split) > 1 && split[1] == demoRef {
 		if user == nil || m.Chat.Type != "private" || m.Chat.Id != user.Id || !containsI64(_app.Admins, user.Id) {
 			return nil

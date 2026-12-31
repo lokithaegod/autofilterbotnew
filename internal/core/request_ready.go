@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -90,4 +91,46 @@ func readyMessage(a mongo.AvailabilityAlert, f *model.File, username string, sho
 	token := autofilter.URLData{FileUniqueId: f.UniqueId, ChatId: a.UserID, HasShortener: short}.Encode()
 	msg := "✅ Your request is ready!\n\n🎬 " + availabilityLabel(a) + "\n📁 " + autofilter.ButtonTitle(f.OriginalFileName) + " · " + functions.FileSizeToString(f.FileSize)
 	return msg, [][]gotgbot.InlineKeyboardButton{{{Text: "📥 Download", Style: "success", Url: "https://t.me/" + username + "?start=" + token}}}
+}
+
+// Exercise the normal download link without creating a request or consuming a pending alert.
+func testReadyNotification(bot *gotgbot.Bot, m *gotgbot.Message) error {
+	id := requestOwner(m)
+	if id <= 0 || m.Chat.Type != "private" || m.Chat.Id != id || !containsI64(_app.Admins, id) {
+		return nil
+	}
+	return sendTestFile(_app.Ctx, bot, id)
+}
+
+func sendTestFile(parent context.Context, bot *gotgbot.Bot, id int64) error {
+	if id <= 0 || !containsI64(_app.Admins, id) {
+		return errors.New("invalid preview recipient")
+	}
+	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+	defer cancel()
+	cur, err := _app.DB.CatalogCursor(ctx, mongo.CatalogFilter{Category: "latest"}, 50)
+	if err != nil {
+		return err
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var f model.File
+		if err := cur.Decode(&f); err != nil {
+			return err
+		}
+		if f.UniqueId == "" || f.Hidden || f.ChatId == model.PremiumChannelID || f.FileSize <= 0 || !captiontags.IsVideoUpload(f.OriginalFileName, f.FileType == model.FileTypeVideo) {
+			continue
+		}
+		if f.OriginalFileName == "" {
+			f.OriginalFileName = f.FileName
+		}
+		a := mongo.AvailabilityAlert{UserID: id, Title: "Private download test"}
+		text, keys := readyMessage(a, &f, bot.Username, _app.Config.GetShortener().ApiKey != "")
+		_, err := bot.SendMessageWithContext(ctx, id, "🧪 TEST · "+text, &gotgbot.SendMessageOpts{ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: keys}})
+		return err
+	}
+	if err := cur.Err(); err != nil {
+		return err
+	}
+	return errors.New("no recent regular video available for this test")
 }

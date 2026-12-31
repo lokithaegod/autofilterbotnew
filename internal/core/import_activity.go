@@ -127,6 +127,7 @@ func runImportReports(ctx context.Context, bot *gotgbot.Bot) {
 		if importOwner.Load() > 0 && !announced {
 			_app.Log.Info("private import dashboard ready with 21:00 IST reports")
 			announced = true
+			go ownerReleaseTest(ctx, bot, importOwner.Load(), now)
 			check, cancel := context.WithTimeout(ctx, 5*time.Second)
 			posted, requests, events, err := _app.DB.ImportCounts(check, now.Add(-24*time.Hour))
 			cancel()

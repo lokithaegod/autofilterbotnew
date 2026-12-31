@@ -99,6 +99,8 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCommand("unbanuser", SetBan), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("batch", NewBatch), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("genlink", GenLink), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCommand("testnotify", TestNotifyCommand), commandHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewCommand("senduser", SendUserCommand), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("broadcast", Broadcast), commandHandlerGroup)
 	d.AddHandlerToGroup(handlers.NewCommand("index", CmdIndex), commandHandlerGroup)
  d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("xfer|"),ForwardBatchControl),callbackQueryGroup)
