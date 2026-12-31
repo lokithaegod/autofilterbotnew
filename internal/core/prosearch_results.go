@@ -314,10 +314,18 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			if m.Message == nil || m.ID <= sent.ID {
 				continue
 			}
-			if m.Message.Noforwards || m.SenderID() != bot.ID {
+			if m.SenderID() != bot.ID {
 				continue
 			}
 			if m.IsReply() && m.ReplyToMsgID() != sent.ID && m.ReplyToMsgID() != menu {
+				continue
+			}
+			// Protected notices may still require owner action. Never copy their contents.
+			if m.File == nil && joinRequired(m.Message.Message) {
+				notifyImportJoin(ctx, provider)
+				return nil
+			}
+			if m.Message.Noforwards {
 				continue
 			}
 			if kb, ok := m.Message.ReplyMarkup.(*telegram.ReplyInlineMarkup); ok && m.IsReply() && m.ReplyToMsgID() == sent.ID && (menu == 0 || menu == m.ID) {
