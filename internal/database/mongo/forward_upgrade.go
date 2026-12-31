@@ -14,12 +14,14 @@ import (
 )
 
 // Adopt only the explicitly requested pre-upgrade route. Never infer consent
-// from other historical checkpoints. Do not replace any job, even a stop.
+// from other historical checkpoints. Existing jobs require an exact incident match.
 func (c *Client) AdoptForwardCheckpoint(ctx context.Context, key string, admins []int64, route string) (bool, error) {
 	jobs := c.db.Collection(forwardJobs)
-	if err := jobs.FindOne(ctx, bson.M{"_id": key}).Err(); err != mongo.ErrNoDocuments {
-		return false, err
+	exists := jobs.FindOne(ctx, bson.M{"_id": key}).Err()
+	if exists != nil && exists != mongo.ErrNoDocuments {
+		return false, exists
 	}
+	var checkpoint string
 	cur, err := c.db.Collection("AccountForwardProgress").Find(ctx, bson.M{"last": bson.M{"$gte": 90404, "$lt": 158096}, "copied": bson.M{"$gte": 75879}})
 	if err != nil {
 		return false, err
@@ -53,12 +55,29 @@ func (c *Client) AdoptForwardCheckpoint(ctx context.Context, key string, admins 
 			if job.Owner != 0 && job.Owner != id {
 				return false, fmt.Errorf("ambiguous transfer owner")
 			}
+			checkpoint = row.ID
 			channel := strconv.FormatInt(functions.MtprotoToChatId(src), 10)
 			job = ForwardJob{Owner: id, Source: channel, EndSource: channel, Target: strconv.FormatInt(functions.MtprotoToChatId(dst), 10), First: 1, Last: 158096, DelaySeconds: 10}
 		}
 	}
 	if err := cur.Err(); err != nil || job.Owner == 0 {
 		return false, err
+	}
+	if exists == nil {
+		// The initial rollout closed the recovered job on a failed destination
+		// read at 19:58 IST. Restrict repair to that minute and exact checkpoint.
+		when := time.Date(2026, 12, 31, 14, 28, 0, 0, time.UTC)
+		if e := c.db.Collection("AccountForwardProgress").FindOne(ctx, bson.M{"_id": checkpoint, "last": 90404, "copied": 75879}).Err(); e != nil {
+			if e == mongo.ErrNoDocuments {
+				return false, nil
+			}
+			return false, e
+		}
+		result, e := jobs.UpdateOne(ctx, bson.M{"_id": key, "job": job, "lease": "", "active": false, "scan_repaired": bson.M{"$ne": true}, "until": bson.M{"$gte": when, "$lt": when.Add(time.Minute)}}, bson.M{"$set": bson.M{"active": true, "scan_repaired": true}})
+		if e != nil {
+			return false, e
+		}
+		return result.ModifiedCount == 1, nil
 	}
 	// Let the old pre-lease Render process drain before the first takeover.
 	_, err = jobs.InsertOne(ctx, bson.M{"_id": key, "active": true, "job": job, "until": time.Now().Add(45 * time.Second)})

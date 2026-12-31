@@ -109,6 +109,17 @@ func TestForwardJobRecovery(t *testing.T) {
 	if e != nil || !active || recovered.Target != "-1000000000222" || recovered.Source != "-1000000000111" || recovered.DelaySeconds != 10 || recovered.Last != 158096 {
 		t.Fatal("incorrect recovered route", e)
 	}
+	must(c.ForwardJobAction(ctx, "legacy", "replacement", "finish"))
+	for _, tc := range []struct {
+		minute int
+		want   bool
+	}{{29, false}, {28, true}, {28, false}} {
+		_, e = c.db.Collection(forwardJobs).UpdateOne(ctx, bson.M{"_id": "legacy"}, bson.M{"$set": bson.M{"active": false, "until": time.Date(2026, 12, 31, 14, tc.minute, 12, 0, time.UTC)}})
+		must(e)
+		if ok, e := c.AdoptForwardCheckpoint(ctx, "legacy", []int64{101}, route); e != nil || ok != tc.want {
+			t.Fatal("incident repair", tc, ok, e)
+		}
+	}
 	must(c.SaveAccountForwardCheckpoint(ctx, "101/111/222/1", AccountForwardProgress{Last: 158096, Copied: 99000}))
 	if ok, e := c.AdoptForwardCheckpoint(ctx, "complete", []int64{101}, route); e != nil || ok {
 		t.Fatal("completed range", e)
