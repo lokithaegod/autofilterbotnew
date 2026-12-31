@@ -12,8 +12,8 @@ def message(mid, name="FFH.Example.2026.720p.mkv"):
 
 
 class Inventory(unittest.IsolatedAsyncioTestCase):
-    plan = dict(title="Example (2026)")
-    row = dict(uid="xyz",size=899999999,quality=1080,audio=["ta"])
+    plan = dict(source="prosearchm11bot",title="Example (2026)")
+    row = dict(chat=5,uid="xyz",size=899999999,quality=1080,audio=["ta"])
 
     def test_boundary(self):
         old = [inv.entry(-1001,message(1))]
@@ -55,6 +55,7 @@ class Inventory(unittest.IsolatedAsyncioTestCase):
     async def test_blocked(self):
         p = plugin()
         reader = AsyncMock()
+        reader.get_users.return_value = NS(id=5,is_bot=True)
         reader.get_chat.side_effect = PermissionError()
         p.destination_chat = AsyncMock(return_value=NS(id=-1001))
         client = AsyncMock()
@@ -70,6 +71,7 @@ class Inventory(unittest.IsolatedAsyncioTestCase):
         p.channel_records = AsyncMock(return_value=[inv.entry(-1001,message(2))])
         p.jobs.find_one.return_value = dict(state="running")
         reader = AsyncMock()
+        reader.get_users.return_value = NS(id=5,is_bot=True)
         await p.publish(reader,dict(plan=self.plan,picks=[self.row]))
         reader.forward_messages.assert_not_called()
         p.ledger.update_one.assert_not_called()
