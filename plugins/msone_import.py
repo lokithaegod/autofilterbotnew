@@ -20,7 +20,7 @@ DEST = "trymoviesgsllery"
 ledger = Database.mergebot.msone_imports
 lock = asyncio.Lock()
 stop = asyncio.Event()
-USAGE = "Reply to one ZIP with /msone zip 509. Use /msone srt 491 493 for subtitles only, /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Controls · /msone status, /msone stop, /msone resume"
+USAGE = "Reply to one ZIP with /msone zip 509. Use /msone srt 491 493 for subtitles only, /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Retry one release with /msone retry 733. Controls · /msone status, /msone stop, /msone resume"
 
 
 async def deliver(dest, identity, operation, *args):
@@ -46,8 +46,9 @@ async def one(client, reader, peer, dest, number, auto):
     page, files = await msone.collect(reader, peer, number)
     issue = getattr(files, "issue", None)
     if not files:
-        reason = issue or "No eligible video (450 MB to 2 GB)."
-        return f"/{number} · {reason}\n{page}"
+        issue = issue or "No eligible video (450 MB to 2 GB)."
+        if msone_pack.season_info(page)[1] is None:
+            return f"/{number} · {issue}\n{page}"
     timing.mark("Source lookup")
     # Overlap only HTTP work. Telegram ZIP reads and sends stay sequential.
     prepared = None
@@ -155,11 +156,22 @@ async def process_release(client, reader, peer, dest, number, auto, retry):
     return None
 
 
+def resume_command(number, end, retry, replay):
+    if replay:
+        return f"/msone retry {number}"
+    return f"/msone srt {number} {end}" if retry else "/msone resume"
+
+
 async def run(client, message, args):
     if args == ["stop"]:
         stop.set()
         return await message.reply_text("Stopping after this release." if lock.locked() else "No active import.")
     owner = int(Config.OWNER)
+    replay = args[:1] == ["retry"]
+    if replay:
+        if len(args) != 2 or not re.fullmatch("[1-9][0-9]{0,5}", args[1]):
+            return await message.reply_text("Use /msone retry RELEASE_NUMBER")
+        args = [args[1], args[1]]
     supplied = None
     if args[:1] == ["zip"]:
         supplied = getattr(message, "reply_to_message", None)
@@ -201,7 +213,7 @@ async def run(client, message, args):
             raise msone.Problem("Check @msone_app and CB Files. Nothing sent.")
         if supplied is not None:
             try:
-                page, files = await msone.collect(reader, source.id, start, subtitles_only=True)
+                page, files = await msone.collect(reader, source.id, start, subtitles_only=True, supplied_zip=True)
             except msone.YearSkipped as exc:
                 return await message.reply_text(f"/{start} · Skipped by year filter ({exc})")
             result = await send_subtitle(client, reader, channel.id, start, True, page,
@@ -214,8 +226,9 @@ async def run(client, message, args):
                 return await message.reply_text(f"Latest listed release /{end} is below /{start}.")
         if stop.is_set():
             return
-        # SRT retries never replace the regular import checkpoint.
-        if not retry:
+        # Repairs must leave the regular import checkpoint intact.
+        save_progress = not (retry or replay)
+        if save_progress:
             await asyncio.to_thread(JOBS.update_one, {"_id": owner},
                                     {"$set": {"next": start, "end": end, "auto": auto}}, upsert=True)
         total = end - start + 1
@@ -236,7 +249,7 @@ async def run(client, message, args):
                     skipped += 1
                     result = f"/{number} · Skipped by year filter ({exc})"
                 except msone.AccessRequired as exc:
-                    command = f"/msone srt {number} {end}" if retry else "/msone resume"
+                    command = resume_command(number, end, retry, replay)
                     raise msone.Problem(f"/{number} · {exc} · {command}") from exc
                 except (Forbidden, Unauthorized, PyMongoError):
                     raise
@@ -253,7 +266,7 @@ async def run(client, message, args):
                     pending.append(result.replace("\nUpload the subtitle manually to CB Files", ""))
                     if len(pending) == 10:
                         await report_issues(message, pending)
-                if not retry:
+                if save_progress:
                     await asyncio.to_thread(JOBS.update_one, {"_id": owner}, {"$set": {"next": number+1}})
                 done = number - start + 1
                 if progress and (done == 1 or done % 10 == 0) and done < total:
@@ -265,7 +278,7 @@ async def run(client, message, args):
         finally:
             if pending:
                 await report_issues(message, pending)
-        command = f"/msone srt {number} {end}" if retry else "/msone resume"
+        command = resume_command(number, end, retry, replay)
         await message.reply_text(f"Paused at /{number} · {command}")
 
 

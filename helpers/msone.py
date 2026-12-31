@@ -136,12 +136,17 @@ def next_command(replies, number, index):
     return next(iter(commands), None)
 
 
-async def collect(reader, peer, number, *, subtitles_only=False):
+async def collect(reader, peer, number, *, subtitles_only=False, supplied_zip=False):
     command, index, page = f"/{number}", 1, None
     files = ReleaseFiles()
     while command:
         try:
-            sent = await reader.send_message(peer, command)
+            if index == 1:
+                sent = await reader.send_message(peer, command)
+            else:
+                # Pyrogram Markdown can strip the double underscore in /733__page2.
+                from pyrogram.enums import ParseMode
+                sent = await reader.send_message(peer, command, parse_mode=ParseMode.DISABLED)
             (page, batch), replies = await read_page(reader, peer, number, sent, page, subtitles_only=subtitles_only)
             if index == 1:
                 year = check_year(page, replies)
@@ -154,7 +159,7 @@ async def collect(reader, peer, number, *, subtitles_only=False):
             files.archives.update(batch.archives)
             files.update(batch)
             files.imdb_ids.update(batch.imdb_ids)
-            if subtitles_only:
+            if subtitles_only and (supplied_zip or files.archives or msone_pack.season_info(page)[1] is None):
                 break
             command = next_command(replies, number, index)
         except AccessRequired:
@@ -192,10 +197,10 @@ async def read_page(reader, peer, number, sent, verified_page, *, subtitles_only
         ids = [m.id for m in replies]
         has_media = any((m.document or m.video) and VIDEO.fullmatch((m.document or m.video).file_name or "") for m in replies)
         if result and previous == ids and delay >= 3:
-            if has_media or (subtitles_only and msone_pack.season_info(result[0])[1] is None):
+            if has_media or result[1].archives or (subtitles_only and msone_pack.season_info(result[0])[1] is None):
                 return result, replies
         previous = ids
-    if result and (not verified_page or has_media):
+    if result and (not verified_page or has_media or result[1].archives):
         return result, replies
     if verified_page:
         raise Problem("Missing media on next page. Check the source chat.")
