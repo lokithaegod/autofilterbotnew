@@ -73,6 +73,11 @@ func TestReadyChannel(t *testing.T) {
 	}
 	calls := make(chan string, 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("text") == "single" || strings.HasPrefix(r.FormValue("text"), "✅ Sent to") || strings.HasPrefix(r.FormValue("text"), "Use /senduser") || strings.HasPrefix(r.FormValue("text"), "No registered user") || strings.HasSuffix(r.URL.Path, "copyMessage") {
+			calls <- r.FormValue("chat_id") + " " + r.FormValue("text")
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"chat":{"id":102,"type":"private"},"date":1}}`)
+			return
+		}
 		if !strings.Contains(r.FormValue("reply_markup"), "success") || !strings.Contains(r.FormValue("text"), "Your request is ready") {
 			t.Error("wrong notification")
 		}
@@ -127,6 +132,70 @@ func TestReadyChannel(t *testing.T) {
 	rows, e := db.AvailabilityAlerts(ctx, 0, 10)
 	if e != nil || len(rows) != 2 || rows[0].ReadyFile != "actual" || rows[1].ReadyFile != "actual" {
 		t.Fatalf("wrong recipients %+v %v", rows, e)
+	}
+	_app.Admins = []int64{101}
+	for _, u := range []struct {
+		id, chat int64
+		kind     string
+	}{{102, 102, "private"}, {101, -987, "supergroup"}, {101, 102, "private"}, {101, 101, "private"}} {
+		msg := &gotgbot.Message{MessageId: 80, Chat: gotgbot.Chat{Id: u.chat, Type: u.kind}, From: &gotgbot.User{Id: u.id}, Text: "/start test_ready", Entities: []gotgbot.MessageEntity{{Type: "bot_command", Length: 6}}}
+		if e := dispatcher.ProcessUpdate(bot, &gotgbot.Update{Message: msg}, nil); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if len(calls) != 1 || <-calls != "101" {
+		t.Fatal("expected exactly one private admin preview")
+	}
+	if e := db.SaveUser(102); e != nil {
+		t.Fatal(e)
+	}
+	command := func(sender int64, text string, reply bool) {
+		m := &gotgbot.Message{MessageId: 99, From: &gotgbot.User{Id: sender}, Chat: gotgbot.Chat{Id: sender, Type: "private"}, Text: text, Entities: []gotgbot.MessageEntity{{Type: "bot_command", Length: int64(len(strings.Fields(text)[0]))}}}
+		if reply {
+			m.ReplyToMessage = &gotgbot.Message{MessageId: 98, Chat: m.Chat, Text: "reply"}
+		}
+		if err := dispatcher.ProcessUpdate(bot, &gotgbot.Update{Message: m}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(prefix string) {
+		t.Helper()
+		select {
+		case got := <-calls:
+			if !strings.HasPrefix(got, prefix) {
+				t.Fatalf("wanted %q got %q", prefix, got)
+			}
+		default:
+			t.Fatal("no call", prefix)
+		}
+	}
+	command(102, "/senduser 101 single", false)
+	command(102, "/testnotify", false)
+	if len(calls) != 0 {
+		t.Fatal("non-admin access")
+	}
+	command(101, "/testnotify", false)
+	expect("101")
+	command(101, "/senduser -123 single", false)
+	expect("101 Use")
+	command(101, "/senduser 999 single", false)
+	expect("101 No registered")
+	command(101, "/senduser 102 single", false)
+	expect("102 single")
+	expect("101 ✅")
+	command(101, "/senduser 102", true)
+	expect("102 ")
+	expect("101 ✅")
+	oldID := importOwner.Swap(101)
+	defer importOwner.Store(oldID)
+	t.Setenv("RENDER_SERVICE_ID", "srv-dc0r1767bikc73bktnf0")
+	bot.Username = "AutofilterMGbot"
+	ownerReleaseTest(ctx, bot, 102, time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC))
+	ownerReleaseTest(ctx, bot, 101, time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC))
+	ownerReleaseTest(ctx, bot, 101, time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC))
+	expect("101")
+	if len(calls) != 0 {
+		t.Fatal("unexpected sends")
 	}
 	if !availabilityHours(time.Now()) {
 		return

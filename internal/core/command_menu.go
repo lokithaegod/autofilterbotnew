@@ -52,6 +52,8 @@ var adminBotCommands = append(append([]gotgbot.BotCommand{},privateBotCommands..
  gotgbot.BotCommand{Command:"deletefile",Description:"Manage a file by its Telegram source post link"},
  gotgbot.BotCommand{Command:"index",Description:"Index channel files"},
  gotgbot.BotCommand{Command:"updateindex",Description:"Index new channel posts"},
+ gotgbot.BotCommand{Command:"testnotify",Description:"Test a green Download button in this private chat"},
+ gotgbot.BotCommand{Command:"senduser",Description:"Send one DM with /senduser USER_ID message or by reply"},
  gotgbot.BotCommand{Command:"broadcast",Description:"Admin broadcast"},
  gotgbot.BotCommand{Command:"addglobalfilter",Description:"Add keyword reply: keyword | text"},
  gotgbot.BotCommand{Command:"globalfilters",Description:"List saved global keyword replies"},
