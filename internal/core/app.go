@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -34,8 +35,9 @@ type Core struct {
 
 	downloadSubscription downloadSubscription
 	additionalURLsCount  int
-	pollingStarted       atomic.Bool
+	deliveryStarted      atomic.Bool
 	polling              *pollingClient
+	hook                 *telegramHook
 }
 
 // extendedHandler returns a handlers.Response that calls
@@ -158,22 +160,33 @@ func Run(opts RunAppOptions) {
 	registerBotCommands(bot, _app.Admins, logger)
 
 	dispatcher := SetupDispatcher(logger)
-	updater := ext.NewUpdater(dispatcher, &ext.UpdaterOpts{
-		UnhandledErrFunc: func(err error) {
-			logger.Debug("updater: unhandled error", zap.Error(err))
-			time.Sleep(time.Second)
-		},
-	})
+	var updater *ext.Updater
+	if os.Getenv("RENDER_SERVICE_ID") == "srv-dc0r1767bikc73bktnf0" {
+		if os.Getenv("PORT") == "" || !strings.EqualFold(bot.Username, "AutofilterMGbot") {
+			logger.Fatal("invalid production webhook configuration")
+		}
+		_app.hook = newTelegramHook(botToken, bot, dispatcher)
+		hookTarget.Store(_app.hook)
+		go _app.monitorHook(ctx)
+	} else {
+		updater = ext.NewUpdater(dispatcher, &ext.UpdaterOpts{
+			UnhandledErrFunc: func(err error) {
+				logger.Debug("updater: unhandled error", zap.Error(err))
+				time.Sleep(time.Second)
+			},
+		})
 
-	err = updater.StartPolling(bot, botPollingOptions())
-	if err != nil {
-		logger.Fatal(
-			"failed to start polling updates",
-			zap.Error(err),
-		)
+		err = updater.StartPolling(bot, botPollingOptions())
+		if err != nil {
+			logger.Fatal(
+				"failed to start polling updates",
+				zap.Error(err),
+			)
+		}
+
 	}
-
-	_app.pollingStarted.Store(true)
+	healthApp.Store(_app)
+	_app.deliveryStarted.Store(true)
 	logger.Info(fmt.Sprintf("@%s started successfully !", bot.Username))
 
 	go _app.RestartActiveIndexOperations(ctx)
@@ -196,8 +209,13 @@ func Run(opts RunAppOptions) {
 	s := <-c // wait until an interrupt signal is received
 	logger.Info("stopping app: interrupt signal received", zap.Any("signal", s))
 
-	_app.pollingStarted.Store(false)
-	updater.Stop()
+	_app.deliveryStarted.Store(false)
+	if updater != nil {
+		updater.Stop()
+	} else {
+		hookTarget.Store(nil)
+		_app.hook.drain()
+	}
 
 	cancel() // autodelete & mongo updater should stop with this
 	waitForwardShutdown()
