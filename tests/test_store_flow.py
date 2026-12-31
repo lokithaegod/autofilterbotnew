@@ -23,7 +23,7 @@ class StoreFlow(unittest.IsolatedAsyncioTestCase):
         self.reader = AsyncMock()
         self.reader.get_users.return_value = NS(id=5,is_bot=True)
         self.row = dict(name="Movie.720p.mkv",size=800000000,quality=720,audio=["en"],subtitle_filter=True)
-        self.msg = NS(id=10,document=NS(file_name=self.row["name"],file_size=self.row["size"],
+        self.msg = NS(id=10, outgoing=False, from_user=NS(id=5),document=NS(file_name=self.row["name"],file_size=self.row["size"],
                                         file_unique_id="unique"),has_protected_content=False)
         async def history(*args,**kwargs):
             yield self.msg
@@ -31,7 +31,7 @@ class StoreFlow(unittest.IsolatedAsyncioTestCase):
         self.reader.get_messages.return_value = self.msg
         self.reader.get_chat.return_value = NS(id=-1001,type=self.p.enums.ChatType.CHANNEL)
         self.reader.forward_messages.return_value = NS(id=20)
-        self.plan = dict(title="example",kind="movie",original="en",rows=[self.row])
+        self.plan = dict(source="prosearchm11bot",title="example",kind="movie",original="en",rows=[self.row])
         self.p.jobs.find_one.return_value = dict(state="running")
         self.p.ledger.find.return_value = []
 
@@ -86,7 +86,7 @@ class StoreFlow(unittest.IsolatedAsyncioTestCase):
         self.reader.forward_messages.assert_not_called()
 
     async def test_similar_title_excluded(self):
-        p = dict(series_pattern="example",tracks=["en"])
+        p = dict(source="prosearchm11bot",series_pattern="example",tracks=["en"])
         self.msg.document.file_name="Example_Two_S01E01_720p.mkv"
         self.assertFalse(await self.p.history(self.reader,p))
         self.msg.document.file_name="Example_2025_S01E01_720p.mkv"
@@ -131,12 +131,45 @@ class StoreFlow(unittest.IsolatedAsyncioTestCase):
                                   picks=[dict(self.row,chat=5,mid=10,uid="unique")]))
         self.reader.forward_messages.assert_not_called()
 
-    async def test_missing_notification(self):
-        client = AsyncMock()
-        missing = dict(self.row, name="Missing.mkv", size=1200000000)
-        plan = dict(self.plan,rows=[self.row,missing])
-        job = dict(plan=plan,url="https://phonofilm.cc/content/example")
-        await self.p.show_plan_to_owner(client, job, [self.row], [])
-        data=client.send_document.await_args.args[1].getvalue()
-        self.assertIn(b"Missing.mkv",data)
-        self.assertNotIn(b"Movie.720p.mkv",data)
+    async def test_retired_sources_never_forward(self):
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1001"):
+            for plan, chat, url in [(dict(self.plan,source="other"),5,""),
+                                    (dict(self.plan,peer=7),7,""),
+                                    (self.plan,7,""), (self.plan,5,"https://phonofilm.cc/content/example")]:
+                with self.assertRaises(ValueError):
+                    await self.p.publish(self.reader, dict(plan=plan,url=url,picks=[dict(self.row,chat=chat)]))
+        self.reader.forward_messages.assert_not_called()
+        self.reader.get_messages.assert_not_called()
+
+    async def test_retired_commands_and_help(self):
+        for command in ("storefiles on","storelatest","storemonitor on","storelist phono","storeplan"):
+            message = NS(command=command.split(), reply_text=AsyncMock())
+            await self.p.run(NS(),message)
+            self.assertIn("retired",message.reply_text.await_args.args[0])
+        message = NS(command=["storehelp"],reply_text=AsyncMock())
+        await self.p.run(NS(),message)
+        help_text = message.reply_text.await_args.args[0]
+        self.assertIn("/storelist all",help_text)
+        self.assertNotIn("phono",help_text.lower())
+        self.assertNotIn("Iris",help_text)
+        self.p.jobs.update_one.assert_not_called()
+
+    async def test_auto_pins_only_prosearch(self):
+        with patch.dict(os.environ, STORE_CHANNEL_ID="-1001",STORE_SOURCES="IrisFileStore122Bot"):
+            p = plugin()
+            self.reader.get_me.return_value = NS(id=123)
+            self.reader.get_chat.return_value = NS(id=-1001,type=p.enums.ChatType.CHANNEL)
+            await p.auto_command(NS(history_reader=self.reader),AsyncMock(),["on"])
+        self.reader.get_users.assert_awaited_once_with("ProSearchM11Bot")
+        self.assertEqual(p.jobs.update_one.call_count,1)
+        self.assertEqual(p.jobs.update_one.call_args.args[1]["$set"]["sources"],[5])
+
+    async def test_retire_legacy(self):
+        db = MagicMock()
+        db.find_one.return_value = {"_id":"active","plan":{"source":"old"}}
+        self.p.retire_legacy(db)
+        db.delete_one.assert_not_called()
+        self.assertEqual(db.update_many.call_args.args[0]["$or"][0],{"plan.source":{"$ne":"prosearchm11bot"}})
+        self.assertFalse(db.update_many.call_args.args[1]["$set"]["queued"])
+        self.assertEqual(db.update_one.call_args.args[1]["$set"]["state"],"stopped")
+        self.assertFalse(db.update_one.call_args_list[0].args[1]["$set"]["enabled"])

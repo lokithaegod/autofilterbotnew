@@ -1,11 +1,9 @@
 """Owner-only import from approved source bot histories. Never click ad buttons."""
 import asyncio
-import json
 import logging
 import os
 import time
-from helpers import store_imdb, store_phono, store_titles, store_inventory, store_search, store_daily as daily
-from helpers.store_monitor import check
+from helpers import store_imdb, store_titles, store_inventory, store_search, store_daily as daily
 from helpers.store_auto import ready_files
 from helpers.store_order import activate, enqueue, pending
 import re
@@ -19,7 +17,10 @@ from helpers.database import Database
 from helpers.store_selection import select, match, VIDEO
 
 DEST = "moviesstorebotmg"
-SOURCES = os.getenv("STORE_SOURCES", "IrisFileStore122Bot").split(",")
+SOURCES = (store_search.BOT,)
+SOURCE = store_search.BOT.lower()
+source_lock = asyncio.Lock()
+source_ready = False
 jobs = Database.mergebot.store_jobs
 ledger = Database.mergebot.store_ledger
 inventory_db = Database.mergebot.store_inventory
@@ -27,6 +28,38 @@ lock = asyncio.Lock()
 search_lock = asyncio.Lock()
 delivery_ready = asyncio.Event()
 list_ready = asyncio.Event()
+
+
+def retire_legacy(db):
+    """Make old website work inert before a worker can claim it. Keep delivery history."""
+    db.update_many({"_id":{"$in":["feed","webfiles"]}}, {"$set":{"enabled":False}})
+    db.update_one({**daily.STATE, "phono":True}, {"$set":{
+        "phono":False, "enabled":False, "retry":0, "progress":"Website retired. Choose a ProSearch list."}})
+    legacy = {"$or":[{"plan.source":{"$ne":SOURCE}}, {"url":{"$exists":True,"$nin":["",None]}}]}
+    db.update_many({"queued":True, **legacy}, {"$set":{"queued":False,"retired":True}})
+    active = db.find_one({"_id":"active", "state":{"$nin":["done","stopped"]}, **legacy})
+    if active:
+        db.update_one({"_id":"retired_store_active"}, {"$setOnInsert":{"snapshot":active}}, upsert=True)
+        db.update_one({"_id":"active", **legacy}, {"$set":{"state":"stopped","approved":False,
+                       "progress":"Retired source"}, "$unset":{"source_plan":""}})
+
+
+async def ensure_sources():
+    global source_ready
+    if not source_ready:
+        async with source_lock:
+            if not source_ready:
+                await asyncio.to_thread(retire_legacy, jobs)
+                source_ready = True
+
+
+async def prosearch_peer(reader, plan):
+    if plan.get("source") != SOURCE:
+        raise ValueError("Only ProSearch is supported")
+    peer = await reader.get_users(store_search.BOT)
+    if not peer.is_bot or plan.get("peer", peer.id) != peer.id:
+        raise ValueError("ProSearch identity changed")
+    return peer.id
 
 
 def interval(config):
@@ -54,10 +87,12 @@ commands = ["storeimdb", "storelist", "storedaily", "storesearch", "storefiles",
 
 
 async def history(reader, plan, allowed=None):
-    if plan.get("source") == store_search.BOT.lower() and "peer" in plan:
-        peer = plan["peer"]
+    if plan.get("source") != SOURCE:
+        raise ValueError("Only ProSearch is supported")
+    if "peer" in plan:
+        peer = await prosearch_peer(reader, plan)
         if allowed is not None and peer not in allowed:
-            raise ValueError("Enable ProSearch in STORE_SOURCES and renew /storeauto on")
+            raise ValueError("Renew /storeauto on")
         if (await reader.get_me()).id != plan["account"]:
             raise ValueError("Session changed")
         messages = await reader.get_messages(peer, [r["mid"] for r in plan["rows"]])
@@ -79,7 +114,7 @@ async def history(reader, plan, allowed=None):
         async for msg in reader.get_chat_history(peer.id, limit=500, offset_id=plan.get("last",-1)+1):
             if msg.id < plan.get("first", 0):
                 break
-            if allowed is not None and (getattr(msg, "outgoing", False) or not msg.from_user or msg.from_user.id != peer.id):
+            if msg.outgoing or not msg.from_user or msg.from_user.id != peer.id:
                 continue
             media = msg.document or msg.video
             if not media or msg.has_protected_content or not media.file_name:
@@ -151,6 +186,9 @@ async def publish(reader, job, client=None):
     if not job["picks"]:
         return await set_state("done")
     plan = job["plan"]
+    source_id = await prosearch_peer(reader, plan)
+    if job.get("url") or any(item["chat"] != source_id for item in job["picks"]):
+        raise ValueError("Retired source")
     existing = await channel_records(reader,dest,plan,job["picks"],client)
     existing.extend(await asyncio.to_thread(lambda:list(ledger.find({"title":plan["title"],"state":"sent"}))))
     sent = skipped = 0
@@ -163,7 +201,8 @@ async def publish(reader, job, client=None):
         await progress(f"Checking {index+1}/{len(job['picks'])}")
         msg = await reader.get_messages(item["chat"], item["mid"])
         media = msg.document or msg.video
-        if (not media or msg.has_protected_content or media.file_unique_id != item["uid"]
+        if (not media or msg.outgoing or not msg.from_user or msg.from_user.id != source_id
+                or msg.has_protected_content or media.file_unique_id != item["uid"]
                 or media.file_name != item["name"] or media.file_size != item["size"]):
             raise ValueError("Source changed. Scan again")
         if job.get("automatic"):
@@ -243,7 +282,6 @@ async def auto_command(client, m, args):
         sources.append(peer.id)
     await auto_status("Enabled", enabled=True, destination=destination.id,
                       sources=sources, account=(await reader.get_me()).id)
-    await asyncio.to_thread(jobs.update_one, {"_id":"feed"}, {"$set":{"enabled":True}}, upsert=True)
     await m.reply_text(f"Auto delivery to @{DEST} enabled for prepared plans. Source access remains manual.")
 
 
@@ -261,7 +299,7 @@ async def auto_tick(client):
         if not job or job["state"] in ("done","stopped"):
             job = await asyncio.to_thread(activate, jobs)
         if not job:
-            return await auto_status("Idle. Waiting for owner catalogue plans")
+            return await auto_status("Idle. Waiting for ProSearch")
         if job["state"] != "planned" and not (job["state"] == "running" and job.get("automatic")):
             return await auto_status("Manual batch: " + job["state"])
         plan = job["plan"]
@@ -273,7 +311,7 @@ async def auto_tick(client):
         if dest.id != settings["destination"]:
             return await auto_status("Channel changed", enabled=False)
         if plan.get("peer") and plan["peer"] not in settings["sources"]:
-            return await auto_status("Add ProSearchM11Bot to STORE_SOURCES and renew /storeauto on")
+            return await auto_status("Renew /storeauto on")
         before = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
         checked = await channel_records(reader,dest,plan,plan["rows"],client)
         checked.extend(r for r in before if r.get("state") == "sent")
@@ -294,10 +332,6 @@ async def auto_tick(client):
                     parse_mode=enums.ParseMode.DISABLED)
                 await asyncio.to_thread(jobs.update_one, {"_id":"active","state":job["state"]},
                                         {"$set":{"notified":True}})
-            if note.startswith("Waiting") and job.get("url") and not job.get("notified"):
-                await show_plan_to_owner(client, job, rows, before)
-                await asyncio.to_thread(jobs.update_one, {"_id":"active","state":job["state"]},
-                                        {"$set":{"notified":True}})
             return
         if not (await auto_config()).get("enabled"):
             return
@@ -314,19 +348,10 @@ async def auto_tick(client):
             await auto_status(state.get("progress","Done") + f" · {removed} prefiltered")
 
 
-async def show_plan_to_owner(client, job, rows, before):
-    import io
-    lines = [f"{row['name']} · {row['size']} bytes" for row in select(job["plan"],before)
-             if not any(match(row,x["name"],x["size"]) for x in rows)]
-    doc = io.BytesIO("\n".join(lines).encode())
-    doc.name = "source-files.txt"
-    await client.send_document(int(Config.OWNER), doc, parse_mode=enums.ParseMode.DISABLED,
-        caption="Complete normal source access for the listed files. Delivery resumes when all arrive.\n"+job["url"])
-
-
 async def auto_worker(client):
     while True:
         try:
+            await ensure_sources()
             await auto_tick(client)
         except FloodWait as exc:
             await defer_store(exc)
@@ -361,7 +386,7 @@ async def daily_command(client, m, args):
             or (await destination_chat(reader)).id != config["destination"]):
         return await m.reply_text("Check source, user session and destination.")
     await asyncio.to_thread(jobs.update_one, {"_id":"autodelivery","enabled":True},
-                            {"$addToSet":{"sources":peer.id}})
+                            {"$set":{"sources":[peer.id]}})
     await daily_note("Ready", enabled=True, peer=peer.id, account=config["account"],
                      destination=config["destination"], refresh_retry=0)
     list_ready.set()
@@ -391,8 +416,7 @@ async def daily_tick(client):
     if active and active["state"] not in ("done","stopped"):
         return await daily_note("Waiting for active batch")
     manual = state.get("owner_list")
-    phono = state.get("phono", False)
-    if not manual and not phono:
+    if not manual:
         fresh = await asyncio.to_thread(jobs.find_one, {"film":True,"last":{"$exists":False}})
         incomplete = state.get("date") != today.isoformat() or state.get("run")
         if incomplete or (not fresh and state.get("archive",today.year-1) >= 1900):
@@ -417,7 +441,7 @@ async def daily_tick(client):
     async with search_lock:
         async def report(note):
             current = await asyncio.to_thread(jobs.find_one, daily.STATE)
-            if (not current or not current.get("enabled") or current.get("owner_list") != manual or current.get("phono",False) != phono
+            if (not current or not current.get("enabled") or current.get("owner_list") != manual
                     or current["peer"] != state["peer"]
                     or not (await auto_config()).get("enabled")):
                 raise InterruptedError()
@@ -427,30 +451,23 @@ async def daily_tick(client):
             await report("Checking movie queue")
         except InterruptedError:
             return
-        if phono:
-            movie, snapshot = await asyncio.to_thread(store_phono.take,jobs,state)
-            if not movie:
-                return await daily_note("PhonoFilm · " + snapshot["summary"],retry=snapshot["next_scan"])
-        else:
-            movie = store_titles.current(state) if manual else await asyncio.to_thread(daily.take, jobs, time.time())
+        movie = store_titles.current(state) if manual else await asyncio.to_thread(daily.take, jobs, time.time())
         if manual and not movie:
             await daily_note("Owner list completed",enabled=False)
             return await client.send_message(int(Config.OWNER),"Owner list completed. Daily search stopped.")
         async def finish(count):
-            if phono:
-                await asyncio.to_thread(store_phono.finish,jobs,movie)
-            elif manual:
+            if manual:
                 await asyncio.to_thread(store_titles.advance,jobs,movie)
             else:
                 await asyncio.to_thread(daily.finish,jobs,movie,count,time.time())
-        retry = "Moving to next title." if manual or phono else "Retry in 7 days."
+        retry = "Moving to next title." if manual else "Retry in 7 days."
         if not movie:
             return await daily_note("First pass complete or waiting for a reserved search")
-        mixed = bool(manual and not phono and movie["original"] == "all")
+        mixed = bool(manual and movie["original"] == "all")
         plan = store_search.request([movie.get("kind","movie"),"zz" if mixed else movie["original"],str(movie["year"]),movie["name"]])
-        if mixed or (phono and movie["original"] == "zz"):
+        if mixed:
             plan["all_audio"] = True
-        if manual or phono:
+        if manual:
             plan["query"] = movie["name"]
         async def progress_movie(note):
             await report(movie["original"] + " · " + plan["title"] + " · " + note)
@@ -487,7 +504,7 @@ async def daily_tick(client):
         except ValueError as exc:
             if str(exc).startswith(("Access prompt", "Unexpected source")):
                 await daily_note("Check ProSearch chat and resume with /storedaily on", enabled=False)
-                if not manual and not phono:
+                if not manual:
                     await asyncio.to_thread(jobs.update_one, {"_id":movie["_id"]}, {"$set":{"due":0}})
                 await alert("Daily search paused. Check @ProSearchM11Bot for join or verification. After completing it use /storedaily on.")
             else:
@@ -503,6 +520,7 @@ async def daily_worker(client):
     while True:
         delay = 10
         try:
+            await ensure_sources()
             imdb = await asyncio.to_thread(jobs.find_one, store_imdb.STATE) or {}
             if imdb.get("enabled") and imdb.get("next",0) <= time.time():
                 await store_imdb.tick(jobs, client, int(Config.OWNER), imdb)
@@ -587,6 +605,10 @@ async def start_mixed(client, m, titles, year):
 
 async def run(client, m):
     cmd, *args = m.command
+    if (cmd in ("storefiles","storemonitor","storelatest","storeplan")
+            or (cmd == "storelist" and args and args[0].lower() == "phono")
+            or (cmd == "storequeue" and m.document)):
+        return await m.reply_text("Website imports retired. Use /storesearch or reply to TXT with /storelist all 2026.")
     job = await asyncio.to_thread(jobs.find_one, {"_id": "active"})
     if cmd == "storeimdb":
         if args == ["off"]:
@@ -605,18 +627,16 @@ async def run(client, m):
         await asyncio.to_thread(jobs.update_one,store_imdb.STATE,{"$set":dict(enabled=True,
             year=int(args[0]),languages=codes,token=uuid4().hex,progress="Scheduled",next=0)},upsert=True)
         list_ready.set()
-        return await m.reply_text(f"Daily private IMDb report enabled ({' '.join(codes) or 'all'}). Search, site monitoring and auto delivery off. In-flight work may finish.")
+        return await m.reply_text(f"Daily private IMDb report enabled ({' '.join(codes) or 'all'}). Search and auto delivery off. In-flight work may finish.")
     if cmd == "storelist":
         if search_lock.locked():
             return await m.reply_text("Search in progress. /storedaily off then retry after it stops.")
         async with search_lock:
-            if args in (["phono"], ["saved"]) and not m.document:
-                use_site = args == ["phono"]
-                if not use_site and not (await asyncio.to_thread(jobs.find_one,daily.STATE) or {}).get("owner_list"):
+            if args == ["saved"] and not m.document:
+                if not (await asyncio.to_thread(jobs.find_one,daily.STATE) or {}).get("owner_list"):
                     return await m.reply_text("No saved TXT list.")
-                await daily_note("PhonoFilm Latest" if use_site else "Saved list",enabled=False,phono=use_site,retry=0)
-                return await m.reply_text("PhonoFilm Latest selected. Unknown original audio allows all languages. Existing deliveries remain. /storedaily on to begin."
-                    if use_site else "Saved list selected. /storedaily on to resume.")
+                await daily_note("Saved list", enabled=False, retry=0)
+                return await m.reply_text("Saved list selected. /storedaily on to resume.")
             if args == ["catalogue"] and not m.document:
                 await asyncio.to_thread(jobs.update_one,daily.STATE,
                     {"$unset":{"owner_list":"","names":"","position":"","list_lang":""},
@@ -637,37 +657,22 @@ async def run(client, m):
         if (await auto_config()).get("cooldown",0)>time.time():
             return await m.reply_text("Telegram cooldown active. Check /storestatus.")
         return await search_command(client, m, args)
-    if cmd == "storefiles":
-        if args not in (["on"], ["off"]):
-            return await m.reply_text("Use /storefiles on or off. Automatic delivery also needs /storeauto on.")
-        if args == ["on"]:
-            from importlib.util import find_spec
-            if find_spec("playwright") is None:
-                return await m.reply_text("Install Playwright and Chromium on the VPS before enabling file lists.")
-            await asyncio.to_thread(jobs.update_one, {"_id":"feed"}, {"$set":{"enabled":True}}, upsert=True)
-        await asyncio.to_thread(jobs.update_one, {"_id":"webfiles"},
-                                {"$set":{"enabled":args==["on"],"progress":"Setting changed","at":time.time()}},upsert=True)
-        return await m.reply_text("Public file listing " + args[0] + ". Source ads require manual completion. /storeauto off stops sending.")
     if cmd == "storeauto":
         return await auto_command(client,m,args)
     if cmd == "storehelp":
         return await m.reply_text(
             "/storeimdb 2026 en ko ta te kn ml hi — omit codes for all. Private daily IMDb report only. Stops search and delivery. /storeimdb off to stop reports.\n"
-            "/storelist phono — Latest titles via ProSearch. /storelist saved restores TXT.\n"
+            "/storelist saved — restore TXT for ProSearch\n"
             "/storelist all 2026 — reply to TXT to start all-language search and automatic delivery.\n"
             "/storelist ml 2026 — reply to TXT, caption TXT or paste names. Use [series] Name (2026) for series. /storelist catalogue restores discovery.\n"
             "/storedaily on or off — daily movie searches and delivery\n"
             "/storesearch movie ml 2026 Dridam — query ProSearch and queue matches\n"
-            "/storefiles on or off — read website file lists\n"
             "/storeauto on or off — automatic delivery of prepared plans\n"
-            "/storequeue — view queue or attach JSON to stage. Add new for priority.\n"
+            "/storequeue — view ProSearch queue\n"
             "/storenext — start the next batch when idle\n"
-            "/storelatest — list new releases. Add all for all current listings.\n"
-            "/storemonitor on or off — hourly listing updates\n"
             "/storechannel — verify destination\n"
-            "/storeplan — attach catalogue.json with this caption\n"
-            "/storeids IrisFileStore122Bot — recent source IDs\n"
-            "/storeseries en en IrisFileStore122Bot 101 115 Example Show\n"
+            "/storeids ProSearchM11Bot — recent source IDs\n"
+            "/storeseries en en ProSearchM11Bot 101 115 Example Show\n"
             "/storewatch or /storescan — wait or preview now\n"
             "/storepublish CODE — send approved files\n"
             "/storestatus /storepause /storeresume /storeretry /storestop")
@@ -678,15 +683,6 @@ async def run(client, m):
             label = "NEW" if item["fresh"] else str(item["year"] or "?")
             lines.append(f"{i}. {label} · {item['plan']['original']} · {item['plan']['title'][:120]}")
         return await m.reply_text("\n".join(lines) or "Queue empty", parse_mode=enums.ParseMode.DISABLED)
-    if cmd == "storelatest":
-        await m.reply_text("Checking Movie, Series and Asian listings…")
-        return await m.reply_text(await check(jobs, client, int(Config.OWNER), args == ["all"]))
-    if cmd == "storemonitor":
-        if args not in (["on"], ["off"]):
-            return await m.reply_text("Use /storemonitor on or /storemonitor off")
-        await asyncio.to_thread(jobs.update_one, {"_id":"feed"},
-                                {"$set":{"enabled":args == ["on"]}}, upsert=True)
-        return await m.reply_text("Hourly private catalogue reports " + args[0])
     if cmd == "storeids":
         reader = getattr(client, "history_reader", None)
         if not reader or len(args)!=1 or args[0].lower() not in [s.strip().lower() for s in SOURCES]:
@@ -719,10 +715,9 @@ async def run(client, m):
             return await m.reply_text(f"@{DEST} · {dest.id} · {result}")
         return await m.reply_text(f"Verify @{DEST} and pin once with /storechannel {dest.id}")
     if cmd == "storestatus":
-        feed = await asyncio.to_thread(jobs.find_one, {"_id":"feed"}) or {}
         def age(entry):
             return f" · {max(0,int(time.time()-entry['at']))}s ago" if entry.get("at") else ""
-        status = f"Catalogue {'on' if feed.get('enabled') else 'off'} · {feed.get('progress','idle')}{age(feed)}"
+        status = "File source · @ProSearchM11Bot"
         imdb = await asyncio.to_thread(jobs.find_one,store_imdb.STATE) or {}
         if imdb.get("enabled"):
             status += f"\nIMDb {imdb['year']} · {imdb['progress']}"
@@ -730,10 +725,7 @@ async def run(client, m):
         status += f"\nChannels · {inventory.get('progress','idle')}{age(inventory)}"
         d = await asyncio.to_thread(jobs.find_one, daily.STATE) or {}
         status += f"\nDaily {'on' if d.get('enabled') else 'off'} · {d.get('progress','idle')}{age(d)}"
-        if d.get("phono"):
-            data = await asyncio.to_thread(jobs.find_one,store_phono.STATE) or {}
-            status += f"\nPhonoFilm · {len(data.get('pending',[]))} left · {data.get('summary','waiting for scan')}"
-        elif d.get("owner_list"):
+        if d.get("owner_list"):
             status += f"\nOwner list · {d['list_lang']} {d['list_year']} · {d['position']}/{len(d['names'])} checked"
         else:
             status += f"\nList {d.get('list_year','—')} · {d.get('date','—')} · {d.get('count',0)} movies · {d.get('refresh_error','')}"
@@ -741,8 +733,6 @@ async def run(client, m):
                 status += f"\nList retry in {max(0,int(d.get('refresh_retry',0)-time.time()))}s + worker interval"
         search = await asyncio.to_thread(jobs.find_one, {"_id":"search"}) or {}
         status += f"\nProSearch · {search.get('progress','idle')}{age(search)}"
-        web = await asyncio.to_thread(jobs.find_one, {"_id":"webfiles"}) or {}
-        status += f"\nFile lists {'on' if web.get('enabled') else 'off'} · {web.get('progress','idle')}{age(web)}"
         auto = await auto_config()
         status += f"\nSearch gap · {interval(auto)}s"
         if auto.get("cooldown",0)>time.time():
@@ -751,8 +741,6 @@ async def run(client, m):
         count = await asyncio.to_thread(jobs.count_documents, {"queued":True})
         status += f"\nWaiting: {count} · /storequeue"
         if job:
-            if job.get("url"):
-                status += "\n" + job["url"]
             status += f"\nTransfer {job['state']} · {len(job['picks'])} selected · {job.get('progress','')}{age(job)}"
             if job["state"] == "preview" and job["picks"]:
                 status += f"\n/storepublish {job['code']}"
@@ -781,6 +769,8 @@ async def run(client, m):
                 return await m.reply_text("Finish or /storestop the active batch first")
             # Limit direct packs to the owner-specified source message range.
             original, track, source, first, last, *title = args
+            if source.lstrip("@").lower() != SOURCE:
+                return await m.reply_text("Use ProSearchM11Bot as the source.")
             if (track not in (original, "ta") or not title or int(first) < 1
                     or not 0 <= int(last) - int(first) < 500):
                 raise ValueError
@@ -793,40 +783,19 @@ async def run(client, m):
             job = dict(_id="active", plan=plan, picks=[], state="planned")
             await asyncio.to_thread(jobs.replace_one, {"_id":"active"}, job, upsert=True)
             return await m.reply_text("Series range ready. Use /storescan")
-        if cmd in ("storeplan","storequeue"):
-            if not m.document or m.document.file_size > 500000:
-                return await m.reply_text("Send the catalogue JSON with caption /storeplan")
-            data = await m.download(in_memory=True)
-            plan = json.loads(data.getvalue())
-            url, year = plan.get("url",""), plan.get("year")
-            plan = {k: plan[k] for k in ("title","original","kind","rows")}
-            if not isinstance(plan["title"], str) or not plan["title"].strip() or len(plan["rows"]) > 1000:
-                raise ValueError
-            plan["title"] = plan["title"].strip().casefold()[:240]
-            fields = ("name","size","display","episode","audio","quality","kbps","subtitle_filter")
-            plan["rows"] = [{k: r[k] for k in fields if k in r} for r in plan["rows"]]
-            old = await asyncio.to_thread(lambda: list(ledger.find({"title":plan["title"]})))
-            picks = select(plan, old)
-            if not picks:
-                return await m.reply_text("No eligible rows")
-            plan["rows"] = picks
-            await asyncio.to_thread(enqueue, jobs, plan, url, year, args == ["new"])
-            delivery_ready.set()
-            if cmd == "storequeue" or (job and job["state"] not in ("done","stopped")):
-                return await m.reply_text("Queued. /storequeue shows the order. /storenext starts when idle.")
-        if cmd in ("storeplan","storenext"):
+        if cmd == "storenext":
             job = await asyncio.to_thread(activate, jobs)
             if not job:
                 return await m.reply_text("No waiting plans or batch already active. Check /storequeue")
             picks = job["picks"]
             header = f"{job['plan']['title'][:120]} · Complete normal access, then /storescan"
         elif not job:
-            return await m.reply_text("Upload a catalogue with /storeplan first")
+            return await m.reply_text("Use /storesearch or /storelist first")
         elif not getattr(client, "history_reader", None):
             return await m.reply_text("User session unavailable")
         elif cmd == "storewatch":
             if job["state"] not in ("planned","watching","paused") or job.get("approved") or job["plan"].get("series_pattern"):
-                return await m.reply_text("Start a new catalogue plan first")
+                return await m.reply_text("Start a new ProSearch plan first")
             await set_state("watching")
             await m.reply_text("Checking for the planned files every 60s for up to 30 minutes.")
             for attempt in range(30):
@@ -884,6 +853,7 @@ async def show_plan(m, picks, header):
 async def store_command(client, message):
     if message.from_user and message.from_user.id == int(Config.OWNER):
         try:
+            await ensure_sources()
             await run(client, message)
         except Exception as exc:
             logging.warning("Store operation failed: %s", type(exc).__name__)
