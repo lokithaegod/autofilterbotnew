@@ -3,11 +3,11 @@ package core
 import (
 	"context"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Jisin0/autofilterbot/internal/database/mongo"
 	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -17,7 +17,7 @@ import (
 // ForwardAccount forwards a limited range through Telegram as the session owner.
 func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.Message
-	if msg == nil || msg.From == nil || msg.Chat.Type != "private" || !_app.AuthAdmin(ctx) {
+	if msg == nil || msg.From == nil || msg.From.Id != msg.Chat.Id || msg.Chat.Type != "private" || !_app.AuthAdmin(ctx) {
 		return nil
 	}
 	reply := func(text string) error { _, err := msg.Reply(bot, text, nil); return err }
@@ -53,48 +53,26 @@ func ForwardAccount(bot *gotgbot.Bot, ctx *ext.Context) error {
 	if !strings.HasPrefix(args[1], "@") && !strings.HasPrefix(args[1], "-100") {
 		return reply("Use a destination channel @username or -100 ID.")
 	}
-	session := strings.TrimSpace(os.Getenv("FORWARD_ACCOUNT_SESSION"))
-	apiID, idErr := strconv.ParseInt(os.Getenv("APP_ID"), 10, 32)
-	apiHash := strings.TrimSpace(os.Getenv("APP_HASH"))
-	if session == "" || idErr != nil || apiID <= 0 || apiHash == "" {
-		return reply("Account forwarding needs a configured Telegram user session, APP_ID and APP_HASH.")
-	}
-	forwardBatch.Lock()
-	if forwardBatch.cancel != nil {
-		forwardBatch.Unlock()
-		return reply("A channel copy is already running. Use /forwardstatus or /forwardstop.")
-	}
-	work, cancel := context.WithCancel(_app.Ctx)
-	forwardBatch.cancel, forwardBatch.copied = cancel, 0
-	startID := first.MessageId
+	start := first.MessageId
 	if wholeChannel {
-		startID = 1
+		start = 1
 	}
-	forwardBatch.stats = newTransfer(last.MessageId - startID + 1)
-	forwardBatch.Unlock()
-	finish := func() {
-		cancel()
-		forwardBatch.Lock()
-		forwardBatch.cancel = nil
-		forwardBatch.Unlock()
+	job := mongo.ForwardJob{Owner: msg.From.Id, Source: sourceName(first), EndSource: sourceName(last), Target: args[1], First: start, Last: last.MessageId, DelaySeconds: int64(delay / time.Second)}
+	_, reason := launchForwardJob(_app.Ctx, bot, job, false)
+	if reason != "" {
+		return reply(reason)
 	}
-	if err := reply("Starting account forwarding. Checking Telegram access. Use /forwardstatus for progress or /forwardstop to stop."); err != nil {
-		finish()
-		return err
-	}
-	go func() {
-		defer finish()
-		defer func() {
-			if recover() != nil {
-				_ = reply("Telegram interrupted the transfer. Run the same command to resume from the saved checkpoint.")
-			}
-		}()
-		_ = runAccountForward(work, msg.From.Id, args[1], first, last, wholeChannel, session, int32(apiID), apiHash, delay, reply)
-	}()
 	return nil
 }
 
-func runAccountForward(work context.Context, owner int64, target string, first, last *functions.MessageLink, wholeChannel bool, session string, apiID int32, apiHash string, delay time.Duration, reply func(string) error) error {
+func sourceName(link *functions.MessageLink) string {
+	if link.ChatId != 0 {
+		return strconv.FormatInt(link.ChatId, 10)
+	}
+	return "@" + link.Username
+}
+
+func runAccountForward(work context.Context, owner int64, target string, first, last *functions.MessageLink, session string, apiID int32, apiHash string, delay time.Duration, reply func(string) error) error {
 
 	work = context.WithValue(work, accountForwardWaitContextKey{}, accountForwardWaitState{owner: owner})
 	waitCtx, cancel := context.WithTimeout(work, accountRequestTimeout)
@@ -156,8 +134,8 @@ func runAccountForward(work context.Context, owner int64, target string, first, 
 		return reply("Choose a different destination channel that the account can open and post in.")
 	}
 	start := int32(first.MessageId)
-	if wholeChannel {
-		start = 1
+	if err := jobAction(work, "pin", strconv.FormatInt(functions.MtprotoToChatId(source.ChannelID), 10), strconv.FormatInt(functions.MtprotoToChatId(destination.ChannelID), 10)); err != nil {
+		return reply("Cannot verify the transfer lock. No posts sent.")
 	}
 	if err := reply(fmt.Sprintf("Checking saved progress and duplicates for source posts %d through %d.", start, last.MessageId)); err != nil {
 		return err

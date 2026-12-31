@@ -21,6 +21,18 @@ func accountRequest(ctx context.Context, client *telegram.Client, req interface{
 		if err := transferGate(ctx); err != nil {
 			return nil, err
 		}
+		if _, sending := req.(*telegram.MessagesForwardMessagesParams); sending {
+			forwardBatch.Lock()
+			if forwardBatch.stats.pause != nil {
+				forwardBatch.Unlock()
+				continue
+			}
+			err := jobAction(ctx, "send")
+			forwardBatch.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		}
 		request, cancel := context.WithTimeout(ctx, accountRequestTimeout)
 		response, err := client.MakeRequestCtx(request, req)
 		cancel()
@@ -232,6 +244,7 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 		defer cancel()
 		return _app.DB.SaveAccountForwardCheckpoint(dbCtx, key, progress)
 	}
+	_app.Log.Info(fmt.Sprintf("account transfer checkpoint loaded: next=%d confirmed=%d", max(int64(first), progress.Last+1), progress.Copied))
 	keys, forwarded, err := accountDestinationKeys(ctx, client, destination, source)
 	if err != nil {
 		return reply("Destination scan stopped. Saved progress can be resumed with the same command.")
