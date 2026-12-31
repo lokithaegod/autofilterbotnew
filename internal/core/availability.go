@@ -105,7 +105,7 @@ func saveAvailability(ctx context.Context, alert mongo.AvailabilityAlert) (strin
 	if len(alerts) >= 25 {
 		return "You have 25 pending alerts. Cancel one with /unnotify before adding another.", nil
 	}
-	if err := _app.DB.SaveAvailabilityAlert(ctx, alert); err != nil {
+	if err := _app.DB.SaveAvailabilityAlert(ctx, alert, newImportPlan(alert.Title, alert.Year, alert.Audio).title); err != nil {
 		return "", err
 	}
 	return "Alert saved for " + availabilityLabel(alert) + ". If it’s available, I’ll send one private message between 7 AM and 1 AM IST. Use /alerts to view pending alerts.", nil
@@ -157,10 +157,11 @@ func runAvailabilityAlerts(ctx context.Context, bot *gotgbot.Bot) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if availabilityHours(time.Now()) {
-				if err := checkAvailabilityAlerts(ctx, bot); err != nil {
-					_app.Log.Warn("availability alert check failed", zap.Error(err))
-				}
+		case <-readyWake:
+		}
+		if availabilityHours(time.Now()) {
+			if err := checkAvailabilityAlerts(ctx, bot); err != nil {
+				_app.Log.Warn("availability alert check failed", zap.Error(err))
 			}
 		}
 	}
@@ -172,6 +173,10 @@ func checkAvailabilityAlerts(ctx context.Context, bot *gotgbot.Bot) error {
 	alerts, err := _app.DB.AvailabilityAlerts(cycle, 0, 10)
 	if err != nil {
 		return err
+	}
+	if len(alerts) == 10 {
+		// Drain larger batches without waiting a minute between pages.
+		time.AfterFunc(time.Second, wakeReady)
 	}
 	for _, a := range alerts {
 		if cycle.Err() != nil || !availabilityHours(time.Now()) {
@@ -192,20 +197,36 @@ func deliverAvailabilityAlert(ctx context.Context, bot *gotgbot.Bot, a mongo.Ava
 	if err != nil || blocked {
 		return err
 	}
-	files, err := searchCatalogContext(ctx, mongo.CatalogFilter{Query: a.Title, Year: a.Year, Language: a.Audio, MediaOnly: true}, 1)
-	if err != nil {
-		return err
-	}
-	if len(files) == 0 || !availabilityHours(time.Now()) {
+	if a.UserID <= 0 || !availabilityHours(time.Now()) || (!a.AutoUntil.IsZero() && !time.Now().Before(a.AutoUntil)) {
 		return nil
 	}
-
+	var text string
+	var buttons [][]gotgbot.InlineKeyboardButton
+	if a.ReadyFile != "" {
+		file, e := _app.DB.GetFile(a.ReadyFile)
+		if e != nil {
+			return e
+		}
+		if !requestedMedia(a, file) || file.UniqueId != a.ReadyFile {
+			return nil
+		}
+		text, buttons = readyMessage(a, file, bot.Username, _app.Config.GetShortener().ApiKey != "")
+	} else {
+		if !a.AutoUntil.IsZero() {
+			return nil
+		}
+		files, err := searchCatalogContext(ctx, mongo.CatalogFilter{Query: a.Title, Year: a.Year, Language: a.Audio, MediaOnly: true}, 1)
+		if err != nil || len(files) == 0 {
+			return err
+		}
+		text = fmt.Sprintf("Available now: %s", availabilityLabel(a))
+		buttons = files.Process(a.UserID, bot.Username, _app.Config)
+	}
 	claimed, err := _app.DB.ClaimAvailabilityAlert(ctx, a)
 	if err != nil || !claimed {
 		return err
 	}
-	buttons := files.Process(a.UserID, bot.Username, _app.Config)
-	_, err = bot.SendMessage(a.UserID, fmt.Sprintf("Available now: %s", availabilityLabel(a)), &gotgbot.SendMessageOpts{
+	_, err = bot.SendMessageWithContext(ctx, a.UserID, text, &gotgbot.SendMessageOpts{
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: buttons},
 	})
 	var telegramErr *gotgbot.TelegramError

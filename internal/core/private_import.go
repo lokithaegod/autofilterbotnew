@@ -99,8 +99,9 @@ func confirmPrivateImport(bot *gotgbot.Bot, u *ext.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(_app.Ctx, 3*time.Second)
 	defer cancel()
+	watchImport(ctx, cb.From.Id, q)
 	if _app.DB.QueueImport(ctx, q, time.Now()) != nil {
 		return answer("Could not queue the title. Please search again.")
 	}
-	return answer("Title queued for ProSearch. Available matches will be added to the catalog.")
+	return answer("Title queued for ProSearch. I’ll DM you if a matching file is added within 24 hours.")
 }

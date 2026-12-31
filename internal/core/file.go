@@ -65,6 +65,7 @@ func NewFile(bot *gotgbot.Bot, ctx *ext.Context) error {
     }
 
 	err := _app.DB.SaveFile(file)
+	if err == nil && isVideo { indexedRequestFile(file) }
 	if err != nil {
 		if _, ok := err.(database.FileAlreadyExistsError); ok {
 			_app.Log.Debug("newfile: duplicate file skipped", zap.String("file_name", file.FileName))

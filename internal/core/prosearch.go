@@ -132,12 +132,14 @@ func queueDiscussion(m *gotgbot.Message, s movieSearch) {
 	default:
 		return
 	}
+	owner := requestOwner(m)
 	go func(raw string) {
 		defer func() { <-importSlots }()
 		ctx, cancel := context.WithTimeout(_app.Ctx, 3*time.Second)
 		defer cancel()
 		q, ok := requestQuery(raw, s, lookupTitleAlias(ctx))
 		if ok && importQuery(q.Title, q.Year, q.Audio) != "" {
+			watchImport(ctx, owner, q)
 			if err := _app.DB.QueueImport(ctx, q, time.Now()); err != nil {
 				_app.Log.Warn("discussion import queue unavailable")
 			}
