@@ -38,6 +38,18 @@ func jobLink(name string, id int64) *functions.MessageLink {
 }
 
 func restoreForwardJob(ctx context.Context, bot *gotgbot.Bot) {
+	if os.Getenv("RENDER_SERVICE_ID") == "srv-dc0r1767bikc73bktnf0" && strings.EqualFold(bot.Username, "AutofilterMGbot") && time.Now().Before(time.Date(2026, 12, 31, 17, 0, 0, 0, time.UTC)) {
+		setup, cancel := context.WithTimeout(ctx, 10*time.Second)
+		adopted, err := _app.DB.AdoptForwardCheckpoint(setup, forwardJobKey(bot), _app.Admins, "d3390ec72ec0619473c09bf86a732fc856cd422d9e082b212114bfc2288b04cb")
+		cancel()
+		if err != nil {
+			_app.Log.Warn("legacy transfer adoption unavailable")
+		} else if adopted {
+			_app.Log.Info("legacy transfer scheduled for recovery")
+		} else {
+			_app.Log.Info("no eligible legacy transfer")
+		}
+	}
 	for ctx.Err() == nil {
 		retry, _ := launchForwardJob(ctx, bot, mongo.ForwardJob{}, true)
 		if !retry {

@@ -2,6 +2,8 @@ package mongo
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -85,5 +87,30 @@ func TestForwardJobRecovery(t *testing.T) {
 	must(c.ForwardJobAction(ctx, key, "old", "finish"))
 	if _, active, e := c.RecoverForwardJob(ctx, key, "again"); active || e != nil {
 		t.Fatal("completed job resumed", e)
+	}
+
+	route := fmt.Sprintf("%x", sha256.Sum256([]byte("111/222/1")))
+	must(c.SaveAccountForwardCheckpoint(ctx, "101/111/222/1", AccountForwardProgress{Last: 90404, Copied: 75879}))
+	if ok, e := c.AdoptForwardCheckpoint(ctx, key, []int64{101}, route); e != nil || ok {
+		t.Fatal("replaced stopped job", e)
+	}
+	if ok, e := c.AdoptForwardCheckpoint(ctx, "legacy", []int64{102}, route); e != nil || ok {
+		t.Fatal("wrong owner", e)
+	}
+	if ok, e := c.AdoptForwardCheckpoint(ctx, "legacy", []int64{101}, "other"); e != nil || ok {
+		t.Fatal("unrelated route", e)
+	}
+	if ok, e := c.AdoptForwardCheckpoint(ctx, "legacy", []int64{101}, route); e != nil || !ok {
+		t.Fatal("missing recovery", e)
+	}
+	_, e = c.db.Collection(forwardJobs).UpdateOne(ctx, bson.M{"_id": "legacy"}, bson.M{"$set": bson.M{"until": time.Now().Add(-time.Second)}})
+	must(e)
+	recovered, active, e := c.RecoverForwardJob(ctx, "legacy", "replacement")
+	if e != nil || !active || recovered.Target != "-1000000000222" || recovered.Source != "-1000000000111" || recovered.DelaySeconds != 10 || recovered.Last != 158096 {
+		t.Fatal("incorrect recovered route", e)
+	}
+	must(c.SaveAccountForwardCheckpoint(ctx, "101/111/222/1", AccountForwardProgress{Last: 158096, Copied: 99000}))
+	if ok, e := c.AdoptForwardCheckpoint(ctx, "complete", []int64{101}, route); e != nil || ok {
+		t.Fatal("completed range", e)
 	}
 }

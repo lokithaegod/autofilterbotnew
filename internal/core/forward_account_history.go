@@ -249,6 +249,7 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 	if err != nil {
 		return reply("Destination scan stopped. Saved progress can be resumed with the same command.")
 	}
+	firstConfirmation := true
 	var skipped, unavailable int64
 	for start := max(int64(first), progress.Last+1); start <= int64(last); start += 50 {
 		end := min(start+49, int64(last))
@@ -311,6 +312,10 @@ func accountCopyHistory(ctx context.Context, client *telegram.Client, source, de
 			progress.NextSend = time.Now().Add(delay)
 			if err := save(int64(post.ID)); err != nil {
 				return reply("Telegram confirmed a post, but MongoDB could not save the checkpoint. Rerun the same command to rescan the destination before resuming.")
+			}
+			if firstConfirmation {
+				_app.Log.Info(fmt.Sprintf("first account forward confirmed post=%d total=%d", post.ID, progress.Copied))
+				firstConfirmation = false
 			}
 			if hasKey {
 				keys[content] = struct{}{}
