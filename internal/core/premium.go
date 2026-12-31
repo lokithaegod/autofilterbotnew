@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Jisin0/autofilterbot/internal/database/mongo"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 )
@@ -192,6 +193,13 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, _ = cb.Answer(bot, nil)
 	action, ref := parts[1], parts[2]
+	if action == "keep" && mongo.IsReviewToken(ref) {
+		_, _, _ = cb.Message.EditReplyMarkup(bot, &gotgbot.EditMessageReplyMarkupOpts{ReplyMarkup: premiumButtons(queueButton())})
+		return paymentNotice(bot, cb.From.Id, "Rejection cancelled. No changes made.")
+	}
+	if action == "queue" || action == "view" || action == "reject" {
+		return pendingAction(bot, ctx, action, ref)
+	}
 	if ref == demoRef {
 		switch action {
 		case "amount":
@@ -201,7 +209,7 @@ func premiumRequestCallback(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		return nil
 	}
-	if !premiumReference.MatchString(ref) && !receiptKeyPattern.MatchString(ref) {
+	if !premiumReference.MatchString(ref) && !receiptKeyPattern.MatchString(ref) && !mongo.IsReviewToken(ref) {
 		return paymentAction(bot, ctx, action, ref)
 	}
 	days, valid := grantDays(action)
@@ -269,7 +277,7 @@ func finishPayment(bot *gotgbot.Bot, ctx *ext.Context, d paymentDraft) error {
 	if deliveryErr != nil {
 		status += "\nThe decision was saved, but Telegram could not notify the subscriber."
 	}
-	_, err = bot.SendMessage(cb.From.Id, status, nil)
+	_, err = bot.SendMessage(cb.From.Id, status, &gotgbot.SendMessageOpts{ReplyMarkup: premiumButtons(queueButton())})
 	return err
 }
 

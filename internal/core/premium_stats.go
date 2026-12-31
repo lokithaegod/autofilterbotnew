@@ -21,6 +21,6 @@ func PremiumStats(bot *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, err = ctx.Message.Reply(bot, fmt.Sprintf(
 		"Premium statistics\n\nActive premium users: %d\nExpiring within 7 days: %d\nApproved donation receipts: %d\nPending requests: %d",
-		stats.Active, stats.Expiring, stats.Approved, stats.Pending), nil)
+		stats.Active, stats.Expiring, stats.Approved, stats.Pending), &gotgbot.SendMessageOpts{ReplyMarkup: premiumButtons(queueButton())})
 	return err
 }
