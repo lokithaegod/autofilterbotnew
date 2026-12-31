@@ -53,7 +53,13 @@ func SubmitDonationReceipt(bot *gotgbot.Bot, ctx *ext.Context) error {
 		digest := sha256.Sum256([]byte(fileID))
 		ref = fmt.Sprintf("photo_%x", digest[:12])
 	}
-	ok, err := _app.DB.SubmitPremiumRequest(work, msg.From.Id, ref, msg.From.Username)
+	var media string
+	if len(msg.Photo) > 0 {
+		media = msg.Photo[len(msg.Photo)-1].FileId
+	} else {
+		media = msg.Document.FileId
+	}
+	ok, err := _app.DB.SubmitPremiumReceipt(work, msg.From.Id, ref, msg.From.Username, media, len(msg.Photo) == 0)
 	if err != nil {
 		return err
 	}

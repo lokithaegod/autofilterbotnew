@@ -132,4 +132,58 @@ func TestRenewalStore(t *testing.T) {
 			t.Fatal(ok, e)
 		}
 	}
+
+	legacy, err := db.PendingReceipts(ctx, 0)
+	if err != nil || len(legacy) != 1 || !IsReviewToken(legacy[0].Token()) {
+		t.Fatal(legacy, err)
+	}
+	if id, _, _, e := db.ResolvePremiumRequest(ctx, legacy[0].Token(), 0, slot, PaymentReview{Admin: 42}); e != nil || id != 2 {
+		t.Fatal("legacy rejection", id, e)
+	}
+	for i, ref := range []string{"123456789012", "photo_1234567890abcdef12345678"} {
+		user := int64(901 + i)
+		ok, err := db.SubmitPremiumRequest(ctx, user, ref, "payer")
+		if !ok || err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.PendingReceipts(ctx, 0)
+		if err != nil || len(rows) != 1 || rows[0].File != "" || rows[0].User != user {
+			t.Fatal(rows, err)
+		}
+		token := rows[0].Token()
+		if !IsReviewToken(token) || paymentKey(token) != premiumCodeHash(ref) {
+			t.Fatal("invalid key")
+		}
+		for _, file := range []string{"proof", "replacement"} {
+			if ok, e := db.SubmitPremiumReceipt(ctx, user, ref, "payer", file, i == 1); !ok || e != nil {
+				t.Fatal(e)
+			}
+		}
+		row, e := db.ReceiptByToken(ctx, token)
+		if e != nil || row.File != "proof" || row.Document != (i == 1) {
+			t.Fatal(row, e)
+		}
+		review, e := db.PendingPayment(ctx, token)
+		if e != nil || review.User != user {
+			t.Fatal(review, e)
+		}
+		review.Admin = 42
+		days := 0
+		if i == 1 {
+			days = 60
+			review.Paise = 3000
+		}
+		if id, _, _, err := db.ResolvePremiumRequest(ctx, token, days, slot, review); err != nil || id != user {
+			t.Fatal(id, err)
+		}
+		if id, _, _, err := db.ResolvePremiumRequest(ctx, ref, days, slot, review); err != nil || id != 0 {
+			t.Fatal("duplicate", id, err)
+		}
+		if r, e := db.ReceiptByToken(ctx, token); e != nil || r.User != 0 {
+			t.Fatal("stale", e)
+		}
+		if n, e := db.db.Collection("PremiumRequests").CountDocuments(ctx, bson.M{"receipt_file": bson.M{"$exists": true}}); e != nil || n != 0 {
+			t.Fatal("receipt retained", e)
+		}
+	}
 }

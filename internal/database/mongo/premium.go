@@ -75,14 +75,26 @@ func (c *Client) SavePremiumFileSelection(ctx context.Context, userID int64, pay
 
 // SubmitPremiumRequest reserves a payment reference for one subscriber.
 func (c *Client) SubmitPremiumRequest(ctx context.Context, userID int64, reference, username string) (bool, error) {
+	return c.SubmitPremiumReceipt(ctx, userID, reference, username, "", false)
+}
+func (c *Client) SubmitPremiumReceipt(ctx context.Context, userID int64, reference, username, file string, document bool) (bool, error) {
 	var selection struct{ Payload string }
 	err := c.db.Collection("PremiumFileSelections").FindOne(ctx, bson.M{"_id": userID}).Decode(&selection)
 	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		return false, err
 	}
 	filter := bson.M{"_id": premiumCodeHash(reference), "user_id": userID, "status": "pending"}
-	_, err = c.db.Collection("PremiumRequests").UpdateOne(ctx, filter,
-		bson.M{"$setOnInsert": bson.M{"created_at": time.Now(), "payload": selection.Payload, "payer_username": username}}, options.Update().SetUpsert(true))
+	initial := bson.M{"created_at": time.Now(), "payload": selection.Payload, "payer_username": username}
+	if file != "" {
+		initial["receipt_file"] = file
+		initial["receipt_document"] = document
+	}
+	result, err := c.db.Collection("PremiumRequests").UpdateOne(ctx, filter, bson.M{"$setOnInsert": initial}, options.Update().SetUpsert(true))
+	if err == nil && file != "" && result.MatchedCount > 0 {
+		// Allow a screenshot to supplement a text reference, never replace evidence.
+		filter["receipt_file"] = bson.M{"$exists": false}
+		_, err = c.db.Collection("PremiumRequests").UpdateOne(ctx, filter, bson.M{"$set": bson.M{"receipt_file": file, "receipt_document": document}})
+	}
 	if mongo.IsDuplicateKeyError(err) {
 		return false, nil
 	}
@@ -98,7 +110,7 @@ func (c *Client) PendingPayment(ctx context.Context, ref string) (PaymentReview,
 	var row struct {
 		User int64 `bson:"user_id"`
 	}
-	err := c.db.Collection("PremiumRequests").FindOne(ctx, bson.M{"_id": premiumCodeHash(ref), "status": "pending"}).Decode(&row)
+	err := c.db.Collection("PremiumRequests").FindOne(ctx, bson.M{"_id": paymentKey(ref), "status": "pending"}).Decode(&row)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return PaymentReview{}, nil
 	}
@@ -138,8 +150,8 @@ func (c *Client) ResolvePremiumRequest(ctx context.Context, reference string, da
 			status = "approved"
 		}
 		err := c.db.Collection("PremiumRequests").FindOneAndUpdate(sc,
-			bson.M{"_id": premiumCodeHash(reference), "status": "pending"},
-			bson.M{"$set": bson.M{"status": status, "resolved_at": now, "granted_days": days, "reviewed_by": review.Admin, "approved_amount_paise": review.Paise}}).Decode(&resolved)
+			bson.M{"_id": paymentKey(reference), "status": "pending"},
+			bson.M{"$unset": bson.M{"receipt_file": "", "receipt_document": ""}, "$set": bson.M{"status": status, "resolved_at": now, "granted_days": days, "reviewed_by": review.Admin, "approved_amount_paise": review.Paise}}).Decode(&resolved)
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return resolution{}, nil
 		}
