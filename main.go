@@ -15,6 +15,7 @@ func main() {
  if port:=os.Getenv("PORT");port!="" {
   mux:=http.NewServeMux()
   mux.HandleFunc("/",core.HealthHTTP)
+  mux.HandleFunc(core.WebhookPath,core.TelegramHTTP)
   mux.HandleFunc("/healthz",core.HealthHTTP)
   mux.HandleFunc("/donate/upi",core.DonationUPIHTTP)
   mux.HandleFunc("/donate/upi/qr",core.DonationQRHTTP)

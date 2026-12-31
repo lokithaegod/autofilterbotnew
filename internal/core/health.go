@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -48,12 +49,20 @@ func checkHealth(ctx context.Context, started bool, dbCheck func(context.Context
 	return status
 }
 
+var healthApp atomic.Pointer[Core]
+
 func currentHealth(ctx context.Context) HealthStatus {
-	app := _app
+	app := healthApp.Load()
 	if app == nil || app.DB == nil || app.Bot == nil {
 		return HealthStatus{}
 	}
-	return checkHealth(ctx, app.pollingStarted.Load(), app.DB.Ping, func() error {
+	return checkHealth(ctx, app.deliveryStarted.Load(), app.DB.Ping, func() error {
+		if app.hook != nil {
+			if !app.hook.healthy(time.Now()) {
+				return fmt.Errorf("webhook unavailable")
+			}
+			return nil
+		}
 		if app.polling == nil || !app.polling.healthy(time.Now()) {
 			return fmt.Errorf("no recent successful Telegram poll")
 		}
@@ -104,7 +113,7 @@ func HealthCommand(bot *gotgbot.Bot, ctx *ext.Context) error {
 		}
 		return "❌"
 	}
-	msg := fmt.Sprintf("🩺 Bot health\n%s Telegram polling started\n%s Recent Telegram poll succeeded\n%s MongoDB connected",
+	msg := fmt.Sprintf("🩺 Bot health\n%s Telegram update handler started\n%s Telegram delivery check passed\n%s MongoDB connected",
 		icon(s.Started), icon(s.Telegram), icon(s.Mongo))
 	if !s.Healthy() {
 		msg += "\n⚠️ A health check failed. Check Render logs."
