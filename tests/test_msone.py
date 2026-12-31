@@ -33,6 +33,8 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             for name in ("FloodWait", "Forbidden", "Unauthorized"):
                 setattr(sys.modules["pyrogram.errors"], name, type(name, (Exception,), {}))
             spec.loader.exec_module(self.p)
+        self.disabled = object()
+        self.enterContext(patch.dict(sys.modules, {"pyrogram.enums": NS(ParseMode=NS(DISABLED=self.disabled))}))
         self.p.Config.OWNER = "99"
         self.reader = AsyncMock()
         self.reader.send_message.return_value = msg(1)
@@ -276,7 +278,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             "/509__page3": [msg(9, size=910000000), msg(10,"Next page: /509__page4")],
             "/509__page4": [msg(12, size=810000000), msg(13,"Season 02 /524")],
         }
-        async def send(peer, command):
+        async def send(peer, command, **kwargs):
             rows = pages[command]
             for row in rows:
                 if row.document:
@@ -290,7 +292,59 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([c.args[1] for c in self.reader.send_message.await_args_list],list(pages))
             self.reader.send_message.reset_mock()
             await m.collect(self.reader, 7, 509, subtitles_only=True)
-            self.reader.send_message.assert_awaited_once_with(7,"/509")
+            self.assertEqual([c.args[1] for c in self.reader.send_message.await_args_list],list(pages))
+            for call in self.reader.send_message.await_args_list[1:]:
+                self.assertIs(call.kwargs["parse_mode"], self.disabled)
+
+    async def test_repair_733_zip_on_last_page(self):
+        p = self.p
+        page = "https://malayalamsubtitles.org/languages/english/game-of-thrones-season-6-2016/"
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            for n in range(10, 0, -1):
+                archive.writestr(f"subs/S06E{n:02d}.srt", SRT + str(n).encode())
+        attachment = msg(10, size=len(data.getvalue()))
+        attachment.document.file_name = "S06.zip"
+        small, large = msg(3, size=371900000), msg(6, size=815600000)
+        small.document.file_name = "Game.of.Thrones.S06E01.720p.mkv"
+        large.document.file_name = "Game.of.Thrones.S06E01.1080p.mkv"
+        pages = {
+            "/733": [msg(2, "Release 733\n"+page), small, msg(4, "Next page: /733__page2")],
+            "/733__page2": [large, msg(7, "Next page: /733__page3")],
+            "/733__page3": [attachment],
+        }
+        async def send(peer, command, *, parse_mode=None):
+            if command != "/733":
+                self.assertIs(parse_mode, self.disabled)
+            rows = pages[command]
+            self.rows = [msg(rows[0].id-1)] + rows
+            return self.rows[0]
+        self.reader.send_message.side_effect = send
+        self.reader.get_chat.return_value = NS(id=-100, type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7, is_bot=True)
+        for args, videos in [(["retry","733"],1), (["srt","733"],0)]:
+            self.reader.download_media.return_value = io.BytesIO(data.getvalue())
+            p.deliver = AsyncMock(return_value=True)
+            with patch.object(m.asyncio,"sleep",AsyncMock()), patch.object(m,"download",AsyncMock()) as web:
+                await p.run(NS(history_reader=self.reader), AsyncMock(), args)
+                web.assert_not_awaited()
+            calls = p.deliver.await_args_list
+            self.assertEqual(len(calls), videos+10)
+            self.assertEqual([c.args[-1].name for c in calls[videos:]],
+                             [f"game-of-thrones.S06E{n:02d}.Malayalam.srt" for n in range(1,11)])
+            p.JOBS.update_one.assert_not_called()
+
+    async def test_series_without_eligible_video_still_extracts(self):
+        page = "https://malayalamsubtitles.org/genre/drama/game-of-thrones-season-1-2011/"
+        files = m.ReleaseFiles()
+        files.issue = "Partial release · page 2"
+        self.p.deliver = AsyncMock(return_value=True)
+        with patch.object(m,"collect",AsyncMock(return_value=(page,files))), patch.object(
+                m,"download",AsyncMock(return_value=m.subtitle(self.season_zip(),page))):
+            result = await self.p.one(None,self.reader,7,-100,509,True)
+        self.assertIn("4 SRT uploaded", result)
+        self.assertIn("Partial release", result)
+        self.reader.forward_messages.assert_not_called()
 
     def test_page_guards(self):
         for cmd in ("/524__page2", "/509__page1", "/509__page3", "/509__page2 /new"):
@@ -305,7 +359,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         p = self.p
         self.reader.get_chat.return_value = NS(id=-100, type=p.enums.ChatType.CHANNEL)
         self.reader.get_users.return_value = NS(id=7, is_bot=True)
-        async def send(peer, command):
+        async def send(peer, command, **kwargs):
             sent = msg(1)
             if command == "/584":
                 self.rows = [sent, msg(2,"Release 584\n"+PAGE), msg(3,size=900000000),
@@ -402,7 +456,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         self.reader.get_chat.return_value=NS(id=-100,type=p.enums.ChatType.CHANNEL)
         self.reader.get_users.return_value=NS(id=7,is_bot=True)
         p.JOBS.find_one.return_value={"next":584,"end":585,"auto":True}
-        async def send(peer, command):
+        async def send(peer, command, **kwargs):
             old = command == "/584"
             page = PAGE.replace("saw-2004","salaam-bombay-1988") if old else PAGE
             self.rows=[msg(1),msg(2,"Release "+command[1:]+"\n"+page),
@@ -470,7 +524,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         p.deliver=AsyncMock(return_value=True)
         with patch.object(m,"collect",AsyncMock(return_value=(page,{}))) as collect:
             await p.run(client,message,["zip","509"])
-            collect.assert_awaited_once_with(self.reader,7,509,subtitles_only=True)
+            collect.assert_awaited_once_with(self.reader,7,509,subtitles_only=True,supplied_zip=True)
         self.assertEqual(p.deliver.await_count,4)
         self.reader.forward_messages.assert_not_called()
         p.JOBS.update_one.assert_not_called()
