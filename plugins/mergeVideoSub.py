@@ -1,4 +1,3 @@
-import asyncio
 import os
 import time
 
@@ -12,26 +11,21 @@ from bot import (
     queueDB,
 )
 from config import Config
-from hachoir.metadata import extractMetadata
-from hachoir.parser import createParser
 from helpers.manual_preview import cached_video, fallback_path
 from helpers.partial_video import PartialVideo
 from helpers.mux_integrity import MuxIntegrityError, verified_download
 from helpers.display_progress import Progress, edit_mux_progress
-from helpers.ffmpeg_helper import MergeSubNew, take_screen_shot
-from helpers.uploader import uploadVideo
-from helpers.utils import UserSettings
-from PIL import Image
+from helpers.ffmpeg_helper import MergeSubNew
+from helpers.uploader import uploadVideo, mux_thumbnail
+from helpers.cine_speed import Timer
 from pyrogram import Client
-from pyrogram.errors.exceptions.flood_420 import FloodWait
-from pyrogram.errors.rpc_error import UnknownError
 from pyrogram.types import CallbackQuery, Message
 
 
 async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_tracks=(), *, track_preset=None, identities=None):
     vid_list = list()
+    timing = Timer("Addsubs")
     await edit_mux_progress(cb.message, "⭕ Processing...")
-    duration = 0
     video_mess = queueDB.get(cb.from_user.id)["videos"][0]
     list_message_ids = [video_mess, *queueDB.get(cb.from_user.id)["subtitles"]]
     if list_message_ids is None:
@@ -69,7 +63,6 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             tmpFileName = f"vid.{currentFileNameExt}"
         elif currentFileNameExt in SUBTITLE_EXTENSIONS:
             tmpFileName = "sub." + currentFileNameExt
-        await asyncio.sleep(5)
         file_dl_path = None
         try:
             c_time = time.time()
@@ -84,11 +77,9 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
                 progress_args=(f"🚀 Downloading: `{media.file_name}`", c_time,f"\n**Downloading: {n}/{all}**"),
             )
             n+=1
-            if gDict[cb.message.chat.id] and cb.message.id in gDict[cb.message.chat.id]:
+            if cb.message.id in gDict.get(cb.message.chat.id, ()):
                 return
-            await edit_mux_progress(cb.message, f"Downloaded Sucessfully ... `{media.file_name}`")
             LOGGER.info(f"Downloaded Sucessfully ... {media.file_name}")
-            await asyncio.sleep(5)
         except Exception as downloadErr:
             LOGGER.warning(f"Failed to download Error: {downloadErr}")
             reason = str(downloadErr) if isinstance(downloadErr, MuxIntegrityError) else "Download verification failed."
@@ -96,6 +87,7 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
             return
         vid_list.append(f"{file_dl_path}")
 
+    timing.mark("Source checks + downloads")
     try:
         subbed_video = await MergeSubNew(
             filePath=vid_list[0],
@@ -114,24 +106,19 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         subbed_video = None
     _cache = list()
     if subbed_video is None:
-        await edit_mux_progress(cb.message, "❌ Failed to add subs video !")
+        await edit_mux_progress(cb.message, "❌ Failed to add subs video !", final=True)
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
         formatDB.update({cb.from_user.id: None})
         return
-    await edit_mux_progress(cb.message, "✅ Video muxed.")
     LOGGER.info(f"Video muxed for: {cb.from_user.first_name} ")
-    await asyncio.sleep(3)
+    timing.mark("Mux + validation")
     file_size = os.path.getsize(subbed_video)
     os.rename(subbed_video, new_file_name)
-    await edit_mux_progress(cb.message,
-        f"🔄 Renaming Video to\n **{new_file_name.rsplit('/',1)[-1]}**"
-    )
-    await asyncio.sleep(3)
     merged_video_path = new_file_name
     if file_size > 2044723200 and Config.IS_PREMIUM == False:
         await edit_mux_progress(cb.message,
-            f"Video is Larger than 2GB Can't Upload,\n\n Tell {Config.OWNER_USERNAME} to add premium account to get 4GB TG uploads"
+            f"Video is Larger than 2GB Can't Upload,\n\n Tell {Config.OWNER_USERNAME} to add premium account to get 4GB TG uploads", final=True
         )
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
@@ -139,65 +126,21 @@ async def mergeSub(c: Client, cb: CallbackQuery, new_file_name: str, remove_trac
         return
     if Config.IS_PREMIUM and file_size > 4241280205:
         await edit_mux_progress(cb.message,
-            f"Video is Larger than 4GB Can't Upload,\n\n Tell {Config.OWNER_USERNAME} to die with premium account"
+            f"Video is Larger than 4GB Can't Upload,\n\n The file exceeds the Telegram upload limit.", final=True
         )
         await delete_all(root=f"downloads/{str(cb.from_user.id)}")
         queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
         formatDB.update({cb.from_user.id: None})
         return
-    await edit_mux_progress(cb.message, "🎥 Extracting Video Data ...")
-
-    duration = 1
-    try:
-        metadata = extractMetadata(createParser(merged_video_path))
-        if metadata.has("duration"):
-            duration = metadata.get("duration").seconds
-    except Exception as er:
-        await delete_all(root=f"downloads/{str(cb.from_user.id)}")
-        queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
-        formatDB.update({cb.from_user.id: None})
-        await edit_mux_progress(cb.message, "⭕ Merged Video is corrupted")
+    await edit_mux_progress(cb.message, "Preparing Telegram document…")
+    video_thumbnail = await mux_thumbnail(c, cb.from_user, merged_video_path, f"downloads/{cb.from_user.id}")
+    timing.mark("Upload preparation")
+    delivered = await uploadVideo(c, cb, merged_video_path, video_thumbnail)
+    if not delivered:
+        await edit_mux_progress(cb.message, "Upload unconfirmed. Check Telegram before retrying.", final=True)
         return
-    try:
-        user = UserSettings(cb.from_user.id, cb.from_user.first_name)
-        thumb_id = user.thumbnail
-        if thumb_id is None:
-            raise Exception
-        # thumb_id = await database.getThumb(cb.from_user.id)
-        video_thumbnail = f"downloads/{str(cb.from_user.id)}_thumb.jpg"
-        await c.download_media(message=str(thumb_id), file_name=video_thumbnail)
-    except Exception as err:
-        LOGGER.info("Generating thumb")
-        video_thumbnail = await take_screen_shot(
-            merged_video_path, f"downloads/{str(cb.from_user.id)}", (duration / 2)
-        )
-    width = 1280
-    height = 720
-    try:
-        thumb = extractMetadata(createParser(video_thumbnail))
-        height = thumb.get("height")
-        width = thumb.get("width")
-        img = Image.open(video_thumbnail)
-        if width > height:
-            img.resize((320, height))
-        elif height > width:
-            img.resize((width, 320))
-        img.save(video_thumbnail)
-        Image.open(video_thumbnail).convert("RGB").save(video_thumbnail, "JPEG")
-    except:
-        await delete_all(root=f"downloads/{str(cb.from_user.id)}")
-        queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})
-        formatDB.update({cb.from_user.id: None})
-        await edit_mux_progress(cb.message,
-            "⭕ Merged Video is corrupted \n\n<i>Try setting custom thumbnail</i>",
-        )
-        return
-    await uploadVideo(
-        c=c,
-        cb=cb,
-        merged_video_path=merged_video_path,
-        video_thumbnail=video_thumbnail,
-    )
+    timing.mark("Upload + Telegram waits")
+    timing.finish()
     await cb.message.delete(True)
     await delete_all(root=f"downloads/{str(cb.from_user.id)}")
     queueDB.update({cb.from_user.id: {"videos": [], "subtitles": [], "audios": []}})

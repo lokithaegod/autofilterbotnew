@@ -327,8 +327,9 @@ class ManualPreviewTests(unittest.IsolatedAsyncioTestCase):
                             Progress=lambda *a: prog, MergeSubNew=mux), \
              patch.object(self, "get_messages", AsyncMock(return_value=[self.movie, subtitle])), \
              patch.dict(sys.modules, {"helpers.subtitle_preview": preview_module}), \
-             patch.object(asyncio, "sleep", AsyncMock()), self.assertRaises(Finished):
+             patch.object(asyncio, "sleep", AsyncMock()) as waits, self.assertRaises(Finished):
             await merger.mergeSub(self, cb, "out.mkv")
+        self.assertFalse(any(call.args[0] in (3, 5) for call in waits.await_args_list))
         self.assertEqual(self.offsets, list(range((self.movie.video.file_size + CHUNK_SIZE - 1) // CHUNK_SIZE)))
         self.assertEqual(self.downloads, 0)
 
@@ -835,3 +836,7 @@ class DocumentDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delivery.paced_send.await_args.kwargs["chat_id"], 42)
         delivery.userBot.send_video.assert_not_awaited()
         client.send_video.assert_not_awaited()
+        delivery.paced_send.side_effect = TimeoutError
+        for premium in (False, True):
+            delivery.Config.IS_PREMIUM = premium
+            self.assertFalse(await delivery.uploadVideo(client, cb, "failed.mkv", "cover.jpg"))

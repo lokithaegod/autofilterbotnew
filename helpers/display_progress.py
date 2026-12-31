@@ -74,18 +74,6 @@ class Progress:
         from_user = self._from_user
         now = time.time()
         diff = max(now - start, 0.001)
-        reply_markup = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "⛔ Cancel ⛔",
-                        callback_data=(
-                            f"gUPcancel/{chat_id}/{mes_id}/{from_user}"
-                        ).encode("UTF-8"),
-                    )
-                ]
-            ]
-        )
         if self.is_cancelled:
             LOGGER.info("stopping ")
             await self._client.stop_transmission()
@@ -131,6 +119,18 @@ class Progress:
             if self._mess.photo:
                 await edit_mux_progress(self._mess, text, caption=True)
             else:
+                reply_markup = InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton(
+                                "⛔ Cancel ⛔",
+                                callback_data=(
+                                    f"gUPcancel/{chat_id}/{mes_id}/{from_user}"
+                                ).encode("UTF-8"),
+                            )
+                        ]
+                    ]
+                )
                 await edit_mux_progress(self._mess, text, reply_markup=reply_markup)
 
 

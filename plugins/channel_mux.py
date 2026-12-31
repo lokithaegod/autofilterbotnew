@@ -411,6 +411,7 @@ async def handle_range_callback(client, query):
             return
         pairs = review.pairs
         queued = await asyncio.to_thread(approve_range, pairs, user_id, await ops.mode_for(user_id))
+        channel_wakeup(client).set()
         del reviews[user_id]
         try:
             await query.message.edit_text(f"Batch approved. Queued {queued} of {len(pairs)} videos.")
@@ -537,6 +538,8 @@ async def channel_mux_command(client, message):
              "range_video_message_id": int(args[1]), "$or": [{"state": "failed"}, {"state": "sending", "lease_until": {"$lte": datetime.now(UTC)}}]},
             {"$set": {"state": "pending", "attempts": 0}, "$unset": {"retry_at": "", "last_error": ""}},
         )
+        if result.modified_count:
+            channel_wakeup(client).set()
         await paced_send(message.chat.id, message.reply_text, "Video queued again." if result.modified_count else "No failed or interrupted job with that post ID.")
         return
     if args and args != ["all"]:
@@ -901,8 +904,16 @@ async def process_job(client, video, subtitle):
         await asyncio.gather(lease, return_exceptions=True)
 
 
+def channel_wakeup(client):
+    if not hasattr(client, "channel_queue_event"):
+        client.channel_queue_event = asyncio.Event()
+    return client.channel_queue_event
+
+
 async def channel_mux_worker(client):
+    wake = channel_wakeup(client)
     while True:
+        wake.clear()
         try:
             # Serialize claim and registration with personal pause/cancel.
             async with channel_control_lock(client):
@@ -922,7 +933,10 @@ async def channel_mux_worker(client):
                 continue
         except Exception:
             logger.exception("Channel mux worker could not access its queue.")
-        await asyncio.sleep(15)
+        try:
+            await asyncio.wait_for(wake.wait(), timeout=15)
+        except TimeoutError:
+            pass
 
 
 def channel_control_lock(client):
@@ -937,6 +951,8 @@ async def set_channel_enabled(client, uid, enabled, *, interrupt=False):
         if enabled:
             changes["$set"] = {"range_enabled": True, "automation_enabled": False}
         await asyncio.to_thread(settings.update_one, {"_id": SOURCE}, changes, upsert=True)
+        if enabled:
+            channel_wakeup(client).set()
         current = getattr(client, "current_channel", None)
         if interrupt and not enabled and current:
             job, task = current
