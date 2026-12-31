@@ -157,7 +157,7 @@ func SetupDispatcher(log *zap.Logger) *ext.Dispatcher {
 	d.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix(legacyDownloadPrefix), resumeLegacyDownload), callbackQueryGroup)
 
 	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(env.Int64s("DELETE_QUEUE_CHANNEL")), QueueFileDeletion).SetAllowChannel(true), miscHandlerGroup)
-	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(append(env.Int64s("FILE_CHANNELS"), model.PremiumChannelID)), NewFile), miscHandlerGroup)
+	d.AddHandlerToGroup(handlers.NewMessage(exthandlers.ChatIds(append(env.Int64s("FILE_CHANNELS"), model.PremiumChannelID)), NewFile).SetAllowChannel(true), miscHandlerGroup)
 
 	d.AddHandlerToGroup(handlers.NewMessage(message.All, conversation.MessageHandler), middleWareGroup)
 	d.AddHandlerToGroup(exthandlers.NewAllUpdates(EditedMovieCaption), miscHandlerGroup)
