@@ -76,3 +76,23 @@ still selects a single subtitle manually. The owner can use Confirm & remember
 when an eligible title alias is available. Pair entire season previews unique
 matches with explicit season and episode numbers, leaving existing pairs alone.
 Review the results in View matched files before approving the batch.
+
+### Search CB Files beyond a batch
+
+Opening a review starts a background scan of CB Files with the configured
+history reader. The first scan can take time. While indexing, use Search
+channel again for newer results. MongoDB stores subtitle metadata in
+`cb_subtitle_catalog` and the scan cursor in `cb_subtitle_index`. A missing
+history reader limits results to local and previously indexed subtitles.
+
+- Search subtitle keeps the current filter. Search channel clears it and
+  refreshes the combined batch and channel list. Try Milk, Sut, or 2008 Milk
+  for Sut.AKA.Milk.2008. Exact words rank ahead of approximate spelling.
+- Best matches shows up to five suggestions. Find all missing lists unmatched
+  videos with suggestions. Neither button approves a pair. Check alternate
+  movie names, years, and timing, especially across WEB-DL and DVDRip.
+- Add SRT / link accepts a reply with a CB Files post URL or a subtitle file.
+  With a single pending attachment prompt you can also forward an SRT within
+  two minutes. Check the file and confirm manually. Keep the source message
+  available until processing finishes. Changed or deleted posts may appear
+  in the index, but files are checked again before use.

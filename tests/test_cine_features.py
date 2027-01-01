@@ -687,3 +687,116 @@ class ReviewFeatures(unittest.IsolatedAsyncioTestCase):
             batch.batches[7] = state
             await channel.handle_review_input(client,msg)
             self.assertEqual((state.control,state.stage,state.review.prompt),(56,"pairing",()))
+
+
+class SubtitleCatalogTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.video = dict(name="Sut.AKA.Milk.2008.TURKISH.720p.WEB-DL.x264.mkv", item="video")
+        self.review = channel.Review(0, 0, 0, {12:self.video}, {}, {}, {}, [],
+                                     private=True, screen="subs", video=12)
+        self.review.prepare(channel.direct_mux, {})
+        self.post = dict(name="Milk.2008.DVDRip.Msone.srt", message_id=12, chat_id=-10022,
+                         file_unique_id="abc", file_size=23000, state="pending", subtitle=True)
+        self.media = NS(file_name=self.post["name"], file_unique_id="abc", file_size=23000)
+        self.msg = NS(document=self.media, video=None, empty=False, id=12,
+                      chat=NS(id=-10022, username=channel.SOURCE))
+
+    def test_milk_search_and_review(self):
+        rev = self.review.expanded([self.post], channel.direct_mux, {}, "indexed")
+        for term in ["Milk","milk 2008","2008 MILK","Sut","Mlik","Milk_2008"]:
+            with self.subTest(term=term):
+                self.assertEqual(rev.answer("global",term).listing(), ([-12],{-12}))
+        self.assertIn("Verify timing", rev.render()[0])
+        self.assertEqual(rev.move(("filter_title",0,0,0)).listing()[0], [-12])
+        self.assertEqual(rev.find_missing().found, {12})
+        self.assertFalse(rev.selected)
+        self.assertEqual(rev.move(("confirm",0,12,-12)).selected, {12:-12})
+        self.assertFalse(self.review.subtitles)
+        other = self.review.expanded([{**self.post,"name":"Milk.2019.srt"}],channel.direct_mux,{},"")
+        self.assertFalse(other.find_missing().found)
+        self.assertFalse(other.answer("global","milk 2008").listing()[0])
+
+    async def test_resolve_and_restore_same_number(self):
+        rev = self.review.expanded([self.post],channel.direct_mux,{},"")
+        pairs = rev.move(("confirm",0,12,-12)).pairs
+        client = NS(get_messages=AsyncMock(return_value=self.msg))
+        with patch.object(batch,"retry_flood_wait",AsyncMock(return_value=[self.msg])):
+            resolved = await batch.resolve_pairs(client,pairs)
+            stored = batch.fingerprint(resolved[0][2])
+            self.assertEqual(stored[-1],-10022)
+            self.assertEqual((await batch.refresh_item(client,7,stored,True))[0],self.msg)
+            self.media.file_unique_id = "edited"
+            with self.assertRaises(batch.ReviewRequired):
+                await batch.resolve_pairs(client,pairs)
+
+    async def test_attach_link_and_document(self):
+        client = NS(get_chat=AsyncMock(return_value=self.msg.chat),get_messages=AsyncMock(return_value=self.msg))
+        msg = NS(chat=NS(id=7),from_user=NS(id=7),text="https://t.me/trymoviesgsllery/12",id=80)
+        with patch.object(channel,"SUBTITLE_EXTENSIONS",{"srt"}), patch.object(channel,"load_title_aliases",return_value={}):
+            review = await channel.attach_subtitle(client,msg,self.review)
+            self.assertEqual((review.screen,review.subtitle,review.selected),("check",-12,{}))
+            msg.text = "https://t.me/c/333/12"
+            with self.assertRaises(ValueError):
+                await channel.attach_subtitle(client,msg,self.review)
+            msg.document = self.media
+            direct = await channel.attach_subtitle(client,msg,self.review)
+            self.assertEqual(direct.subtitles[80]["item"][0],msg)
+            self.review.private = False
+            direct = await channel.attach_subtitle(client,msg,self.review)
+            self.assertEqual(direct.subtitles[-80]["chat_id"],7)
+
+    async def test_index_resume_and_incremental(self):
+        mod = channel.subtitle_catalog
+        offsets = []
+        async def history(chat, offset_id, limit):
+            offsets.append(offset_id)
+            if not offset_id:
+                yield self.msg
+        reader = NS(get_chat=AsyncMock(return_value=self.msg.chat),get_chat_history=history)
+        db = MagicMock()
+        db.find_one.return_value = {}
+        with patch.object(mod,"checkpoints",db), patch.object(mod,"save") as save, \
+                patch.object(mod.asyncio,"sleep",AsyncMock()):
+            await mod.scan(reader,channel.SOURCE,lambda m:self.post)
+            self.assertEqual(offsets,[0,12])
+            self.assertEqual(save.call_args_list[0].args[0],[self.post])
+            db.find_one.return_value = db.update_one.call_args.args[1]["$set"]
+            self.assertEqual(db.find_one.return_value["latest"],12)
+            await mod.scan(reader,channel.SOURCE,lambda m:self.post)
+            self.assertEqual(save.call_args.args[0],[])
+            db.find_one.return_value = {"offset":12,"high":12}
+            await mod.scan(reader,channel.SOURCE,lambda m:self.post)
+            self.assertEqual(offsets[-1],12)
+
+    async def test_forward_uses_single_pending_prompt(self):
+        import time
+        review = self.review
+        review.prompt = (90, "attach", time.monotonic()+120)
+        msg = NS(id=93, chat=NS(id=7), from_user=NS(id=7), document=self.media, text=None,
+                 reply_to_message_id=None, stop_propagation=MagicMock(), reply_text=AsyncMock())
+        state = NS(stage="pairing",direct=False,review=review,control=20)
+        client = NS()
+        with patch.dict(sys.modules,{"plugins.batch_subtitles":batch}), patch.dict(batch.batches,{7:state}), \
+             patch.object(channel,"can_select_range",return_value=True), \
+             patch.object(channel,"SUBTITLE_EXTENSIONS",{"srt"}), patch.object(channel,"load_title_aliases",return_value={}), \
+             patch.object(channel,"paced_send",AsyncMock(return_value=NS(id=100))):
+            channel.range_reviews(client)[7] = NS(prompt=review.prompt)
+            await channel.handle_review_input(client,msg)
+            msg.stop_propagation.assert_not_called()
+            channel.range_reviews(client).clear()
+            await channel.handle_review_input(client,msg)
+            self.assertEqual(state.control,100)
+            self.assertEqual((state.review.screen,state.review.subtitle),("check",93))
+            self.assertEqual(state.review.selected,{})
+
+    async def test_search_combined_and_missing(self):
+        client = NS(get_chat=AsyncMock(return_value=self.msg.chat), cb_index_status="Indexed")
+        mod = channel.subtitle_catalog
+        with patch.object(mod,"start"), patch.object(mod,"snapshot",return_value=[self.post]), \
+             patch.object(channel,"load_title_aliases",return_value={}):
+            rev = await channel.review_move(client,self.review,("find",0,0,0))
+            self.assertEqual(rev.listing()[0],[12])
+            subs = await channel.review_move(client,rev,("subs",0,12,0))
+            self.assertEqual(subs.answer("global","Milk").listing()[0],[-12])
+            self.assertEqual(subs.move(("filter_best",0,0,0)).listing()[0],[-12])
+            self.assertEqual(subs.selected,{})

@@ -4,6 +4,7 @@ import hashlib
 import logging
 import re
 import shutil
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -17,7 +18,7 @@ from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
 from helpers.mux_integrity import MuxIntegrityError, check_video, verified_download
 from helpers.database import Database
-from helpers import direct_mux
+from helpers import direct_mux, subtitle_catalog
 from helpers.channel_review import Review, ask_input
 from helpers.cine_speed import Timer
 from helpers.channel_progress import ChannelProgress, bar
@@ -49,6 +50,8 @@ async def record_channel_media(client, message):
     post = channel_media(message)
     if post is None:
         return
+    if subtitle_catalog.eligible(post):
+        await asyncio.to_thread(subtitle_catalog.save, [post])
     legacy_id = f"{message.chat.id}:{message.id}"
     if await asyncio.to_thread(posts.find_one, {"_id": legacy_id}, {"_id": 1}):
         return
@@ -301,6 +304,7 @@ async def review_range(client, message, links, *, manual=False):
         await paced_send(chat_id, message.reply_text, text, parse_mode=enums.ParseMode.DISABLED,
                          reply_markup=markup)
         reviews[user_id] = review
+        subtitle_catalog.start(client, SOURCE, channel_media)
         if manual and not combined:
             view = await asyncio.to_thread(settings.find_one, {"_id": f"{SOURCE}:range-view:{user_id}"})
             if view and not (view["chat_id"] == source.id and view["start"] <= video_id <= view["end"]):
@@ -426,7 +430,7 @@ async def handle_range_callback(client, query):
             return
         choice = review.actions[int(index)]
         action = choice[0]
-        if action in ("search", "jump"):
+        if action in ("search", "jump", "global", "attach"):
             await ask_input(query.message, review, action)
             return
         excluded = {}
@@ -444,7 +448,7 @@ async def handle_range_callback(client, query):
                               videos={i: v for i, v in review.videos.items() if i not in excluded},
                               selected={i: s for i, s in review.selected.items() if i not in excluded},
                               manual=review.manual.difference(excluded), blocked=review.blocked + skipped)
-            text, markup = review_message(updated)
+            text, markup = await asyncio.to_thread(review_message, updated)
             await query.message.edit_text("Destination changed. Review the updated batch.\n" + text,
                                           parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
             reviews[user_id] = updated
@@ -453,10 +457,10 @@ async def handle_range_callback(client, query):
             if action == "remember" and not await asyncio.to_thread(remember_pair, review, choice, user_id):
                 await paced_send(chat_id, query.message.reply_text, "Alias could not be saved. Use Confirm pair for this video only.")
                 return
-            updated = review.move(choice)
+            updated = await review_move(client, review, choice)
             if action == "check" and user_id == int(Config.OWNER):
                 updated.alias = alias_for_pair(updated.videos[updated.video], updated.subtitles[updated.subtitle])
-            text, markup = review_message(updated)
+            text, markup = await asyncio.to_thread(review_message, updated)
             await query.message.edit_text(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
             reviews[user_id] = updated
             return
@@ -789,7 +793,8 @@ async def download_post(client, post, folder, role, live):
     path = folder / (f"{role}-{post['message_id']}" + Path(post["name"]).suffix.lower())
     marker = folder / f"{role}-{post['message_id']}.ready"
     # Resolve the public username so a cold session can fetch the channel.
-    message = await client.get_messages(SOURCE, post["message_id"])
+    peer = post["chat_id"] if role == "subtitle" and post["chat_id"] > 0 else SOURCE
+    message = await client.get_messages(peer, post["message_id"])
     if message.empty:
         raise SourceChanged("Source unavailable. Review again.")
     if message.chat is None or message.chat.id != post["chat_id"] or message.id != post["message_id"]:
@@ -846,6 +851,8 @@ async def process_job(client, video, subtitle):
             folder.mkdir(parents=True, exist_ok=True)
             await ops.capacity(client, folder, video.get("file_size"))
             source = await download_post(client, video, folder, "video", live)
+            if subtitle["chat_id"] > 0 and subtitle["chat_id"] != video.get("approved_by"):
+                raise SourceChanged("Subtitle belongs to another account.")
             subs = await download_post(client, subtitle, folder, "subtitle", live)
             timing.mark("Source checks + downloads")
             live.stage("Checking subtitle timing")
@@ -1029,19 +1036,91 @@ async def pause_and_stop_channel_mux(client, uid, *, clear_reviews=True):
             range_reviews(client).pop(uid, None)
 
 
-async def answer_review(message, review, markup_for):
+async def with_catalog(client, review):
+    subtitle_catalog.start(client, SOURCE, channel_media)
     try:
-        updated = review.answer(review.prompt[1], message.text)
+        source = await client.get_chat(SOURCE)
+        if not review.private and source.id != review.channel:
+            raise ValueError("Source changed")
+        def expand():
+            rows = subtitle_catalog.snapshot(SOURCE, source.id)
+            status = f"{client.cb_index_status} · {len(rows)} subtitle posts"
+            return review.expanded(rows, direct_mux, load_title_aliases(SOURCE), status)
+        return await asyncio.to_thread(expand)
+    except Exception:
+        logger.exception("Could not load CB Files index")
+        return replace(review, catalog="Channel unavailable · showing cached and batch files")
+
+
+async def review_move(client, review, choice):
+    action = choice[0]
+    if action == "find":
+        expanded = await with_catalog(client, review)
+        return await asyncio.to_thread(expanded.find_missing)
+    if action == "subs" and not review.catalog:
+        review = await with_catalog(client, review)
+    return review.move(choice)
+
+
+async def attach_subtitle(client, message, review):
+    doc = getattr(message, "document", None)
+    if doc:
+        name = doc.file_name or ""
+        if (Path(name).suffix.lower().lstrip(".") not in SUBTITLE_EXTENSIONS
+                or not doc.file_unique_id or not 0 < (doc.file_size or 0) <= MAX_FILE_BYTES):
+            raise ValueError("Send a supported subtitle file.")
+        post = dict(name=name, subtitle=True, message_id=message.id, chat_id=message.chat.id,
+                    file_size=doc.file_size, file_unique_id=doc.file_unique_id,
+                    _id=f"{message.chat.id}:{message.id}")
+        if review.private:
+            post["item"] = (message, name, True)
+        sid = message.id if review.private else -message.id
+    else:
+        link = POST_LINK.fullmatch((message.text or "").strip())
+        if not link:
+            raise ValueError("Reply with a CB Files post link or subtitle file.")
+        try:
+            source = await client.get_chat(SOURCE)
+            if ((link[1] and int("-100" + link[1]) != source.id)
+                    or (not review.private and source.id != review.channel)):
+                raise ValueError
+            post = channel_media(await client.get_messages(SOURCE, int(link[2])))
+            if (not subtitle_catalog.eligible(post) or post["chat_id"] != source.id
+                    or post["message_id"] != int(link[2])):
+                raise ValueError
+        except Exception as exc:
+            raise ValueError("Cannot verify that CB Files subtitle. Check the link or send the file.") from exc
+        sid = -post["message_id"] if review.private else post["message_id"]
+    old = review.subtitles.get(sid)
+    if old and old.get("file_unique_id") != post["file_unique_id"]:
+        raise ValueError("Source changed. Review this batch again.")
+    updated = replace(review, subtitles={**review.subtitles, sid: post})
+    await asyncio.to_thread(lambda: updated.prepare(direct_mux, load_title_aliases(SOURCE)))
+    updated = updated.move(("check", 0, review.video, sid))
+    if message.from_user.id == int(Config.OWNER):
+        updated.alias = alias_for_pair(updated.videos[updated.video], post)
+    return updated
+
+
+async def answer_review(client, message, review, markup_for):
+    try:
+        kind = review.prompt[1]
+        if kind == "attach":
+            updated = await attach_subtitle(client, message, review)
+        else:
+            updated = review.answer(kind, message.text)
+            if kind == "global" or (kind == "search" and review.screen == "subs"):
+                updated = await with_catalog(client, updated)
     except ValueError as exc:
         await ask_input(message, review, review.prompt[1], str(exc))
         return None, None
-    text, markup = markup_for(updated)
+    text, markup = await asyncio.to_thread(markup_for, updated)
     sent = await paced_send(message.chat.id, message.reply_text, text,
                             parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
     return updated, sent.id
 
 
-@Client.on_message(filters.private & filters.text, group=-86)
+@Client.on_message(filters.private & (filters.text | filters.document) & ~filters.me, group=-86)
 async def review_input(client, message):
     await handle_review_input(client, message)
 
@@ -1049,20 +1128,32 @@ async def review_input(client, message):
 async def handle_review_input(client, message):
     reply = message.reply_to_message_id
     uid = message.chat.id
-    if not reply or not message.from_user or message.from_user.id != uid or message.text.startswith("/"):
+    if not message.from_user or message.from_user.id != uid or (message.text or "").startswith("/"):
         return
     from plugins.batch_subtitles import batches, private_markup
 
-    def pending(review):
-        return review and review.prompt and review.prompt[0] == reply
-
     batch = batches.get(uid)
     reviews = range_reviews(client)
+    if not reply:
+        doc = getattr(message, "document", None)
+        if not doc or Path(doc.file_name or "").suffix.lower() != ".srt":
+            return
+        current = batch.review if batch and not batch.direct and batch.stage == "pairing" else None
+        prompts = [r.prompt for r in (current, reviews.get(uid)) if r and len(r.prompt) == 3
+                   and r.prompt[1] == "attach" and r.prompt[2] >= time.monotonic()]
+        if len(prompts) != 1 or (batch and not current):
+            return
+        reply = prompts[0][0]
+
+    def pending(review):
+        return (review and review.prompt and review.prompt[0] == reply
+                and (message.text or review.prompt[1] == "attach"))
+
     if batch and not batch.direct and batch.stage == "pairing" and pending(batch.review):
         batch.stage = "editing"
         try:
             if await asyncio.to_thread(can_select_range, message.from_user) and batches.get(uid) is batch:
-                updated, control = await answer_review(message, batch.review, private_markup)
+                updated, control = await answer_review(client, message, batch.review, private_markup)
                 if updated:
                     batch.review, batch.control = updated, control
         finally:
@@ -1072,7 +1163,7 @@ async def handle_review_input(client, message):
         async with range_lock(client):
             review = reviews.get(uid)
             if pending(review) and await asyncio.to_thread(can_select_range, message.from_user):
-                updated, _ = await answer_review(message, review, review_message)
+                updated, _ = await answer_review(client, message, review, review_message)
                 if updated and reviews.get(uid) is review:
                     reviews[uid] = updated
     else:

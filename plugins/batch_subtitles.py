@@ -226,10 +226,16 @@ async def send_sample(client, status, pair, position):
 def fingerprint(item):
     msg, name, _ = item
     media = msg.video or msg.document
-    return [msg.id, name, media.file_unique_id, media.file_size]
+    fields = [msg.id, name, media.file_unique_id, media.file_size]
+    if item[2] and getattr(getattr(msg, "chat", None), "id", 0) < 0:
+        fields.append(msg.chat.id)
+    return fields
 
 
 async def refresh_item(client, uid, stored, subtitle):
+    if subtitle and len(stored) == 5:
+        msg = await client.get_messages("trymoviesgsllery", stored[0])
+        return checked_item(msg, stored[4], stored, True)
     msg = await client.get_messages(uid, stored[0])
     return checked_item(msg, uid, stored, subtitle)
 
@@ -244,6 +250,9 @@ def checked_item(msg, uid, stored, subtitle):
 
 
 async def refresh_pair(client, uid, video, subtitle):
+    if len(subtitle) == 5:
+        return (await retry_flood_wait("batch-download", refresh_item, client, uid, video, False),
+                await retry_flood_wait("batch-download", refresh_item, client, uid, subtitle, True))
     ids = [video[0], subtitle[0]]
     messages = await retry_flood_wait("batch-download", client.get_messages, uid, ids)
     by_id = {msg.id: msg for msg in messages if msg and not msg.empty}
@@ -584,7 +593,8 @@ def private_review(batch, automatic):
             blocked.append(f"Over 2 GB · {name[:180]}")
             continue
         target = subtitles if is_subtitle else videos
-        target[message.id] = {"name": display_filename(name), "item": item, "match_name": item_name(item)}
+        target[message.id] = {"file_unique_id": getattr(message.video or message.document, "file_unique_id", None),
+                              "name": display_filename(name), "item": item, "match_name": item_name(item)}
     for index, (episode, video, _) in enumerate(automatic):
         if video[0].id in videos:
             videos[video[0].id].update(order=index, label=episode)
@@ -595,6 +605,8 @@ def private_review(batch, automatic):
         # Returning to collection must not undo a confirmed correction.
         for vid in batch.review.manual:
             sid = batch.review.selected[vid]
+            if vid in videos and sid not in subtitles:
+                subtitles[sid] = batch.review.subtitles[sid]
             if vid in videos and sid in subtitles:
                 selected[vid] = sid
                 manual |= {vid}
@@ -631,11 +643,30 @@ async def start_private_review(batch, status):
 
 @Client.on_callback_query(filters.regex(r"^pbpair:[0-9a-f]{32}:[0-9]{1,2}$"), group=-2)
 async def private_pair_callback(client, callback):
-    await handle_private_pair(callback)
+    await handle_private_pair(callback, client)
     callback.stop_propagation()
 
 
-async def handle_private_pair(callback):
+async def resolve_pairs(client, ordered):
+    remote = {s["message_id"]: s for _, s in ordered if "item" not in s}
+    items = {}
+    ids = list(remote)
+    for start in range(0, len(ids), 100):
+        messages = await retry_flood_wait("batch-download", client.get_messages, "trymoviesgsllery",
+                                          ids[start:start + 100])
+        for msg in messages:
+            if not msg or msg.empty or msg.id not in remote:
+                raise ReviewRequired("Subtitle unavailable")
+            post = remote[msg.id]
+            stored = [msg.id, post["name"], post["file_unique_id"], post["file_size"], post["chat_id"]]
+            items[msg.id] = checked_item(msg, post["chat_id"], stored, True)
+    if items.keys() != remote.keys():
+        raise ReviewRequired("Incomplete subtitle lookup")
+    return [(v.get("label", v["name"][:100]), v["item"], s.get("item") or items[s["message_id"]])
+            for v, s in ordered]
+
+
+async def handle_private_pair(callback, client=None):
     account, status = callback.from_user, callback.message
     batch = batches.get(account.id)
     _, token, index = callback.data.split(":")
@@ -655,7 +686,7 @@ async def handle_private_pair(callback):
         await callback.answer()
         if batches.get(account.id) is not batch:
             return
-        if action in ("search", "jump"):
+        if action in ("search", "jump", "global", "attach"):
             await ask_input(status, batch.review, action)
             return
         if action == "cancel":
@@ -666,8 +697,13 @@ async def handle_private_pair(callback):
                                [("Review batch", "review"), ("Cancel batch", "cancel")])
         elif action == "approve":
             ordered = sorted(batch.review.pairs, key=lambda pair: pair[0].get("order", len(batch.files)))
-            batch.pairs = [(video.get("label", video["name"][:100]), video["item"], sub["item"])
-                           for video, sub in ordered]
+            try:
+                batch.pairs = await resolve_pairs(client, ordered)
+            except (RPCError, ReviewRequired, ValueError):
+                await status.reply_text("Could not verify a CB Files subtitle. Check access or change the pair.")
+                return
+            if batches.get(account.id) is not batch:
+                return
             if not await confirm_inferred_seasons(batch, status):
                 await batch_sample_prompt(batch, status)
         else:
@@ -675,10 +711,11 @@ async def handle_private_pair(callback):
                 if not await asyncio.to_thread(remember_pair, batch.review, choice, account.id):
                     await status.reply_text("Alias could not be saved. Use Confirm pair for this video only.")
                     return
-            updated = batch.review.move(choice)
+            from plugins.channel_mux import review_move
+            updated = await review_move(client, batch.review, choice)
             if action == "check" and account.id == int(Config.OWNER):
                 updated.alias = alias_for_pair(updated.videos[updated.video], updated.subtitles[updated.subtitle])
-            text, markup = private_markup(updated)
+            text, markup = await asyncio.to_thread(private_markup, updated)
             await status.edit_text(text, parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
             batch.review = updated
     finally:
@@ -747,6 +784,8 @@ async def batch_callback(client, callback, user):
             return
         await callback.answer()
         if batches.get(user_id) is batch and batch.stage == "collect":
+            from plugins.channel_mux import SOURCE, channel_media, subtitle_catalog
+            subtitle_catalog.start(client, SOURCE, channel_media)
             await start_private_review(batch, status)
     elif action == "confirm_season" and batch.stage == "confirm_season":
         batch.stage = "reviewing"
