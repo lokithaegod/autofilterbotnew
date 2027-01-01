@@ -54,13 +54,11 @@ func confirmPoster(bot *gotgbot.Bot, cb *gotgbot.CallbackQuery, admin bool) erro
 		_, err := cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Use your private admin preview.", ShowAlert: true})
 		return err
 	}
-	rows := m.ReplyMarkup.InlineKeyboard
-	token := posterToken(m.Caption)
-	if token == "" || len(rows) != 2 || len(rows[1]) != 1 || rows[1][0].CallbackData != posterPublishAction {
-		_, err := cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Preview unavailable. Please resend the poster."})
+	keyboard, valid := previewLinks(bot.Username, m)
+	if !valid {
+		_, err := cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: "Preview unavailable. Please resend the poster or list."})
 		return err
 	}
-	keyboard := posterKeyboard(bot.Username, token)
 	// Consume the button before posting. A repeated edit of the same markup
 	// fails, so even a second tap with stale callback data cannot repost.
 	_, _, err := bot.EditMessageReplyMarkup(&gotgbot.EditMessageReplyMarkupOpts{ChatId: m.Chat.Id, MessageId: m.MessageId, ReplyMarkup: keyboard})

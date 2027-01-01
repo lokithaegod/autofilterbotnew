@@ -84,5 +84,6 @@ func PrivateLastFile(bot *gotgbot.Bot, ctx *ext.Context) error {
  if _,ok:=m.ForwardOrigin.(gotgbot.MessageOriginChannel);ok && containsI64(_app.Admins,m.From.Id) {
   return AutoIndexLast(bot,ctx)
  }
+ if listCandidate(m,containsI64(_app.Admins,m.From.Id)) {return sendMovieList(bot,m)}
  return PrivateAutofilter(bot,ctx)
 }
