@@ -73,11 +73,16 @@ func withImportAccount(ctx context.Context, work func(context.Context, *telegram
 	if e != nil || appID <= 0 || session == "" || hash == "" {
 		return errors.New("account unavailable")
 	}
-	// Share the existing session lock and cancellation mechanism.
+	if ok, e := sharedImports.borrow(ctx, func(borrowed context.Context, c *telegram.Client, id int64) error {
+		return runImportWork(borrowed, c, id, work)
+	}); ok {
+		return e
+	}
+	// Short standalone imports still reserve the account when no transfer exists.
 	forwardBatch.Lock()
 	if forwardBatch.cancel != nil {
 		forwardBatch.Unlock()
-		return errors.New("account busy")
+		return errImportBusy
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	forwardBatch.cancel = cancel
@@ -85,6 +90,15 @@ func withImportAccount(ctx context.Context, work func(context.Context, *telegram
 	forwardBatch.copied = 0
 	forwardBatch.Unlock()
 	defer func() { cancel(); forwardBatch.Lock(); forwardBatch.cancel = nil; forwardBatch.Unlock() }()
+	check, stop := context.WithTimeout(ctx, 5*time.Second)
+	reserved, e := _app.DB.ImportAccountReserved(check, forwardJobKey(_app.Bot))
+	stop()
+	if e != nil {
+		return e
+	}
+	if reserved {
+		return errImportBusy
+	}
 	client, e := telegram.NewClient(telegram.ClientConfig{
 		AppID: int32(appID), AppHash: hash, StringSession: session, NoUpdates: true, NoPreconnect: true, MemorySession: true, LogLevel: telegram.LogError,
 		Cache: telegram.NewCache("", &telegram.CacheConfig{Memory: true, LogLevel: telegram.LogError}),
@@ -100,18 +114,7 @@ func withImportAccount(ctx context.Context, work func(context.Context, *telegram
 	if e != nil || owner == nil || owner.Bot || !containsI64(_app.Admins, owner.ID) {
 		return errors.New("account owner unavailable")
 	}
-	defer func() {
-		if wait, ok := accountFloodDelay(err); ok {
-			c, stop := context.WithTimeout(_app.Ctx, 5*time.Second)
-			defer stop()
-			_ = _app.DB.SaveAccountForwardWait(c, owner.ID, time.Now().Add(wait))
-		}
-	}()
-	importOwner.Store(owner.ID)
-	if work == nil {
-		return nil
-	}
-	return work(ctx, client, owner.ID)
+	return runImportWork(ctx, client, owner.ID, work)
 }
 func fetchImports(ctx context.Context, client *telegram.Client, ownerID, store int64, title, year, audio string) error {
 	until, e := _app.DB.AccountForwardWait(ctx, ownerID)
@@ -119,9 +122,9 @@ func fetchImports(ctx context.Context, client *telegram.Client, ownerID, store i
 		return e
 	}
 	if time.Now().Before(until) {
-		return errors.New("account waiting")
+		return errImportWait
 	}
-	dest, e := client.ResolveUsername(proSearchStore)
+	dest, e := laneCall(ctx, &telegramLane, func() (any, error) { return client.ResolveUsername(proSearchStore) })
 	if e != nil {
 		return e
 	}

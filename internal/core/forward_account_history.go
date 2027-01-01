@@ -14,6 +14,8 @@ import (
 	"github.com/amarnathcjd/gogram/telegram"
 )
 
+var errForwardPaused = errors.New("forwarding paused")
+
 const accountRequestTimeout = 25 * time.Second
 
 func accountRequest(ctx context.Context, client *telegram.Client, req interface{ CRC() uint32 }) (any, error) {
@@ -21,21 +23,33 @@ func accountRequest(ctx context.Context, client *telegram.Client, req interface{
 		if err := transferGate(ctx); err != nil {
 			return nil, err
 		}
-		if _, sending := req.(*telegram.MessagesForwardMessagesParams); sending {
-			forwardBatch.Lock()
-			if forwardBatch.stats.pause != nil {
+		response, err := laneCall(ctx, &telegramLane, func() (any, error) {
+			if _, sending := req.(*telegram.MessagesForwardMessagesParams); sending {
+				forwardBatch.Lock()
+				if forwardBatch.stats.pause != nil {
+					forwardBatch.Unlock()
+					return nil, errForwardPaused
+				}
+				err := jobAction(ctx, "send")
 				forwardBatch.Unlock()
-				continue
+				if err != nil {
+					return nil, err
+				}
 			}
-			err := jobAction(ctx, "send")
-			forwardBatch.Unlock()
-			if err != nil {
-				return nil, err
-			}
+			request, cancel := context.WithTimeout(ctx, accountRequestTimeout)
+			defer cancel()
+			return client.MakeRequestCtx(request, req)
+
+		})
+		if errors.Is(err, errForwardPaused) {
+			continue
 		}
-		request, cancel := context.WithTimeout(ctx, accountRequestTimeout)
-		response, err := client.MakeRequestCtx(request, req)
-		cancel()
+		if errors.Is(err, errImportWait) {
+			if e := waitForAccountForward(ctx, telegramLane.deadline(ctx), "Telegram FloodWait"); e != nil {
+				return nil, e
+			}
+			continue
+		}
 		delay, retry := accountFloodDelay(err)
 		wait, hasWait := ctx.Value(accountForwardWaitContextKey{}).(accountForwardWaitState)
 		if !retry || !hasWait {

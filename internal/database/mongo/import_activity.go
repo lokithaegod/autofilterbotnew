@@ -54,11 +54,45 @@ func (c *Client) EnsureImportActivity(ctx context.Context) error {
 	_, err := c.db.Collection(importActivity).Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(32 * 86400)})
 	return err
 }
-func (c *Client) ImportPending(ctx context.Context, now time.Time) (int64, error) {
-	return c.db.Collection(importQueue).CountDocuments(ctx, bson.M{"last": bson.M{"$gt": now.Add(-24 * time.Hour)}, "$or": bson.A{bson.M{"retry": bson.M{"$exists": false}}, bson.M{"retry": bson.M{"$lte": now}}}})
+func dueImports(since, now time.Time) bson.M {
+	return bson.M{"last": bson.M{"$gte": since, "$lte": now}, "$or": bson.A{
+		bson.M{"retry": bson.M{"$exists": false}}, bson.M{"retry": bson.M{"$lte": now}},
+		// Jobs blocked by the pre-sharing worker have no stage.
+		bson.M{"stage": bson.M{"$exists": false}, "failed": true, "finished": bson.M{"$lte": now.Add(-15 * time.Minute)}},
+	}}
 }
-func (c *Client) ImportFinished(ctx context.Context, id string, failed bool, now time.Time) error {
-	_, err := c.db.Collection(importQueue).UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": bson.M{"failed": failed, "finished": now}})
+func (c *Client) ImportPending(ctx context.Context, now time.Time) (int64, error) {
+	return c.db.Collection(importQueue).CountDocuments(ctx, dueImports(now.Add(-24*time.Hour), now))
+}
+
+type PendingImport struct {
+	RequestTitle `bson:",inline"`
+	Stage        string
+	Failed       bool
+	Retry        time.Time
+}
+
+func (c *Client) PendingImports(ctx context.Context, now time.Time, page int) ([]PendingImport, error) {
+	filter := dueImports(now.Add(-24*time.Hour), now)
+	filter["$or"] = append(filter["$or"].(bson.A), bson.M{"failed": true}, bson.M{"stage": bson.M{"$in": bson.A{"checking", "waiting"}}})
+	cur, e := c.db.Collection(importQueue).Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "retry", Value: 1}, {Key: "last", Value: 1}, {Key: "_id", Value: 1}}).SetSkip(int64(page)*10).SetLimit(11))
+	if e != nil {
+		return nil, e
+	}
+	defer cur.Close(ctx)
+	var out []PendingImport
+	e = cur.All(ctx, &out)
+	return out, e
+}
+func (c *Client) ImportFinished(ctx context.Context, id, stage string, now time.Time) error {
+	delay := 6 * time.Hour
+	switch stage {
+	case "waiting":
+		delay = time.Minute
+	case "failed":
+		delay = 15 * time.Minute
+	}
+	_, err := c.db.Collection(importQueue).UpdateOne(ctx, bson.M{"_id": id, "stage": "checking"}, bson.M{"$set": bson.M{"stage": stage, "retry": now.Add(delay), "failed": stage == "failed", "finished": now}})
 	return err
 }
 func (c *Client) RetryImports(ctx context.Context, start, end time.Time) (int64, error) {
@@ -95,4 +129,14 @@ func (c *Client) ImportCounts(ctx context.Context, since time.Time) (posted, req
 	}
 	events, err = c.db.Collection(importActivity).CountDocuments(ctx, bson.M{"at": bson.M{"$gte": since}})
 	return
+}
+
+// During a rolling deployment, wait for the previous forwarding owner to
+// release the account instead of opening another Telegram session.
+func (c *Client) ImportAccountReserved(ctx context.Context, key string) (bool, error) {
+	err := c.db.Collection(forwardJobs).FindOne(ctx, bson.M{"_id": key, "$or": bson.A{bson.M{"active": true}, bson.M{"until": bson.M{"$gt": time.Now()}}}}).Err()
+	if err == mongo.ErrNoDocuments {
+		return false, nil
+	}
+	return err == nil, err
 }

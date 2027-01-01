@@ -204,8 +204,8 @@ func (c *Client) QueueImport(ctx context.Context, q RequestTitle, now time.Time)
 }
 func (c *Client) ClaimImport(ctx context.Context, since, now time.Time, retry time.Duration) (RequestTitle, error) {
 	var q RequestTitle
-	filter := bson.M{"last": bson.M{"$gte": since, "$lte": now}, "$or": bson.A{bson.M{"retry": bson.M{"$exists": false}}, bson.M{"retry": bson.M{"$lte": now}}}}
-	err := c.db.Collection(importQueue).FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{"retry": now.Add(retry), "failed": false}}, options.FindOneAndUpdate().SetSort(bson.D{{Key: "last", Value: -1}, {Key: "_id", Value: 1}})).Decode(&q)
+	filter := dueImports(since, now)
+	err := c.db.Collection(importQueue).FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{"retry": now.Add(retry), "failed": false, "stage": "checking"}}, options.FindOneAndUpdate().SetSort(bson.D{{Key: "retry", Value: 1}, {Key: "last", Value: 1}, {Key: "_id", Value: 1}})).Decode(&q)
 	if err != nil {
 		return q, err
 	}
@@ -214,6 +214,9 @@ func (c *Client) ClaimImport(ctx context.Context, since, now time.Time, retry ti
 		return q, nil
 	}
 	if err == nil {
+		if e := c.ImportFinished(ctx, q.ID, "ignored", now); e != nil {
+			return q, e
+		}
 		return q, mongo.ErrNoDocuments
 	}
 	return q, err
@@ -228,5 +231,11 @@ func (c *Client) ReserveImport(ctx context.Context, doc int64) (bool, error) {
 // An unconfirmed reservation expires so a failed send can be retried.
 func (c *Client) ConfirmImport(ctx context.Context, doc int64) error {
 	_, err := c.db.Collection("ImportedDocuments").UpdateOne(ctx, bson.M{"_id": doc}, bson.M{"$unset": bson.M{"expires": ""}, "$set": bson.M{"posted": time.Now()}})
+	return err
+}
+
+// ReleaseRefusedImport only clears a temporary hold after a known non-send.
+func (c *Client) ReleaseRefusedImport(ctx context.Context, doc int64) error {
+	_, err := c.db.Collection("ImportedDocuments").DeleteOne(ctx, bson.M{"_id": doc, "posted": bson.M{"$exists": false}, "expires": bson.M{"$exists": true}})
 	return err
 }

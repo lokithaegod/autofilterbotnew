@@ -260,7 +260,7 @@ func (p *importPlan) fileKey(name string, size int64, tv bool) string {
 func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *telegram.InputPeerChannel, provider string) error {
 	tv := provider == tvProvider
 	setImportSource(provider)
-	source, err := c.ResolveUsername(provider)
+	source, err := laneCall(ctx, &telegramLane, func() (any, error) { return c.ResolveUsername(provider) })
 	if err != nil {
 		return err
 	}
@@ -273,7 +273,9 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 	if query == "" || ctx.Err() != nil {
 		return noProviderMatch
 	}
-	sent, err := c.SendMessage(peer, query, &telegram.SendOptions{Silent: true})
+	sent, err := laneCall(ctx, &telegramLane, func() (*telegram.NewMessage, error) {
+		return c.SendMessage(peer, query, &telegram.SendOptions{Silent: true})
+	})
 	if err != nil {
 		return err
 	}
@@ -286,7 +288,9 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, e := c.MessagesGetBotCallbackAnswer(&telegram.MessagesGetBotCallbackAnswerParams{Peer: peer, MsgID: menu, Data: data})
+		_, e := laneCall(ctx, &telegramLane, func() (*telegram.MessagesBotCallbackAnswer, error) {
+			return c.MessagesGetBotCallbackAnswer(&telegram.MessagesGetBotCallbackAnswerParams{Peer: peer, MsgID: menu, Data: data})
+		})
 		return e
 	}
 	attempts := 0
@@ -298,7 +302,9 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		if err = pauseImport(ctx, 3*time.Second); err != nil {
 			return err
 		}
-		messages, e := c.GetHistory(peer, &telegram.HistoryOption{Limit: 25, MinID: sent.ID})
+		messages, e := laneCall(ctx, &telegramLane, func() ([]telegram.NewMessage, error) {
+			return c.GetHistory(peer, &telegram.HistoryOption{Limit: 25, MinID: sent.ID})
+		})
 		if e != nil {
 			return e
 		}
@@ -351,21 +357,41 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 					return e
 				}
 			}
-			reserved, e := _app.DB.ReserveImport(ctx, m.Document().ID)
+			// The catalog can change while waiting for the provider.
+			if e = p.inventory(ctx); e != nil {
+				return e
+			}
+			if p.seen[k] || (!tv && p.seen["|"+movieSizeKey(m.File.Size)]) {
+				importDuplicate(k)
+				continue
+			}
+			reserved, attempted := false, false
+			result, e := laneCall(ctx, &telegramLane, func() (*telegram.NewMessage, error) {
+				var reserveErr error
+				reserved, reserveErr = _app.DB.ReserveImport(ctx, m.Document().ID)
+				if reserveErr != nil || !reserved {
+					return nil, reserveErr
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				attempted = true
+				return c.SendMedia(target, m.Document(), storeMediaOptions(m.File.Name, m.Message.Message))
+			})
 			if e != nil {
+				if _, refused := accountFloodDelay(e); reserved && (!attempted || refused) {
+					save, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					if _app.DB.ReleaseRefusedImport(save, m.Document().ID) != nil {
+						_app.Log.Warn("unable to release refused import hold")
+					}
+					done()
+				}
 				return e
 			}
 			p.seen[k] = true
 			if !reserved {
 				importDuplicate(k)
 				continue
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			result, e := c.SendMedia(target, m.Document(), storeMediaOptions(m.File.Name, m.Message.Message))
-			if e != nil {
-				return e
 			}
 			if result == nil || result.ID <= 0 {
 				return noProviderMatch
