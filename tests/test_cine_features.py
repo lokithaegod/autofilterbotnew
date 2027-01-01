@@ -641,3 +641,49 @@ class SubtitleRepairs(unittest.IsolatedAsyncioTestCase):
             posts = dict(videos)
             await channel.include_repairs(client,-100,posts,{})
             self.assertEqual(len(posts),2)
+
+
+class ReviewFeatures(unittest.IsolatedAsyncioTestCase):
+    def test_season_and_alias(self):
+        videos = {i:dict(name=f"Sacred.Games.S01E0{i}.720p.mkv") for i in range(1,7)}
+        subs = {10+i:dict(name=f"Alternate.S01E0{i}.Malayalam.srt") for i in range(1,7)}
+        subs[17] = dict(subs[14])
+        subs[15]["name"] = "Alternate.S02E05.srt"
+        subs[16]["name"] = "Alternate.S01E06.Extended.srt"
+        review = channel.Review(1,17,1,videos,subs,{3:11},{},[],screen="subs",video=1)
+        review.prepare(channel.direct_mux, {("series","alternate"):"sacred games"})
+        self.assertEqual(review.listing()[1], {11})
+        self.assertEqual(review.move(("filter_episode",0,0,0)).listing()[0], [11])
+        check = review.move(("check",0,1,11))
+        self.assertEqual(check.series_pairs(), {1:11,2:12})
+        confirm = check.move(("series_review",0,1,11))
+        self.assertEqual(confirm.selected, {3:11})
+        self.assertIn("Pair 2", confirm.render()[0])
+        result = confirm.move(("apply_series",0,1,11))
+        self.assertEqual(result.selected, {1:11,2:12,3:11})
+        self.assertEqual(result.manual, {1,2})
+        self.assertFalse(review.move(("check",0,1,12)).series_pairs())
+
+    async def test_reply_scoped_to_user_and_prompt(self):
+        client = NS()
+        msg = NS(chat=NS(id=7),from_user=NS(id=7),reply_to_message_id=42,
+                 text="Movie",reply_text=AsyncMock(),stop_propagation=MagicMock())
+        review = channel.Review(1,2,1,{1:dict(name="Movie")},{},{},{},[],screen="missing",prompt=(42,"search"))
+        reviews = channel.range_reviews(client)
+        reviews[7] = review
+        send = AsyncMock(return_value=NS(id=56))
+        with patch.dict(sys.modules,{"plugins.batch_subtitles":batch}), patch.dict(batch.batches,{},clear=True), \
+             patch.object(channel,"can_select_range",return_value=True),patch.object(channel,"paced_send",send):
+            msg.from_user.id = 8
+            await channel.handle_review_input(client,msg)
+            send.assert_not_awaited()
+            msg.from_user.id = 7
+            await channel.handle_review_input(client,msg)
+            self.assertEqual(reviews[7].query,"Movie")
+            await channel.handle_review_input(client,msg)
+            send.assert_awaited_once()
+            review.private = True
+            state = NS(stage="pairing",direct=False,review=review,control=40)
+            batch.batches[7] = state
+            await channel.handle_review_input(client,msg)
+            self.assertEqual((state.control,state.stage,state.review.prompt),(56,"pairing",()))

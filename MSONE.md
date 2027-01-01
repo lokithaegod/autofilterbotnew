@@ -62,3 +62,17 @@ Msone uses its own /msone stop and /msone resume commands.
 Send `/msone repair 728 760 777 782 788 803 805` in the owner's private chat. This requests only the named releases, up to ten at a time, without forwarding videos or moving the range checkpoint. The importer checks source ZIPs and direct Malayalam SRTs before using the existing add-on and browser paths. To supply a matching attachment yourself, reply to it with `/msone file 788`. A series SRT must identify its episode.
 
 Select the original CB Files range again. For a missing exact title and year or season and episode, the review can include a single confirmed SRT previously indexed by this importer in the same channel. It rechecks the live post and its content digest. Multiple records, missing posts, different cuts and changed bytes are left for review. Up to 32 MB of supplemental subtitle content is checked per review. Previously sent subtitles are indexed again on a successful subtitle retry. Existing approved jobs are unchanged. Check the review and approve before muxing.
+
+### Pairing review in /channelmux and /batchsubs
+
+Open Fix unmatched files or View matched files. Search video and Search subtitle
+take a reply to the latest prompt in your private chat. Enter part of a filename,
+a title, year or episode such as S01E05. Search applies within the current filter.
+Show all clears it and restores normal file order. Jump to page uses the current
+result list. Back to videos restores the previous video search and page.
+
+Stars highlight up to five suggestions, including saved title aliases. Confirm pair
+still selects a single subtitle manually. The owner can use Confirm & remember
+when an eligible title alias is available. Pair entire season previews unique
+matches with explicit season and episode numbers, leaving existing pairs alone.
+Review the results in View matched files before approving the batch.

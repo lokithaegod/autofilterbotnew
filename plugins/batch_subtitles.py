@@ -14,7 +14,8 @@ from pyromod.types import ListenerTypes
 
 from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
-from helpers.channel_review import Review
+from helpers import direct_mux
+from helpers.channel_review import Review, ask_input
 from helpers.direct_mux import matching_name, alias_for_pair, remember_pair, explain_miss
 from helpers.cine_speed import Timer
 from helpers.mux_integrity import MuxIntegrityError, verified_download
@@ -616,6 +617,9 @@ async def start_private_review(batch, status):
         if batches.get(status.chat.id) is not batch:
             return
         review = private_review(batch, automatic)
+        await asyncio.to_thread(lambda: review.prepare(direct_mux, load_title_aliases("trymoviesgsllery")))
+        if batches.get(status.chat.id) is not batch:
+            return
         review.reasons.update(reasons)
         text, markup = private_markup(review)
         prompt = await send_batch_reply(status, text, reply_markup=markup, parse_mode=enums.ParseMode.DISABLED)
@@ -650,6 +654,9 @@ async def handle_private_pair(callback):
     try:
         await callback.answer()
         if batches.get(account.id) is not batch:
+            return
+        if action in ("search", "jump"):
+            await ask_input(status, batch.review, action)
             return
         if action == "cancel":
             batches.pop(account.id)

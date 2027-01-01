@@ -17,7 +17,8 @@ from __init__ import SUBTITLE_EXTENSIONS, SUBTITLE_VIDEO_EXTENSIONS
 from config import Config
 from helpers.mux_integrity import MuxIntegrityError, check_video, verified_download
 from helpers.database import Database
-from helpers.channel_review import Review
+from helpers import direct_mux
+from helpers.channel_review import Review, ask_input
 from helpers.cine_speed import Timer
 from helpers.channel_progress import ChannelProgress, bar
 from helpers.destination import Duplicate, destination_lock, history
@@ -289,6 +290,7 @@ async def review_range(client, message, links, *, manual=False):
             manual_ids |= previous.manual
             combined = True
         review = Review(start, end, source.id, videos, subtitles, selected, reasons, blocked, manual_ids)
+        await asyncio.to_thread(lambda: review.prepare(direct_mux, load_title_aliases(SOURCE)))
         text, markup = review_message(review)
         inferred = [str(vid) for vid, sid in selected.items()
                     if any(assume_season_one(pair_name(post)) != pair_name(post)
@@ -424,8 +426,11 @@ async def handle_range_callback(client, query):
             return
         choice = review.actions[int(index)]
         action = choice[0]
+        if action in ("search", "jump"):
+            await ask_input(query.message, review, action)
+            return
         excluded = {}
-        if action not in ("cancel", "blocked", "home"):
+        if action in ("approve", "confirm", "remember", "apply_series"):
             try:
                 excluded = await review_exclusions(client, review.videos.values())
             except (FloodWait, MuxIntegrityError) as exc:
@@ -1022,3 +1027,54 @@ async def pause_and_stop_channel_mux(client, uid, *, clear_reviews=True):
     if clear_reviews:
         async with range_lock(client):
             range_reviews(client).pop(uid, None)
+
+
+async def answer_review(message, review, markup_for):
+    try:
+        updated = review.answer(review.prompt[1], message.text)
+    except ValueError as exc:
+        await ask_input(message, review, review.prompt[1], str(exc))
+        return None, None
+    text, markup = markup_for(updated)
+    sent = await paced_send(message.chat.id, message.reply_text, text,
+                            parse_mode=enums.ParseMode.DISABLED, reply_markup=markup)
+    return updated, sent.id
+
+
+@Client.on_message(filters.private & filters.text, group=-86)
+async def review_input(client, message):
+    await handle_review_input(client, message)
+
+
+async def handle_review_input(client, message):
+    reply = message.reply_to_message_id
+    uid = message.chat.id
+    if not reply or not message.from_user or message.from_user.id != uid or message.text.startswith("/"):
+        return
+    from plugins.batch_subtitles import batches, private_markup
+
+    def pending(review):
+        return review and review.prompt and review.prompt[0] == reply
+
+    batch = batches.get(uid)
+    reviews = range_reviews(client)
+    if batch and not batch.direct and batch.stage == "pairing" and pending(batch.review):
+        batch.stage = "editing"
+        try:
+            if await asyncio.to_thread(can_select_range, message.from_user) and batches.get(uid) is batch:
+                updated, control = await answer_review(message, batch.review, private_markup)
+                if updated:
+                    batch.review, batch.control = updated, control
+        finally:
+            if batch.stage == "editing":
+                batch.stage = "pairing"
+    elif pending(reviews.get(uid)):
+        async with range_lock(client):
+            review = reviews.get(uid)
+            if pending(review) and await asyncio.to_thread(can_select_range, message.from_user):
+                updated, _ = await answer_review(message, review, review_message)
+                if updated and reviews.get(uid) is review:
+                    reviews[uid] = updated
+    else:
+        return
+    message.stop_propagation()
