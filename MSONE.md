@@ -7,7 +7,7 @@ Use the CineBuddy owner's private chat. The existing Telegram user session needs
 - `/msone 491 491 manual` sends the SRT privately for manual posting. Videos still go to CB Files.
 - `/msone stop` finishes the current release and stops the range.
 
-File sizes are inclusive, 450,000,000 through 2,000,000,000 bytes regardless of resolution. Protected media are excluded. The collector requires the requested release label and one Msone language or genre page in the fresh reply. It waits for a quiet sample within a 60-second polling schedule per page. Late files may require repeating the command.
+Movies must be at least 50,000,000 bytes. Exclude 480p. For verified seasons, choose one video per identified episode across all pages, preferring 720p and otherwise 1080p. The earliest source post wins ties. Episodes have no minimum size, but require a positive file size. Both modes retain the inclusive 2,000,000,000 byte maximum. Protected media are excluded. The collector requires the requested release label and one Msone language or genre page in the fresh reply. It waits for a quiet sample within a 60-second polling schedule per page. Late files may require repeating the command.
 
 For the browser fallback the public page must confirm the release number and offer one recognizable same-site download. One UTF-8, UTF-16 or UTF-32 Malayalam SRT, direct or inside a ZIP, is accepted. Otherwise follow the private page link and upload manually. Timing and edition are not verified. This command does not start a mux or change existing channel automation.
 

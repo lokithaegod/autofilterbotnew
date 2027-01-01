@@ -13,7 +13,7 @@ SRT = "1\n00:00:01,000 --> 00:00:02,000\nമലയാളം\n".encode()
 
 
 def msg(mid, text="", size=0):
-    media = NS(file_name="[CC].Saw.I.2004.480p.mkv", file_size=size,
+    media = NS(file_name="[CC].Saw.I.2004.720p.mkv", file_size=size,
                file_unique_id=str(mid)) if size else None
     return NS(id=mid, text=text, caption="", document=media, video=None,
               outgoing=False, from_user=NS(id=7), has_protected_content=False)
@@ -22,7 +22,7 @@ def msg(mid, text="", size=0):
 class Msone(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.header = msg(2, "എംസോൺ റിലീസ് – 491\nSaw (2004)\n" + PAGE)
-        self.rows = [self.header, msg(3, size=449999999), msg(4, size=450000000),
+        self.rows = [self.header, msg(3, size=49999999), msg(4, size=50000000),
                      msg(5, size=2000000000), msg(6, size=2000000001)]
         spec = importlib.util.spec_from_file_location("ms", "plugins/msone_import.py")
         self.p = importlib.util.module_from_spec(spec)
@@ -288,7 +288,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             return sent
         self.reader.send_message.side_effect = send
         with patch.object(m.asyncio, "sleep", AsyncMock()):
-            self.assertEqual(await m.collect(self.reader, 7, 509), (page, {"3":3, "9":9, "12":12}))
+            self.assertEqual(await m.collect(self.reader, 7, 509), (page, {"3":3, "6":6, "9":9, "12":12}))
             self.assertEqual([c.args[1] for c in self.reader.send_message.await_args_list],list(pages))
             self.reader.send_message.reset_mock()
             await m.collect(self.reader, 7, 509, subtitles_only=True)
@@ -330,6 +330,8 @@ class Msone(unittest.IsolatedAsyncioTestCase):
                 web.assert_not_awaited()
             calls = p.deliver.await_args_list
             self.assertEqual(len(calls), videos+10)
+            if videos:
+                self.assertEqual(calls[0].args[-1], small.id)
             self.assertEqual([c.args[-1].name for c in calls[videos:]],
                              [f"game-of-thrones.S06E{n:02d}.Malayalam.srt" for n in range(1,11)])
             p.JOBS.update_one.assert_not_called()
@@ -616,8 +618,8 @@ class Msone(unittest.IsolatedAsyncioTestCase):
     async def test_sherlock_season_year_and_individual_srts(self):
         page = PAGE.replace("saw-2004", "sherlock-season-3-2014")
         self.rows = [msg(2,"Release 802\n"+page), msg(3,size=500000000),msg(4,size=500000000)]
-        self.rows[1].document.file_name = "Sherlock.2010.S03E01.mkv"
-        self.rows[2].document.file_name = "Sherlock.2010.S02E01.mkv"
+        self.rows[1].document.file_name = "Sherlock.2010.S03E01.720p.mkv"
+        self.rows[2].document.file_name = "Sherlock.2010.S02E01.720p.mkv"
         with patch.object(m.asyncio, "sleep", AsyncMock()):
             _, files = await m.collect(self.reader,7,802)
         self.assertEqual(files, {"3":3})
@@ -662,3 +664,34 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         await self.p.run(NS(history_reader=self.reader), message, ["series"])
         self.assertIn("Sacred Games S1 · 8 SRT",message.reply_text.await_args.args[0])
         self.p.JOBS.update_one.assert_not_called()
+
+    async def test_episode_quality_across_pages(self):
+        page = PAGE.replace("saw-2004", "westworld-season-1-2016")
+        def video(mid, ep, tag, size=1):
+            row = msg(mid, size=size)
+            row.document.file_name = f"Westworld.S01E{ep:02d}.{tag}.mkv"
+            return row
+        pages = {
+            "/789": [msg(2,"Release 789\n"+page), video(3,1,"1080p"), video(4,2,"1080P"),
+                     video(5,3,"480p",800000000), msg(6,"Next page: /789__page2")],
+            "/789__page2": [video(8,1,"720p"),video(9,1,"720p",900000000),
+                             video(10,2,"720p",2000000001), video(11,4,"1280x720"),
+                             video(12,5,"2160p"), video(13,2,"720p")],
+        }
+        pages["/789__page2"][-1].has_protected_content = True
+        async def send(peer, command, **kwargs):
+            rows = pages[command]
+            self.rows = [msg(rows[0].id-1)] + rows
+            return self.rows[0]
+        self.reader.send_message.side_effect = send
+        with patch.object(m.asyncio,"sleep",AsyncMock()):
+            _, files = await m.collect(self.reader,7,789)
+        self.assertEqual(list(files.values()), [8,4,11])
+        self.assertIn("E03, E05",files.issue)
+
+    def test_movie_minimum_and_480p(self):
+        self.rows[3].document.file_name = "Saw.2004.480P.mkv"
+        self.assertEqual(m.parse(self.rows,491)[1],{"4":4})
+        self.rows[2].document.file_name = "Saw.2004.mkv"
+        self.rows[2].document.height = 480
+        self.assertEqual(m.parse(self.rows,491)[1],{})

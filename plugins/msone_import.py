@@ -51,9 +51,10 @@ async def one(client, reader, peer, dest, number, auto):
     page, files = await msone.collect(reader, peer, number)
     issue = getattr(files, "issue", None)
     if not files:
-        issue = issue or "No eligible video (450 MB to 2 GB)."
         if msone_pack.season_info(page)[1] is None:
+            issue = issue or "No eligible movie (50 MB to 2 GB, excluding 480p)."
             return f"/{number} · {issue}\n{page}"
+        issue = issue or "No eligible 720p or 1080p episode up to 2 GB."
     timing.mark("Source lookup")
     # Overlap only HTTP work. Telegram ZIP reads and sends stay sequential.
     prepared = None
