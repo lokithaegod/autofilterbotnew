@@ -17,6 +17,7 @@ type posterClient struct {
 	failFirst    bool
 	edited       bool
 	preview      gotgbot.InlineKeyboardMarkup
+	expected     gotgbot.InlineKeyboardMarkup
 	destinations []int64
 }
 
@@ -49,7 +50,11 @@ func (c *posterClient) RequestWithContext(_ context.Context, _, method string, p
 			c.preview = params["reply_markup"].(gotgbot.InlineKeyboardMarkup)
 			return json.RawMessage(`{"message_id":12}`), nil
 		}
-		if params["from_chat_id"] != int64(42) || params["message_id"] != int64(12) || params["caption"] != nil || !reflect.DeepEqual(params["reply_markup"], posterKeyboard("AutofilterMGbot", "search_Test")) {
+		expected := c.expected
+		if len(expected.InlineKeyboard) == 0 {
+			expected = posterKeyboard("AutofilterMGbot", "search_Test")
+		}
+		if params["from_chat_id"] != int64(42) || params["message_id"] != int64(12) || params["caption"] != nil || !reflect.DeepEqual(params["reply_markup"], expected) {
 			c.t.Fatal(params)
 		}
 		if dest == -101 && c.failFirst {
@@ -115,5 +120,53 @@ func TestPosterTelegramUpdate(t *testing.T) {
 	cb.From.Id = 42
 	if err := confirmPoster(bot, cb, true); err != nil || !reflect.DeepEqual(c.destinations, []int64{-101, -102}) {
 		t.Fatalf("decoded %T destinations %v err %v", cb.Message, c.destinations, err)
+	}
+}
+
+func TestCheckedMovieList(t *testing.T) {
+	text := "Alias Rukmini ✅\nRed Flower 2026✅\nDeluxe 2026 ✅\nDharma.Yuddham.Arambam.2027✅\nPinnale malayalam ✅\nHello Kadhal 2026 ✅\nMilan 2026 ✅\nMayan Chapter 1 ✅"
+	keys, e := listKeyboard("AutofilterMGbot", text)
+	if e != nil || len(keys.InlineKeyboard) != 8 {
+		t.Fatal(e, keys)
+	}
+	for i, want := range []string{"Alias_Rukmini", "Red_Flower_2026", "Deluxe_2026", "Dharma_Yuddham_Arambam_2027", "Pinnale_malayalam", "Hello_Kadhal_2026", "Milan_2026", "Mayan_Chapter_1"} {
+		b := keys.InlineKeyboard[i][0]
+		if b.Style != "success" || b.Url != "https://t.me/AutofilterMGbot?start=search_"+want || b.CallbackData != "" {
+			t.Fatal(b)
+		}
+	}
+	c := &posterClient{t: t, expected: keys}
+	bot := &gotgbot.Bot{User: gotgbot.User{Id: 77, Username: "AutofilterMGbot"}, BotClient: c}
+	m := &gotgbot.Message{From: &gotgbot.User{Id: 42}, Chat: gotgbot.Chat{Id: 42, Type: "private"}, MessageId: 12, Text: text}
+	if !listCandidate(m, true) || listCandidate(m, false) {
+		t.Fatal("access")
+	}
+	if e := sendMovieList(bot, m); e != nil || len(c.preview.InlineKeyboard) != 9 || !reflect.DeepEqual(c.destinations, []int64{42}) {
+		t.Fatal(e, c.destinations)
+	}
+	m.From = &bot.User
+	m.ReplyMarkup = &c.preview
+	cb := &gotgbot.CallbackQuery{From: gotgbot.User{Id: 42}, Message: m, Data: posterPublishAction}
+	m.Text = "Other ✅"
+	if err := confirmPoster(bot, cb, true); err != nil || c.edited {
+		t.Fatal("changed preview")
+	}
+	m.Text = text
+	for range 2 {
+		if err := confirmPoster(bot, cb, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(c.destinations, []int64{42, -101, -102}) {
+		t.Fatal(c.destinations)
+	}
+	k, e := listKeyboard("bot", "New releases\nMilan 2026✅\nmilan.2026 ✅")
+	if e != nil || len(k.InlineKeyboard) != 1 {
+		t.Fatal(k, e)
+	}
+	for _, bad := range []string{"https://t.me/channel ✅", "✅", "Test ✅ Other ✅", strings.Repeat("x", 65) + "✅"} {
+		if _, e := listKeyboard("bot", bad); e == nil {
+			t.Fatal(bad)
+		}
 	}
 }
