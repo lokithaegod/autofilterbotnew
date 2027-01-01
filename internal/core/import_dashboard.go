@@ -140,7 +140,7 @@ func reportView(list []mongo.ImportEvent, end time.Time, page int) (string, gotg
 	return text.String(), gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-var importActions = regexp.MustCompile(`^imp\|(status|history|alertmute|alertstatus|pause|resume|mute|unmute|retry|list\|[0-9]{8}\|[0-9]{1,5}|retry\|[0-9]{8})$`)
+var importActions = regexp.MustCompile(`^imp\|(status|history|queue[0-9]{1,5}|alertmute|alertstatus|pause|resume|mute|unmute|retry|list\|[0-9]{8}\|[0-9]{1,5}|retry\|[0-9]{8})$`)
 
 func importDashboard(bot *gotgbot.Bot, u *ext.Context) error {
 	id := importOwner.Load()
@@ -197,6 +197,19 @@ func importDashboard(bot *gotgbot.Bot, u *ext.Context) error {
 	if cb != nil {
 		_, _ = cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: notice})
 	}
+	if strings.HasPrefix(action, "queue") {
+		n, _ := strconv.Atoi(strings.TrimPrefix(action, "queue"))
+		pending, e := _app.DB.PendingImports(ctx, now, n)
+		if e != nil {
+			return e
+		}
+		text, keys := queueView(pending, n, now)
+		_, _, e = bot.EditMessageText(text, &gotgbot.EditMessageTextOpts{ChatId: id, MessageId: cb.Message.GetMessageId(), ReplyMarkup: keys})
+		if e != nil && strings.Contains(e.Error(), "message is not modified") {
+			return nil
+		}
+		return e
+	}
 	if !history {
 		start, end = requestDay(now), now
 	}
@@ -219,6 +232,7 @@ func importDashboard(bot *gotgbot.Bot, u *ext.Context) error {
 		}
 		text, keys = statusView(list, s, pending, now)
 	}
+	keys.InlineKeyboard = append(keys.InlineKeyboard, []gotgbot.InlineKeyboardButton{impButton("⏳ Pending requests", "queue0")})
 	if cb != nil && action != "alertmute" && action != "alertstatus" {
 		_, _, err = bot.EditMessageText(text, &gotgbot.EditMessageTextOpts{ChatId: id, MessageId: cb.Message.GetMessageId(), ReplyMarkup: keys})
 		if err != nil && strings.Contains(err.Error(), "message is not modified") {
@@ -233,4 +247,36 @@ func importDashboard(bot *gotgbot.Bot, u *ext.Context) error {
 // Access stays restricted to the owner. Allow saving the delivered import message.
 func importMessageOptions(keys gotgbot.InlineKeyboardMarkup) *gotgbot.SendMessageOpts {
 	return &gotgbot.SendMessageOpts{ReplyMarkup: keys, ProtectContent: false}
+}
+
+func queueView(rows []mongo.PendingImport, page int, now time.Time) (string, gotgbot.InlineKeyboardMarkup) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "⏳ Pending requests · last 24 hours\nPage %d · IST\n", page+1)
+	if len(rows) == 0 {
+		b.WriteString("No pending requests on this page.")
+	}
+	for _, r := range rows[:min(len(rows), 10)] {
+		state := "Queued"
+		if r.Retry.After(now) {
+			switch {
+			case r.Stage == "checking":
+				state = "Checking"
+			case r.Failed:
+				state = "Retry after " + r.Retry.In(availabilityIST).Format("15:04")
+			case r.Stage == "waiting":
+				state = "Waiting for Telegram"
+			}
+		}
+		fmt.Fprintf(&b, "\n%s · %s", requestLabel(r.RequestTitle), state)
+	}
+	var nav []gotgbot.InlineKeyboardButton
+	add := func(name string, i int) { nav = append(nav, impButton(name, "queue"+strconv.Itoa(i))) }
+	if page > 0 {
+		add("‹ Back", page-1)
+	}
+	add("Refresh", page)
+	if len(rows) > 10 {
+		add("Next ›", page+1)
+	}
+	return b.String(), gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{nav, {impButton("History", "history"), impButton("Dashboard", "status")}}}
 }

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -45,7 +46,10 @@ func importDuplicate(key string) {
 	}
 }
 func runOutcome(posted, duplicates int, err error) string {
+	_, flood := accountFloodDelay(err)
 	switch {
+	case flood || errors.Is(err, errImportWait) || errors.Is(err, errImportBusy) || errors.Is(err, context.Canceled):
+		return "waiting"
 	case err != nil:
 		return "failed"
 	case posted > 0:
@@ -58,18 +62,20 @@ func runOutcome(posted, duplicates int, err error) string {
 }
 func finishImportRun(parent context.Context, id string, err error) {
 	currentImport.Lock()
+	posted := currentImport.posted
 	n := len(currentImport.skipped)
 	event := mongo.ImportEvent{At: time.Now(), Title: currentImport.title, Kind: runOutcome(currentImport.posted, n, err), Duplicates: n}
 	currentImport.title = ""
 	currentImport.source = ""
 	currentImport.skipped = nil
 	currentImport.Unlock()
-	ctx, stop := context.WithTimeout(parent, 5*time.Second)
+	ctx, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer stop()
-	if _app.DB.RecordImportEvent(ctx, event) != nil {
+	if event.Kind != "waiting" && _app.DB.RecordImportEvent(ctx, event) != nil {
 		_app.Log.Warn("import history write failed")
 	}
-	if _app.DB.ImportFinished(ctx, id, err != nil, event.At) != nil {
+	_app.Log.Info(fmt.Sprintf("import check result=%s posted=%d duplicates=%d", event.Kind, posted, n))
+	if _app.DB.ImportFinished(ctx, id, event.Kind, event.At) != nil {
 		_app.Log.Warn("import retry status unavailable")
 	}
 }

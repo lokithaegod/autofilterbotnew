@@ -99,8 +99,8 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 		if store != 0 {
 			cycle, stop := context.WithTimeout(ctx, 3*time.Minute)
 			settings, err := _app.DB.ImportSettings(cycle)
-			if err == nil && !settings.Paused {
-				q, claimErr := _app.DB.ClaimImport(cycle, now.Add(-24*time.Hour), now, 6*time.Hour)
+			if err == nil && !settings.Paused && !time.Now().Before(telegramLane.deadline(cycle)) {
+				q, claimErr := _app.DB.ClaimImport(cycle, now.Add(-24*time.Hour), now, 5*time.Minute)
 				err = claimErr
 				if err == nil {
 					startImportRun(requestLabel(q))

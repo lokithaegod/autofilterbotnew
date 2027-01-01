@@ -140,6 +140,9 @@ func runAccountForward(work context.Context, owner int64, target string, first, 
 	if err := reply(fmt.Sprintf("Checking saved progress and duplicates for source posts %d through %d.", start, last.MessageId)); err != nil {
 		return err
 	}
+	importOwner.Store(user.ID)
+	releaseImports := sharedImports.publish(work, client, user.ID)
+	defer releaseImports()
 	return accountCopyHistory(work, client, source, destination, start, int32(last.MessageId), owner, delay, reply)
 }
 
