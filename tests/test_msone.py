@@ -612,3 +612,53 @@ class Msone(unittest.IsolatedAsyncioTestCase):
             page, _ = await m.collect(self.reader, 7, 491, subtitles_only=True)
             self.assertEqual(page, PAGE)
             self.assertEqual([c.args[0] for c in sleep.await_args_list], [2, 3])
+
+    async def test_sherlock_season_year_and_individual_srts(self):
+        page = PAGE.replace("saw-2004", "sherlock-season-3-2014")
+        self.rows = [msg(2,"Release 802\n"+page), msg(3,size=500000000),msg(4,size=500000000)]
+        self.rows[1].document.file_name = "Sherlock.2010.S03E01.mkv"
+        self.rows[2].document.file_name = "Sherlock.2010.S02E01.mkv"
+        with patch.object(m.asyncio, "sleep", AsyncMock()):
+            _, files = await m.collect(self.reader,7,802)
+        self.assertEqual(files, {"3":3})
+        self.assertEqual(files.episodes, {1})
+        async def rows(path, key):
+            ep = int(path.split(":")[-1].split(".")[0])
+            self.assertEqual(path, f"/subtitles/series/tt1475582:3:{ep}.json")
+            return [{"id":f"tt1475582:3:{ep}-0","lang":"mal",
+                     "url":f"https://malayalamsubtitles.org/?wpdmdl=1&imdb_id=tt1475582&type=series&sig=x&season=3&episode={ep}"}]
+        with patch.object(m.addon,"rows",rows), patch.object(m.addon,"fetch",AsyncMock(
+                side_effect=[SRT+str(i).encode() for i in range(1,4)])):
+            pack = await m.download(page,802)
+        self.assertEqual([n for n,_ in pack.files], [f"sherlock.S03E0{i}.Malayalam.srt" for i in range(1,4)])
+        with self.assertRaises(m.addon.Unavailable):
+            await m.addon.series_id(page,802,{"tt1234567"},3)
+
+    async def test_westworld_missing_and_repeated(self):
+        page = PAGE.replace("saw-2004", "westworld-season-1-2016")
+        files = m.ReleaseFiles()
+        self.p.deliver = AsyncMock(return_value=True)
+        with patch.object(m.addon,"episode_file",AsyncMock(side_effect=[
+                SRT,SRT,m.addon.Unavailable("missing")]+[SRT+bytes([i+48]) for i in range(7)])) as fetch:
+            report = await self.p.send_subtitle(None,self.reader,-100,789,True,page,"/789",files)
+        fetch.assert_awaited_with("tt0475784",1,10)
+        self.assertIn("8 SRT uploaded",report)
+        self.assertIn("Missing SRT E02, E03",report)
+
+    async def test_later_season_confirm_year(self):
+        page = PAGE.replace("saw-2004","example-season-2-2016")
+        rows = [{"id":"tt1234567","type":"series","name":"Example","year":2014}]
+        meta = b'{"meta":{"id":"tt1234567","name":"Example","videos":[{"season":2,"released":"2016-01-02"}]}}'
+        with patch.object(m.addon,"rows",AsyncMock(return_value=rows)),patch.object(
+                m.addon,"fetch",AsyncMock(return_value=meta)):
+            self.assertEqual(await m.addon.series_id(page,780,(),2),"tt1234567")
+            with self.assertRaises(m.addon.Unavailable):
+                await m.addon.series_id(page.replace("2016","2017"),780,(),2)
+
+    async def test_series_report_read_only(self):
+        self.reader.get_chat.return_value = NS(id=-100)
+        self.p.ledger.count_documents.side_effect = [0,8,0,0]
+        message = AsyncMock()
+        await self.p.run(NS(history_reader=self.reader), message, ["series"])
+        self.assertIn("Sacred Games S1 · 8 SRT",message.reply_text.await_args.args[0])
+        self.p.JOBS.update_one.assert_not_called()

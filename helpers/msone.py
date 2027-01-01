@@ -73,6 +73,7 @@ class ReleaseFiles(dict):
         super().__init__()
         self.imdb_ids = set()
         self.archives = {}
+        self.episodes = set()
         self.issue = None
 
 
@@ -150,12 +151,22 @@ async def collect(reader, peer, number, *, subtitles_only=False, supplied_zip=Fa
             (page, batch), replies = await read_page(reader, peer, number, sent, page, subtitles_only=subtitles_only)
             if index == 1:
                 year = check_year(page, replies)
+                season = msone_pack.season_info(page)[1]
+                known = addon.known_series(page, number)
             for msg in replies:
                 media = msg.document or msg.video
-                if media and media.file_unique_id in batch:
-                    dates = FILE_YEAR.findall(media.file_name)
-                    if dates and int(dates[-1]) != year:
-                        batch.pop(media.file_unique_id)
+                if not media or msg.has_protected_content or not VIDEO.fullmatch(media.file_name or ""):
+                    continue
+                sid, ep = msone_pack.episode_key(media.file_name, season)
+                dates = FILE_YEAR.findall(media.file_name)
+                years = {year}
+                if known and ep and sid == season:
+                    years.add(known[1])
+                if (dates and int(dates[-1]) not in years) or (season and sid != season):
+                    batch.pop(media.file_unique_id, None)
+                    continue
+                if season and ep and 1 <= ep <= msone_pack.MAX_SRT:
+                    files.episodes.add(ep)
             files.archives.update(batch.archives)
             files.update(batch)
             files.imdb_ids.update(batch.imdb_ids)
@@ -349,17 +360,46 @@ async def release_download(tab, url, number):
         return subtitle(body, url)
 
 
-async def download(page, number, hints=()):
+async def series_download(page, number, season, hints, episodes):
+    ident = await addon.series_id(page, number, hints, season)
+    known = addon.known_series(page, number)
+    expected = set(range(1, known[2]+1)) if known else set(episodes)
+    title = msone_pack.season_info(page)[0]
+    items, seen, total = [], set(), 0
+    failure = "No verified season subtitles"
+    for ep in sorted(expected | {1}):
+        try:
+            raw = await addon.episode_file(ident, season, ep)
+            item = await asyncio.to_thread(subtitle, raw, page)
+            if isinstance(item, msone_pack.Pack):
+                if len(item.files) > 1:
+                    return item
+                name, item = item.files[0]
+                if msone_pack.episode_key(name, season) != (season, ep):
+                    raise Problem("Episode ZIP mismatch")
+            if ep not in expected or item in seen:
+                raise Problem("Unverified or repeated episode")
+            total += len(item)
+            if total > msone_pack.MAX_EXPANDED:
+                raise Problem("Season subtitles too large")
+            seen.add(item)
+            items.append((f"{title}.S{season:02d}E{ep:02d}.Malayalam.srt", item))
+        except (addon.Unavailable, Problem) as exc:
+            failure = str(exc)
+            if "HTTP 429" in failure or (not items and ep >= 3 and len(expected) > 10):
+                break
+    if not items:
+        raise Problem(failure)
+    return msone_pack.Pack(items, len(expected)-len(items))
+
+
+async def download(page, number, hints=(), episodes=()):
     if not PAGE.fullmatch(page) or not allowed(page):
         raise Problem("Unexpected release URL")
     try:
         _, season = msone_pack.season_info(page)
         if season is not None:
-            body = await addon.season_zip(page, season, hints)
-            pack = await asyncio.to_thread(subtitle, body, page)
-            if not isinstance(pack, msone_pack.Pack) or len(pack.files) < 2:
-                raise Problem("Add-on returned only one episode")
-            return pack
+            return await series_download(page, number, season, hints, episodes)
         return subtitle(await addon.download(page, number, hints), page)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, (addon.Unavailable, Problem)) else type(exc).__name__

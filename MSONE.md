@@ -36,7 +36,9 @@ The video collector accepts Msone genre and language pages. It follows only cons
 All Msone imports, including resume and subtitle-only runs, skip releases from 1990 or earlier, missing years and conflicting years. The release page slug and title years take priority, with a unique video filename year as fallback. Dated video files that conflict with the verified release year are excluded. Skipped releases advance the checkpoint in normal runs and are counted separately from errors. Existing posts are untouched.
 
 ## Series ZIPs
-A verified season can use one unprotected ZIP in the source reply. Otherwise the importer tries a series add-on lookup for episode 1 and accepts a multi-file ZIP, then falls back to the verified release page. A single direct episode response is insufficient. Availability and completeness depend on the source. No episode count is inferred from video quality variants.
+A verified season can use one unprotected ZIP in the source reply. Otherwise the importer checks the series add-on for a season ZIP or individually identified Malayalam episode files. A direct SRT must identify the season and episode through its label, ID or query parameters. When no verified files are found the importer tries the release page. For later seasons the premiere year can differ from the season year. An exact release number and URL mapping or matching episode metadata can resolve the series. Missing episode numbers are reported against the mapped season or observed source episodes. Coverage depends on the source.
+
+Use `/msone series` for recorded SRT counts for releases 733, 788, 789 and 802. These counts are per content digest and do not verify live channel contents. Use `/msone retry 789` or `/msone retry 802` separately to check videos and subtitles without changing the range checkpoint.
 
 The owner can also reply to their own matching season ZIP with `/msone zip 509` in private. This verifies the source release and year, then posts the supplied subtitles to CB Files without forwarding videos or changing the range checkpoint. The owner selects the correct archive. Use `/msone srt 509` for automatic retrieval.
 
