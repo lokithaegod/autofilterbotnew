@@ -1,6 +1,9 @@
 """Channel batch review. Only actions displayed on the current screen are valid."""
 from dataclasses import dataclass, field, replace
 from uuid import uuid4
+import re
+import unicodedata
+from difflib import SequenceMatcher
 
 from helpers.output_name import clean_site_tag
 
@@ -10,6 +13,59 @@ PAGE = 6
 def label(post):
     name = " ".join(clean_site_tag(post["name"]).split())
     return name if len(name) <= 45 else name[:30] + "…" + name[-12:]
+
+
+def words(text):
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = re.sub(r"s0*(\d+)[ ._-]*e0*(\d+)", r"s\1e\2", text)
+    return " ".join("".join(c if c.isalnum() or unicodedata.category(c).startswith("M")
+                            else " " for c in text).split())
+
+
+@dataclass(frozen=True)
+class Info:
+    title: str = ""
+    marker: str = ""
+    year: str = ""
+    cut: frozenset = frozenset()
+    source: str = ""
+    explicit: bool = False
+
+    @property
+    def series(self):
+        return self.marker.startswith("s")
+
+    @property
+    def season(self):
+        return self.marker.partition("e")[0] if self.series else ""
+
+
+def metadata(post, subtitle, mux, aliases):
+    name = mux.pair_name(post)
+    key = mux.apply_title_alias(mux.batch_media_key(name, subtitle), aliases, name)
+    title, _, marker = (key or "").rpartition(":")
+    year = marker if marker.isdigit() else mux.episode_year(name) or ""
+    tag = re.search(r"(?i)blu[ ._-]?ray|br[ ._-]?rip|web[ ._-]?(?:dl|rip)|hdtv|dvdrip", name)
+    source = words(tag[0]).replace(" ", "") if tag else ""
+    return Info(title, marker, year, frozenset(mux.release_cut(name)), source,
+                bool(mux.EPISODE.search(mux.pairing_name(name))))
+
+
+def score(video, sub):
+    if not video.title or not sub.title or video.series != sub.series:
+        return 0
+    if video.series and video.marker != sub.marker:
+        return 0
+    if video.year and sub.year and video.year != sub.year:
+        return 0
+    if video.cut != sub.cut:
+        return 0
+    similarity = SequenceMatcher(None, video.title[:160], sub.title[:160]).ratio()
+    if similarity < .68:
+        return 0
+    return (round(100 * similarity) + 40 * (video.title == sub.title)
+            + 20 * bool(video.year and video.year == sub.year)
+            + 10 * bool(video.source and video.source == sub.source) + int(video.series))
 
 
 @dataclass
@@ -32,6 +88,87 @@ class Review:
     private: bool = False
     alias: tuple | None = None
 
+    info: dict = field(default_factory=dict)
+    query: str = ""
+    mode: str = "all"
+    origin: tuple = ()
+    prompt: tuple = ()
+
+    def prepare(self, mux, aliases):
+        self.info = {(sub, i): metadata(post, sub, mux, aliases)
+                     for sub, posts in ((False, self.videos), (True, self.subtitles))
+                     for i, post in posts.items()}
+
+    def listing(self):
+        if self.screen == "blocked":
+            return self.blocked, set()
+        subs = self.screen == "subs"
+        posts = self.subtitles if subs else self.videos
+        used = set(self.selected.values()) if subs else set(self.selected)
+        video = self.info.get((False, self.video), Info())
+        terms = words(self.query).split()
+        result, scores = [], {}
+        for i in sorted(posts):
+            if self.screen == "missing" and i in used or self.screen == "matched" and i not in used:
+                continue
+            info = self.info.get((subs, i), Info())
+            if self.mode == "unused" and i in used:
+                continue
+            if self.mode == "movies" and info.series or self.mode == "series" and not info.series:
+                continue
+            if self.mode == "title" and (not video.title or video.title != info.title):
+                continue
+            if self.mode == "year" and (not video.year or video.year != info.year):
+                continue
+            if self.mode == "episode" and (not video.series or video.marker != info.marker):
+                continue
+            if terms:
+                text = words(" ".join((posts[i]["name"], posts[i].get("match_name") or "",
+                                       info.title, info.marker)))
+                if not all(t in text.split() if re.fullmatch(r"s\d+e\d+", t) else t in text for t in terms):
+                    continue
+            result.append(i)
+            if subs and self.mode != "plain":
+                scores[i] = score(video, info)
+        top = sorted((i for i in result if scores.get(i)), key=lambda i: -scores[i])[:5]
+        return top + [i for i in result if i not in top], set(top)
+
+    def series_pairs(self):
+        left = self.info.get((False, self.video), Info())
+        right = self.info.get((True, self.subtitle), Info())
+        if (not left.series or left.marker != right.marker or not left.explicit or not right.explicit
+                or left.cut != right.cut or (left.year and right.year and left.year != right.year)):
+            return {}
+        by_episode = {}
+        for sid in self.subtitles:
+            sub = self.info[True, sid]
+            if (sub.explicit and sub.title == right.title and sub.season == right.season
+                    and sub.year == right.year and sub.cut == right.cut):
+                by_episode.setdefault(sub.marker, []).append(sid)
+        out = {}
+        for vid in sorted(self.videos):
+            v = self.info[False, vid]
+            if (vid in self.selected or not v.explicit or v.title != left.title
+                    or v.season != left.season or v.cut != left.cut or v.year != left.year):
+                continue
+            matches = by_episode.get(v.marker, ())
+            if len(matches) == 1:
+                out[vid] = matches[0]
+        if self.selected.get(self.video, out.get(self.video)) != self.subtitle:
+            return {}
+        return out
+
+    def answer(self, kind, value):
+        value = " ".join(value.split())
+        if kind == "search":
+            if not words(value) or len(value) > 100:
+                raise ValueError("Enter a title, year or episode in up to 100 characters.")
+            return replace(self, query=value, page=0, prompt=(), token=uuid4().hex, actions=[])
+        pages = max(1, (len(self.listing()[0])+PAGE-1)//PAGE)
+        if not re.fullmatch("[0-9]{1,6}", value) or not 1 <= int(value) <= pages:
+            raise ValueError(f"Enter a page from 1 to {pages}.")
+        return replace(self, page=int(value)-1, prompt=(), token=uuid4().hex, actions=[])
+
     @property
     def pairs(self):
         return [(self.videos[v], self.subtitles[self.selected[v]]) for v in sorted(self.selected)]
@@ -39,10 +176,25 @@ class Review:
     def move(self, action):
         screen, page, video, subtitle = action
         options = dict(screen=screen, page=page, video=video, subtitle=subtitle,
-                       token=uuid4().hex, actions=[], alias=None)
+                       token=uuid4().hex, actions=[], alias=None, prompt=())
+        if screen.startswith("filter_"):
+            mode = screen[7:]
+            options.update(screen=self.screen, video=self.video, mode=mode,
+                           query="" if mode == "plain" else self.query)
+        elif screen == "subs" and self.screen in ("missing", "matched"):
+            options.update(origin=(self.screen, self.page, self.mode, self.query), mode="all", query="")
+        elif screen == "return":
+            previous, pos, mode, query = self.origin
+            options.update(screen=previous, page=pos, mode=mode, query=query, origin=())
+        elif screen == "home":
+            options.update(query="", mode="all", origin=())
+        elif screen == "apply_series":
+            pairs = self.series_pairs()
+            options.update(screen="home", selected={**self.selected, **pairs},
+                           manual=self.manual.union(pairs), query="", mode="all", origin=())
         if screen in ("confirm", "remember"):
             options.update(screen="home", selected={**self.selected, video: subtitle},
-                           manual=self.manual | {video})
+                           manual=self.manual | {video}, query="", mode="all", origin=())
         return replace(self, **options)
 
     def render(self):
@@ -79,12 +231,26 @@ class Review:
             if self.private:
                 rows.append([button("➕ Add more files", "collect")])
             rows.append([button("Cancel batch" if self.private else "Cancel review", "cancel")])
+        elif self.screen == "series_review":
+            pairs = self.series_pairs()
+            lines.append(f"Pair {len(pairs)} unmatched videos in this season? Existing pairs stay unchanged.")
+            lines.append("Only unique episode matches are included. Verify timing before approval.")
+            for vid, sid in list(pairs.items())[:8]:
+                lines.append(f"{label(self.videos[vid])} → {label(self.subtitles[sid])}")
+            if len(pairs) > 8:
+                lines.append(f"+ {len(pairs)-8} more. Check View matched files before approval.")
+            if pairs:
+                rows.append([button(f"✅ Pair {len(pairs)} videos", "apply_series", 0, self.video, self.subtitle)])
+            rows.append([button("‹ Back to pair", "check", self.page, self.video, self.subtitle)])
         elif self.screen == "check":
             v, sub = self.videos[self.video], self.subtitles[self.subtitle]
             lines.extend(["🎬 " + v["name"][:500], "📝 " + sub["name"][:500],
                           "", "Manual pairing overrides automatic matching. Check the title, year, episode and edition. Timing may differ.",
                           "This changes only this video. Nothing is queued until batch approval."])
             rows.append([button("✅ Confirm pair", "confirm", 0, self.video, self.subtitle)])
+            pairs = self.series_pairs()
+            if pairs and (len(pairs) > 1 or self.video in self.selected):
+                rows.append([button("⚡ Pair entire season", "series_review", self.page, self.video, self.subtitle)])
             if self.alias:
                 scope, alias, title = self.alias
                 lines.append(f"Remember now for future batches ({scope}): {alias} → {title}")
@@ -92,18 +258,25 @@ class Review:
             rows.append([button("‹ Choose another subtitle", "subs", self.page, self.video)])
             rows.append([button("Back to batch", "home")])
         else:
+            items, top = self.listing()
             if self.screen == "subs":
-                items = sorted(self.subtitles)
                 lines.extend(["🎬 " + self.videos[self.video]["name"][:250], "Choose a subtitle."])
-                if not items:
+                if not self.subtitles:
                     lines.append("Back to batch → Add more files to send subtitles." if self.private else
                                  "No usable subtitles. Select a range that includes the subtitle posts.")
             elif self.screen == "blocked":
-                items = self.blocked
                 lines.append("Skipped files")
             else:
-                items = missing if self.screen == "missing" else sorted(self.selected)
                 lines.append("Choose a video to set or change its subtitle.")
+            if self.screen != "blocked":
+                if self.query:
+                    lines.append(f"Search · {self.query}")
+                if self.mode not in ("all", "plain"):
+                    lines.append(f"Filter · {self.mode}")
+                if top:
+                    lines.append("⭐ Suggested matches · check timing")
+                if not items:
+                    lines.append("No results. Try Show all.")
             offset = self.page * PAGE
             for number, item in enumerate(items[offset:offset + PAGE], 1):
                 if self.screen == "blocked":
@@ -111,8 +284,9 @@ class Review:
                     continue
                 if self.screen == "subs":
                     post = self.subtitles[item]
-                    lines.append(f"{number}. {post['name'][:200]}")
-                    rows.append([button(f"{number}. {label(post)}", "check", self.page, self.video, item)])
+                    star = "⭐ " if item in top else ""
+                    lines.append(f"{number}. {star}{post['name'][:200]}")
+                    rows.append([button(f"{number}. {star}{label(post)}", "check", self.page, self.video, item)])
                 else:
                     post = self.videos[item]
                     detail = self.reasons.get(item, "No automatic match")
@@ -126,13 +300,39 @@ class Review:
                             detail += "\nCaption · " + source["match_name"][:85]
                     lines.append(f"{number}. {post['name'][:155]}\n{detail[:160]}")
                     rows.append([button(f"{number}. {label(post)}", "subs", 0, item)])
+            if self.screen != "blocked":
+                target = "subtitle" if self.screen == "subs" else "video"
+                rows.append([button(f"🔍 Search {target}", "search"), button("Show all", "filter_plain")])
+                if self.screen == "subs":
+                    rows.append([button("Same title", "filter_title"), button("Same year", "filter_year"),
+                                 button("Same episode", "filter_episode")])
+                filters = [button("Movies", "filter_movies"), button("Series", "filter_series")]
+                if self.screen == "subs":
+                    filters.append(button("Unpaired", "filter_unused"))
+                rows.append(filters)
             nav = []
+            last = (len(items)-1)//PAGE
             if offset:
+                nav.append(button("« First", self.screen, 0, self.video))
                 nav.append(button("‹ Previous", self.screen, self.page - 1, self.video))
             if offset + PAGE < len(items):
                 nav.append(button("Next ›", self.screen, self.page + 1, self.video))
+                nav.append(button("Last »", self.screen, last, self.video))
             if nav:
                 lines.append(f"Page {self.page + 1} of {(len(items) + PAGE - 1) // PAGE}")
                 rows.append(nav)
+                rows.append([button("🔢 Jump to page", "jump")])
+            if self.screen == "subs" and self.origin:
+                rows.append([button("‹ Back to videos", "return")])
             rows.append([button("Back to batch", "home")])
         return "\n".join(clean_site_tag(line) for line in lines), rows
+
+
+async def ask_input(message, review, kind, error=""):
+    from pyrogram.types import ForceReply
+    from helpers.telegram_flood import paced_send
+    target = "subtitle" if review.screen == "subs" else "video"
+    hint = ("Reply with the page number." if kind == "jump" else
+            f"Search {target} · Reply with a title, year or episode (e.g. S01E05).")
+    sent = await paced_send(message.chat.id, message.reply_text, error or hint, reply_markup=ForceReply())
+    review.prompt = (sent.id, kind)
