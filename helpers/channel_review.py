@@ -2,8 +2,10 @@
 from dataclasses import dataclass, field, replace
 from uuid import uuid4
 import re
+import time
 import unicodedata
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from helpers.output_name import clean_site_tag
 
@@ -51,6 +53,44 @@ def metadata(post, subtitle, mux, aliases):
                 bool(mux.EPISODE.search(mux.pairing_name(name))))
 
 
+@lru_cache(maxsize=16384)
+def titles(title):
+    return frozenset(t.strip() for t in re.split(r"\b(?:aka|a k a)\b", title) if t.strip())
+
+
+def same_title(left, right):
+    return bool(titles(left.title) & titles(right.title))
+
+
+@lru_cache(maxsize=32768)
+def likeness(a, b):
+    if a == b:
+        return 1
+    if not a or not b or min(len(a), len(b)) < .6 * max(len(a), len(b)):
+        return 0
+    if re.findall(r"\d+", a) != re.findall(r"\d+", b):
+        return 0
+    return SequenceMatcher(None, a[:160], b[:160]).ratio()
+
+
+def query_rank(terms, text):
+    tokens = text.split()
+    rank = 0
+    for term in terms:
+        if term in tokens:
+            continue
+        if re.fullmatch(r"s\d+e\d+|(?:19|20)\d{2}", term):
+            return None
+        if term in text:
+            rank += 1
+        elif len(term) >= 4 and any(likeness(term, t) >= (.75 if len(term) == 4 else .8)
+                                    for t in tokens if len(t) >= 4):
+            rank += 2
+        else:
+            return None
+    return rank
+
+
 def score(video, sub):
     if not video.title or not sub.title or video.series != sub.series:
         return 0
@@ -60,10 +100,11 @@ def score(video, sub):
         return 0
     if video.cut != sub.cut:
         return 0
-    similarity = SequenceMatcher(None, video.title[:160], sub.title[:160]).ratio()
+    similarity = max((likeness(a, b) for a in titles(video.title)
+                      for b in titles(sub.title)), default=0)
     if similarity < .68:
         return 0
-    return (round(100 * similarity) + 40 * (video.title == sub.title)
+    return (round(100 * similarity) + 40 * same_title(video, sub)
             + 20 * bool(video.year and video.year == sub.year)
             + 10 * bool(video.source and video.source == sub.source) + int(video.series))
 
@@ -93,11 +134,53 @@ class Review:
     mode: str = "all"
     origin: tuple = ()
     prompt: tuple = ()
+    catalog: str = ""
+    found: frozenset = frozenset()
+    search_text: dict = field(default_factory=dict)
+
+    def expanded(self, records, mux, aliases, status):
+        # Private and channel message numbers can overlap. Keep imported IDs separate.
+        subs, info, texts = self.subtitles.copy(), self.info.copy(), self.search_text.copy()
+        known = {p.get("file_unique_id") for p in subs.values()}
+        for post in records:
+            if post.get("file_unique_id") and post["file_unique_id"] in known:
+                continue
+            sid = -post["message_id"] if self.private else post["message_id"]
+            if sid in subs:
+                continue
+            subs[sid] = post
+            info[True, sid] = metadata(post, True, mux, aliases)
+            texts[True, sid] = self.index_text(post, info[True, sid])
+            known.add(post.get("file_unique_id"))
+        return replace(self, subtitles=subs, info=info, search_text=texts,
+                       catalog=status, token=uuid4().hex, prompt=(), actions=[])
+
+    @staticmethod
+    def index_text(post, info):
+        return words(" ".join((post["name"], post.get("match_name") or "", info.title, info.marker)))
+
+    def find_missing(self):
+        groups = {}
+        for sid in self.subtitles:
+            sub = self.info[True, sid]
+            groups.setdefault(sub.marker if sub.series else sub.year, set()).add(sub)
+        found = set()
+        for vid in self.videos.keys() - self.selected.keys():
+            v = self.info[False, vid]
+            keys = [v.marker] if v.series else ([v.year, ""] if v.year else list(groups))
+            if any(score(v, sub) for k in keys for sub in groups.get(k, ())):
+                found.add(vid)
+        return replace(self.move(("missing", 0, 0, 0)), found=frozenset(found),
+                       mode="suggested", query="")
 
     def prepare(self, mux, aliases):
         self.info = {(sub, i): metadata(post, sub, mux, aliases)
                      for sub, posts in ((False, self.videos), (True, self.subtitles))
                      for i, post in posts.items()}
+
+        self.search_text = {(sub, i): self.index_text(post, self.info[sub, i])
+                            for sub, posts in ((False, self.videos), (True, self.subtitles))
+                            for i, post in posts.items()}
 
     def listing(self):
         if self.screen == "blocked":
@@ -107,30 +190,40 @@ class Review:
         used = set(self.selected.values()) if subs else set(self.selected)
         video = self.info.get((False, self.video), Info())
         terms = words(self.query).split()
-        result, scores = [], {}
+        result, scores, ranks = [], {}, {}
         for i in sorted(posts):
             if self.screen == "missing" and i in used or self.screen == "matched" and i not in used:
                 continue
             info = self.info.get((subs, i), Info())
+            if self.mode == "suggested" and i not in self.found:
+                continue
             if self.mode == "unused" and i in used:
                 continue
             if self.mode == "movies" and info.series or self.mode == "series" and not info.series:
                 continue
-            if self.mode == "title" and (not video.title or video.title != info.title):
+            if self.mode == "title" and not same_title(video, info):
                 continue
             if self.mode == "year" and (not video.year or video.year != info.year):
                 continue
             if self.mode == "episode" and (not video.series or video.marker != info.marker):
                 continue
             if terms:
-                text = words(" ".join((posts[i]["name"], posts[i].get("match_name") or "",
-                                       info.title, info.marker)))
-                if not all(t in text.split() if re.fullmatch(r"s\d+e\d+", t) else t in text for t in terms):
+                text = self.search_text.get((subs, i)) or self.index_text(posts[i], info)
+                if subs and same_title(video, info):
+                    text += " " + words(video.title)
+                rank = query_rank(terms, text)
+                if rank is None:
                     continue
+                ranks[i] = rank
             result.append(i)
             if subs and self.mode != "plain":
                 scores[i] = score(video, info)
-        top = sorted((i for i in result if scores.get(i)), key=lambda i: -scores[i])[:5]
+        if terms:
+            result.sort(key=ranks.get)
+        best_rank = min(ranks.values(), default=0)
+        top = sorted((i for i in result if scores.get(i) and ranks.get(i, 0) == best_rank), key=lambda i: (ranks.get(i, 0), -scores[i]))[:5]
+        if self.mode == "best":
+            return top, set(top)
         return top + [i for i in result if i not in top], set(top)
 
     def series_pairs(self):
@@ -160,10 +253,10 @@ class Review:
 
     def answer(self, kind, value):
         value = " ".join(value.split())
-        if kind == "search":
+        if kind in ("global", "search"):
             if not words(value) or len(value) > 100:
                 raise ValueError("Enter a title, year or episode in up to 100 characters.")
-            return replace(self, query=value, page=0, prompt=(), token=uuid4().hex, actions=[])
+            return replace(self, query=value, mode="all" if kind == "global" else self.mode, page=0, prompt=(), token=uuid4().hex, actions=[])
         pages = max(1, (len(self.listing()[0])+PAGE-1)//PAGE)
         if not re.fullmatch("[0-9]{1,6}", value) or not 1 <= int(value) <= pages:
             raise ValueError(f"Enter a page from 1 to {pages}.")
@@ -197,6 +290,13 @@ class Review:
                            manual=self.manual | {video}, query="", mode="all", origin=())
         return replace(self, **options)
 
+    def warning(self, sid):
+        v = self.info.get((False, self.video), Info())
+        s = self.info.get((True, sid), Info())
+        if v.source and s.source and v.source != s.source:
+            return f"⚠ {v.source.upper()} / {s.source.upper()} · Verify timing"
+        return ""
+
     def render(self):
         rows = []
         self.actions.clear()
@@ -213,12 +313,15 @@ class Review:
         lines = [f"🎬 CineBuddy · {heading}",
                  f"Videos {len(self.videos) + len(self.blocked)} · Subtitles {len(self.subtitles)}",
                  f"Matched {matched} · Unmatched {len(missing)} · Skipped {len(self.blocked)}", ""]
+        if self.catalog:
+            lines.append(self.catalog)
         if self.screen == "home":
             if self.manual:
                 lines.append(f"Manual pairs included · {len(self.manual)}")
             if missing:
                 lines.append("Fix unmatched files or approve only the matched videos.")
                 rows.append([button(f"🔧 Fix unmatched files ({len(missing)})", "missing")])
+                rows.append([button("🔎 Find all missing", "find")])
             if matched:
                 rows.append([button(f"📋 View matched files ({matched})", "matched")])
             if self.blocked:
@@ -247,6 +350,9 @@ class Review:
             lines.extend(["🎬 " + v["name"][:500], "📝 " + sub["name"][:500],
                           "", "Manual pairing overrides automatic matching. Check the title, year, episode and edition. Timing may differ.",
                           "This changes only this video. Nothing is queued until batch approval."])
+            warning = self.warning(self.subtitle)
+            if warning:
+                lines.append(warning)
             rows.append([button("✅ Confirm pair", "confirm", 0, self.video, self.subtitle)])
             pairs = self.series_pairs()
             if pairs and (len(pairs) > 1 or self.video in self.selected):
@@ -269,6 +375,8 @@ class Review:
             else:
                 lines.append("Choose a video to set or change its subtitle.")
             if self.screen != "blocked":
+                if self.mode == "suggested":
+                    lines.append(f"Suggestions for {len(items)} unmatched videos. Choose each pair to confirm.")
                 if self.query:
                     lines.append(f"Search · {self.query}")
                 if self.mode not in ("all", "plain"):
@@ -286,6 +394,8 @@ class Review:
                     post = self.subtitles[item]
                     star = "⭐ " if item in top else ""
                     lines.append(f"{number}. {star}{post['name'][:200]}")
+                    if star and self.warning(item):
+                        lines.append(self.warning(item))
                     rows.append([button(f"{number}. {star}{label(post)}", "check", self.page, self.video, item)])
                 else:
                     post = self.videos[item]
@@ -304,6 +414,8 @@ class Review:
                 target = "subtitle" if self.screen == "subs" else "video"
                 rows.append([button(f"🔍 Search {target}", "search"), button("Show all", "filter_plain")])
                 if self.screen == "subs":
+                    rows.append([button("🌐 Search channel", "global"), button("📎 Add SRT / link", "attach")])
+                    rows.append([button("⭐ Best matches", "filter_best")])
                     rows.append([button("Same title", "filter_title"), button("Same year", "filter_year"),
                                  button("Same episode", "filter_episode")])
                 filters = [button("Movies", "filter_movies"), button("Series", "filter_series")]
@@ -334,5 +446,9 @@ async def ask_input(message, review, kind, error=""):
     target = "subtitle" if review.screen == "subs" else "video"
     hint = ("Reply with the page number." if kind == "jump" else
             f"Search {target} · Reply with a title, year or episode (e.g. S01E05).")
+    if kind == "attach":
+        hint = "Reply with a CB Files post link or subtitle. You can also forward an SRT within 2 minutes."
+    if kind == "global":
+        hint = "Search CB Files and batch · Reply with a title, year or episode."
     sent = await paced_send(message.chat.id, message.reply_text, error or hint, reply_markup=ForceReply())
-    review.prompt = (sent.id, kind)
+    review.prompt = (sent.id, kind, time.monotonic() + 120) if kind == "attach" else (sent.id, kind)
