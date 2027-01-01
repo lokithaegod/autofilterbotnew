@@ -55,3 +55,10 @@ cancel interrupts only your channel jobs. /channelmux off or /queue pause lets t
 current job finish. Personal pauses survive restarts and new approvals. Resume your
 jobs with /channelmux on or /queue resume. Verify interrupted sends before retrying.
 Msone uses its own /msone stop and /msone resume commands.
+
+
+## Repairing a previous channel range
+
+Send `/msone repair 728 760 777 782 788 803 805` in the owner's private chat. This requests only the named releases, up to ten at a time, without forwarding videos or moving the range checkpoint. The importer checks source ZIPs and direct Malayalam SRTs before using the existing add-on and browser paths. To supply a matching attachment yourself, reply to it with `/msone file 788`. A series SRT must identify its episode.
+
+Select the original CB Files range again. For a missing exact title and year or season and episode, the review can include a single confirmed SRT previously indexed by this importer in the same channel. It rechecks the live post and its content digest. Multiple records, missing posts, different cuts and changed bytes are left for review. Up to 32 MB of supplemental subtitle content is checked per review. Previously sent subtitles are indexed again on a successful subtitle retry. Existing approved jobs are unchanged. Check the review and approve before muxing.

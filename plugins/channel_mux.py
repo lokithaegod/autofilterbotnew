@@ -123,6 +123,49 @@ async def unique_subtitles(client, candidates, messages):
     return unique
 
 
+async def include_repairs(client, chat_id, candidates, messages):
+    """Look up confirmed CB Files SRTs without widening the selected video range."""
+    keys = {p["key"] for p in candidates.values() if not p["subtitle"] and p["key"]
+            and not p["key"].endswith(":?")}
+    keys -= {p["key"] for p in candidates.values() if p["subtitle"]}
+    if not keys:
+        return
+
+    def lookup():
+        rows = Database.mergebot.msone_imports.find(
+            {"channel_id": chat_id, "state": "sent", "subtitle_key": {"$in": list(keys)}},
+            {"mid":1,"subtitle_key":1})
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row["subtitle_key"], []).append(row)
+        return {v[0]["mid"]:v[0] for v in grouped.values() if len(v)==1 and v[0].get("mid")}
+
+    records = await asyncio.to_thread(lookup)
+    ids = list(records)
+    budget = 32_000_000
+    for offset in range(0, len(ids), 100):
+        for message in await client.get_messages(SOURCE, ids[offset:offset+100]):
+            row = records.get(message.id)
+            post = channel_media(message)
+            if (not row or not post or post["chat_id"] != chat_id or not post["subtitle"]
+                    or message.has_protected_content or post["key"] != row["subtitle_key"]
+                    or post["_id"] in candidates or not post["name"].lower().endswith(".srt")
+                    or not 0 < (post["file_size"] or 0) <= min(budget, 3_000_000)):
+                continue
+            budget -= post["file_size"]
+            stream = await client.download_media(message, in_memory=True)
+            if not stream:
+                continue
+            with stream:
+                content = stream.getvalue()
+            if (len(content) != post["file_size"]
+                    or hashlib.sha256(content).hexdigest() != row["_id"].rsplit(":", 1)[-1]):
+                continue
+            post["recovered"] = True
+            candidates[post["_id"]] = post
+            messages[post["_id"]] = message
+
+
 async def review_exclusions(client, videos):
     checks, excluded = {}, {}
     for video in videos:
@@ -189,6 +232,12 @@ async def review_range(client, message, links, *, manual=False):
                     return
             else:
                 candidates = await unique_subtitles(client, candidates, messages)
+                try:
+                    await include_repairs(client, source.id, candidates, messages)
+                except FloodWait:
+                    raise
+                except Exception:
+                    logger.exception("Could not load supplemental Msone subtitles")
             exclusions = await review_exclusions(client, candidates.values())
         except MuxIntegrityError:
             logger.exception("Destination review failed")
@@ -295,7 +344,8 @@ def match_range(candidates, *, manual=False, reasons=None, blocked=None):
     for video in sorted(candidates, key=lambda post: post["message_id"]):
         if video["subtitle"]:
             continue
-        matches = subtitle_candidates(video["key"], pair_name(video), subtitles, video_keys)
+        eligible = [entry for entry in subtitles if not entry[2].get("recovered") or entry[0] == video["key"]]
+        matches = subtitle_candidates(video["key"], pair_name(video), eligible, video_keys)
         existing = existing_video(video)
         if video["state"] == "oversized":
             reason = "over 2 GB"

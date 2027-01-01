@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
 YEAR = re.compile(r"(?<!\w)(?:19|20)\d{2}(?!\w)")
 
 MOVIE_TITLE_ALIASES = {
+    ("the billionaire aka top secret", "2011"): "the billionaire",
+    ("flu", "2013"): "the flu",
+    ("guardians of the galaxy vol2", "2017"): "guardians of the galaxy vol 2",
+    ("revolten", "2014"): "white god",
+    ("3 10 to yuma", "2007"): "310 to yuma",
     ("tu jhoothi main makkar", "2023"): "tu jhoothi main makkaar",
     ("独行月球 moon man", "2022"): "moon man",
     ("terminator 2", "1991"): "terminator 2 judgment day",
