@@ -156,9 +156,9 @@ async def download(page, number, hints=()):
     return await fetch(next(iter(links.values())), "SRT")
 
 
-def checked_link(item, ident, season=None):
+def checked_link(item, ident, season=None, episode=1):
     url = item.get("url")
-    prefixes = (ident + "-",) if season is None else (ident + "-", f"{ident}:{season}:1-")
+    prefixes = (ident + "-",) if season is None else (ident + "-", f"{ident}:{season}:{episode}-")
     if not isinstance(url, str) or not str(item.get("id", "")).startswith(prefixes):
         raise Unavailable("Subtitle identity mismatch")
     parsed = urlsplit(url)
@@ -171,12 +171,29 @@ def checked_link(item, ident, season=None):
         raise Unavailable("Unexpected subtitle link")
     if season is not None and "season" in params and params["season"] != [str(season)]:
         raise Unavailable("Season mismatch")
+    if season is not None and "episode" in params and params["episode"] != [str(episode)]:
+        raise Unavailable("Episode mismatch")
     return params["wpdmdl"][0], url
 
-async def season_zip(page, season, hints):
-    """Only use an episode lookup when the returned file is a season archive."""
-    if len(hints) > 1:
+
+# Release number, exact path -> series ID, premiere year, regular episode count.
+SERIES = {
+    (733, "/languages/english/game-of-thrones-season-6-2016"): ("tt0944947", 2011, 10),
+    (789, "/languages/english/westworld-season-1-2016"): ("tt0475784", 2016, 10),
+    (802, "/languages/english/sherlock-season-3-2014"): ("tt1475582", 2010, 3),
+}
+
+
+def known_series(page, number):
+    return SERIES.get((number, urlsplit(page).path.rstrip("/")))
+
+
+async def series_id(page, number, hints, season):
+    known = known_series(page, number)
+    if len(hints) > 1 or (known and hints and known[0] not in hints):
         raise Unavailable("Conflicting series IDs")
+    if known:
+        return known[0]
     if hints:
         ident = next(iter(hints))
     else:
@@ -187,20 +204,50 @@ async def season_zip(page, season, hints):
         name = title_key(match[1])
         catalog = await rows("/catalog/series/msone-series/search=" + quote(name, safe="") + ".json", "metas")
         ids, _ = candidates(catalog, name, match[2], "series")
+        if not ids and season > 1:
+            # Confirm later season year against episode metadata, not the series premiere.
+            possible = {row.get("id") for row in catalog
+                        if row.get("type", "series") == "series"
+                        and isinstance(row.get("id"), str) and IMDB.fullmatch(row["id"])
+                        and isinstance(row.get("name"), str) and title_key(row["name"]) == name}
+            if len(possible) == 1:
+                candidate = possible.pop()
+                body = await fetch(f"{CINEMETA}/meta/series/{candidate}.json", "Series metadata")
+                try:
+                    meta = json.loads(body)["meta"]
+                    if (meta["id"] == candidate and title_key(meta["name"]) == name
+                            and any(str(v.get("season")) == str(season)
+                                    and str(v.get("released", "")).startswith(match[2]+"-")
+                                    for v in meta["videos"] if isinstance(v, dict))):
+                        ids.add(candidate)
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    pass
         if len(ids) != 1:
             raise Unavailable("No unique series match")
         ident = ids.pop()
     if not IMDB.fullmatch(ident):
         raise Unavailable("Invalid series ID")
-    entries = await rows(f"/subtitles/series/{ident}:{season}:1.json", "subtitles")
+    return ident
+
+
+async def episode_file(ident, season, episode):
+    entries = await rows(f"/subtitles/series/{ident}:{season}:{episode}.json", "subtitles")
     links = {}
     for entry in entries:
-        if str(entry.get("lang")).strip().casefold() in ("mal", "ml", "malayalam", "ml-in", "ml_in"):
-            key, url = checked_link(entry, ident, season)
-            links.setdefault(key, url)
+        if str(entry.get("lang")).strip().casefold() not in ("mal", "ml", "malayalam", "ml-in", "ml_in"):
+            continue
+        key, url = checked_link(entry, ident, season, episode)
+        label = str(entry.get("label") or "")
+        tags = re.findall(r"(?i)s(\d{1,2})[ ._-]*e(\d{1,3})", label)
+        if any((int(a), int(b)) != (season, episode) for a,b in tags):
+            continue
+        bound = bool(tags or str(entry.get("id")).startswith(f"{ident}:{season}:{episode}-")
+                     or {"season","episode"} <= parse_qs(urlsplit(url).query).keys())
+        links.setdefault(key, (url, bound))
     if len(links) != 1:
         raise Unavailable("No unique Malayalam series link")
-    body = await fetch(next(iter(links.values())), "Series ZIP", PACK_LIMIT)
-    if not body.startswith(b"PK"):
-        raise Unavailable("Episode link did not return a season ZIP")
+    url, bound = next(iter(links.values()))
+    body = await fetch(url, "Series subtitle", PACK_LIMIT)
+    if not body.startswith(b"PK") and not bound:
+        raise Unavailable("Unverified episode number")
     return body

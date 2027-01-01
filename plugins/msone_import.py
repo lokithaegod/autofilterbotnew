@@ -41,19 +41,25 @@ async def deliver(dest, identity, operation, *args):
     return True
 
 
+async def fetch_subtitles(page, number, files):
+    return await msone.download(page, number, getattr(files, "imdb_ids", ()),
+                                getattr(files, "episodes", ()))
+
+
 async def one(client, reader, peer, dest, number, auto):
     timing = Timer("Msone")
     page, files = await msone.collect(reader, peer, number)
     issue = getattr(files, "issue", None)
     if not files:
-        issue = issue or "No eligible video (450 MB to 2 GB)."
         if msone_pack.season_info(page)[1] is None:
+            issue = issue or "No eligible movie (50 MB to 2 GB, excluding 480p)."
             return f"/{number} · {issue}\n{page}"
+        issue = issue or "No eligible 720p or 1080p episode up to 2 GB."
     timing.mark("Source lookup")
     # Overlap only HTTP work. Telegram ZIP reads and sends stay sequential.
     prepared = None
     if not getattr(files, "archives", None):
-        prepared = asyncio.create_task(msone.download(page, number, getattr(files, "imdb_ids", ())))
+        prepared = asyncio.create_task(fetch_subtitles(page, number, files))
     try:
         count = 0
         for uid, mid in files.items():
@@ -103,9 +109,9 @@ async def send_subtitle(client, reader, dest, number, auto, page, summary, files
             except FloodWait:
                 raise
             except Exception:
-                data = await msone.download(page, number, files.imdb_ids)
+                data = await fetch_subtitles(page, number, files)
         else:
-            data = await msone.download(page, number, getattr(files, "imdb_ids", ()))
+            data = await fetch_subtitles(page, number, files)
     except FloodWait:
         raise
     except Exception as exc:
@@ -128,8 +134,17 @@ async def send_subtitle(client, reader, dest, number, auto, page, summary, files
     if pack:
         target = "uploaded" if auto else "sent privately"
         result = f"{summary} · {sent} SRT {target} · {len(items)-sent} already sent"
+        known = msone.addon.known_series(page, number)
+        expected = set(range(1, known[2]+1)) if known else getattr(files, "episodes", set())
+        season = msone_pack.season_info(page)[1]
+        found = {msone_pack.episode_key(name, season)[1] for name, _ in items}
+        missing = sorted(expected - found)
+        if missing:
+            result += " · Missing SRT " + ", ".join(f"E{ep:02d}" for ep in missing)
         if data.rejected:
-            result += f" · {data.rejected} ZIP entries skipped\n{page}"
+            result += f" · {data.rejected} entries skipped"
+        if missing or data.rejected:
+            result += f"\n{page}"
         return result
     if not auto:
         return summary + " · Forward the SRT to CB Files."
@@ -162,7 +177,24 @@ def resume_command(number, end, retry, replay):
     return f"/msone srt {number} {end}" if retry else "/msone resume"
 
 
+def series_report(dest):
+    lines = ["Confirmed SRT sends recorded by this bot"]
+    for number, name in [(733, "Game of Thrones S6"), (788, "Sacred Games S1"),
+                         (789, "Westworld S1"), (802, "Sherlock S3")]:
+        query = {"_id": {"$regex": f"^{int(dest)}:srt:{number}:"}, "state": "sent"}
+        count = ledger.count_documents(query)
+        lines.append(f"/{number} {name} · {count} SRT")
+    lines.append("Delivery records only. Manual uploads and deletions are not tracked.")
+    return "\n".join(lines)
+
+
 async def run(client, message, args):
+    if args == ["series"]:
+        reader = getattr(client, "history_reader", None)
+        if not reader:
+            raise msone.Problem("Telegram user session required.")
+        channel = await reader.get_chat(DEST)
+        return await message.reply_text(await asyncio.to_thread(series_report, channel.id))
     if args == ["stop"]:
         stop.set()
         return await message.reply_text("Stopping after this release." if lock.locked() else "No active import.")

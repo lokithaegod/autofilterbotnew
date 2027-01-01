@@ -13,6 +13,18 @@ from helpers.store_selection import VIDEO
 RELEASE = re.compile(r"(?:റിലീസ്|release)\s*(?:no\.?|number)?\s*[-–—:#]*\s*(\d+)\b", re.I)
 PAGE = re.compile(r"https://(?:www\.)?malayalamsubtitles\.org/(?:languages|genre)/[\w%./-]+", re.I)
 LIMIT = addon.LIMIT
+MOVIE_MIN = 50_000_000
+VIDEO_MAX = 2_000_000_000
+QUALITY = re.compile(r"(?i)(?<!\d)(\d{3,4})[ ._-]*p(?![a-z])|(?<!\d)\d{3,4}[x×](\d{3,4})(?!\d)")
+
+
+def video_quality(media, caption="", heading=None):
+    for text in (media.file_name or "", caption):
+        values = {int(a or b) for a, b in QUALITY.findall(text)}
+        if values:
+            return values.pop() if len(values) == 1 else 0
+    return getattr(media, "height", None) or heading
+
 
 
 class Problem(Exception):
@@ -73,13 +85,20 @@ class ReleaseFiles(dict):
         super().__init__()
         self.imdb_ids = set()
         self.archives = {}
+        self.episodes = set()
+        self.qualities = {}
         self.issue = None
 
 
 def parse(messages, number, verified_page=None):
     files, links, releases = ReleaseFiles(), set(), []
-    for m in messages:
+    heading = None
+    for m in sorted(messages, key=lambda row: getattr(row, "id", 0)):
         text = m.text or m.caption or ""
+        if not (m.document or m.video):
+            match = QUALITY.match(text.strip())
+            if match:
+                heading = int(match[1] or match[2])
         found = RELEASE.findall(text)
         if found:
             releases.extend(map(int, found))
@@ -104,7 +123,9 @@ def parse(messages, number, verified_page=None):
         if (not media or m.has_protected_content or not media.file_unique_id
                 or not VIDEO.fullmatch(media.file_name or "")):
             continue
-        if 450_000_000 <= (media.file_size or 0) <= 2_000_000_000:
+        quality = video_quality(media, getattr(m, "caption", "") or "", heading)
+        files.qualities[media.file_unique_id] = quality
+        if quality not in (0, 480) and MOVIE_MIN <= (media.file_size or 0) <= VIDEO_MAX:
             files[media.file_unique_id] = m.id
     if releases and releases != [number]:
         raise Problem("Unexpected release in source chat. Check the bot reply.")
@@ -139,6 +160,7 @@ def next_command(replies, number, index):
 async def collect(reader, peer, number, *, subtitles_only=False, supplied_zip=False):
     command, index, page = f"/{number}", 1, None
     files = ReleaseFiles()
+    choices = {}
     while command:
         try:
             if index == 1:
@@ -150,14 +172,31 @@ async def collect(reader, peer, number, *, subtitles_only=False, supplied_zip=Fa
             (page, batch), replies = await read_page(reader, peer, number, sent, page, subtitles_only=subtitles_only)
             if index == 1:
                 year = check_year(page, replies)
+                season = msone_pack.season_info(page)[1]
+                known = addon.known_series(page, number)
             for msg in replies:
                 media = msg.document or msg.video
-                if media and media.file_unique_id in batch:
-                    dates = FILE_YEAR.findall(media.file_name)
-                    if dates and int(dates[-1]) != year:
-                        batch.pop(media.file_unique_id)
+                if not media or msg.has_protected_content or not VIDEO.fullmatch(media.file_name or ""):
+                    continue
+                sid, ep = msone_pack.episode_key(media.file_name, season)
+                dates = FILE_YEAR.findall(media.file_name)
+                years = {year}
+                if known and ep and sid == season:
+                    years.add(known[1])
+                if (dates and int(dates[-1]) not in years) or (season and sid != season):
+                    batch.pop(media.file_unique_id, None)
+                    continue
+                if season and ep and 1 <= ep <= msone_pack.MAX_SRT:
+                    files.episodes.add(ep)
+                    quality = batch.qualities.get(media.file_unique_id)
+                    if quality in (720, 1080) and 0 < (media.file_size or 0) <= VIDEO_MAX:
+                        # Lower resolution wins here. Use source order for equal qualities.
+                        candidate = (quality, msg.id, media.file_unique_id)
+                        if ep not in choices or candidate < choices[ep]:
+                            choices[ep] = candidate
             files.archives.update(batch.archives)
-            files.update(batch)
+            if season is None:
+                files.update(batch)
             files.imdb_ids.update(batch.imdb_ids)
             if subtitles_only and (supplied_zip or files.archives or msone_pack.season_info(page)[1] is None):
                 break
@@ -171,6 +210,13 @@ async def collect(reader, peer, number, *, subtitles_only=False, supplied_zip=Fa
             files.issue = f"Partial release · page {index} · {reason}"
             break
         index += 1
+    for ep in sorted(choices):
+        _, mid, uid = choices[ep]
+        files[uid] = mid
+    if choices and files.episodes - choices.keys():
+        missing = sorted(files.episodes - choices.keys())
+        reason = "No eligible 720p/1080p video for " + ", ".join(f"E{n:02d}" for n in missing)
+        files.issue = f"{files.issue} · {reason}" if files.issue else reason
     return page, files
 
 
@@ -349,17 +395,46 @@ async def release_download(tab, url, number):
         return subtitle(body, url)
 
 
-async def download(page, number, hints=()):
+async def series_download(page, number, season, hints, episodes):
+    ident = await addon.series_id(page, number, hints, season)
+    known = addon.known_series(page, number)
+    expected = set(range(1, known[2]+1)) if known else set(episodes)
+    title = msone_pack.season_info(page)[0]
+    items, seen, total = [], set(), 0
+    failure = "No verified season subtitles"
+    for ep in sorted(expected | {1}):
+        try:
+            raw = await addon.episode_file(ident, season, ep)
+            item = await asyncio.to_thread(subtitle, raw, page)
+            if isinstance(item, msone_pack.Pack):
+                if len(item.files) > 1:
+                    return item
+                name, item = item.files[0]
+                if msone_pack.episode_key(name, season) != (season, ep):
+                    raise Problem("Episode ZIP mismatch")
+            if ep not in expected or item in seen:
+                raise Problem("Unverified or repeated episode")
+            total += len(item)
+            if total > msone_pack.MAX_EXPANDED:
+                raise Problem("Season subtitles too large")
+            seen.add(item)
+            items.append((f"{title}.S{season:02d}E{ep:02d}.Malayalam.srt", item))
+        except (addon.Unavailable, Problem) as exc:
+            failure = str(exc)
+            if "HTTP 429" in failure or (not items and ep >= 3 and len(expected) > 10):
+                break
+    if not items:
+        raise Problem(failure)
+    return msone_pack.Pack(items, len(expected)-len(items))
+
+
+async def download(page, number, hints=(), episodes=()):
     if not PAGE.fullmatch(page) or not allowed(page):
         raise Problem("Unexpected release URL")
     try:
         _, season = msone_pack.season_info(page)
         if season is not None:
-            body = await addon.season_zip(page, season, hints)
-            pack = await asyncio.to_thread(subtitle, body, page)
-            if not isinstance(pack, msone_pack.Pack) or len(pack.files) < 2:
-                raise Problem("Add-on returned only one episode")
-            return pack
+            return await series_download(page, number, season, hints, episodes)
         return subtitle(await addon.download(page, number, hints), page)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, (addon.Unavailable, Problem)) else type(exc).__name__

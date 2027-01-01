@@ -7,7 +7,7 @@ Use the CineBuddy owner's private chat. The existing Telegram user session needs
 - `/msone 491 491 manual` sends the SRT privately for manual posting. Videos still go to CB Files.
 - `/msone stop` finishes the current release and stops the range.
 
-File sizes are inclusive, 450,000,000 through 2,000,000,000 bytes regardless of resolution. Protected media are excluded. The collector requires the requested release label and one Msone language or genre page in the fresh reply. It waits for a quiet sample within a 60-second polling schedule per page. Late files may require repeating the command.
+Movies must be at least 50,000,000 bytes. Exclude 480p. For verified seasons, choose one video per identified episode across all pages, preferring 720p and otherwise 1080p. The earliest source post wins ties. Episodes have no minimum size, but require a positive file size. Both modes retain the inclusive 2,000,000,000 byte maximum. Protected media are excluded. The collector requires the requested release label and one Msone language or genre page in the fresh reply. It waits for a quiet sample within a 60-second polling schedule per page. Late files may require repeating the command.
 
 For the browser fallback the public page must confirm the release number and offer one recognizable same-site download. One UTF-8, UTF-16 or UTF-32 Malayalam SRT, direct or inside a ZIP, is accepted. Otherwise follow the private page link and upload manually. Timing and edition are not verified. This command does not start a mux or change existing channel automation.
 
@@ -36,7 +36,9 @@ The video collector accepts Msone genre and language pages. It follows only cons
 All Msone imports, including resume and subtitle-only runs, skip releases from 1990 or earlier, missing years and conflicting years. The release page slug and title years take priority, with a unique video filename year as fallback. Dated video files that conflict with the verified release year are excluded. Skipped releases advance the checkpoint in normal runs and are counted separately from errors. Existing posts are untouched.
 
 ## Series ZIPs
-A verified season can use one unprotected ZIP in the source reply. Otherwise the importer tries a series add-on lookup for episode 1 and accepts a multi-file ZIP, then falls back to the verified release page. A single direct episode response is insufficient. Availability and completeness depend on the source. No episode count is inferred from video quality variants.
+A verified season can use one unprotected ZIP in the source reply. Otherwise the importer checks the series add-on for a season ZIP or individually identified Malayalam episode files. A direct SRT must identify the season and episode through its label, ID or query parameters. When no verified files are found the importer tries the release page. For later seasons the premiere year can differ from the season year. An exact release number and URL mapping or matching episode metadata can resolve the series. Missing episode numbers are reported against the mapped season or observed source episodes. Coverage depends on the source.
+
+Use `/msone series` for recorded SRT counts for releases 733, 788, 789 and 802. These counts are per content digest and do not verify live channel contents. Use `/msone retry 789` or `/msone retry 802` separately to check videos and subtitles without changing the range checkpoint.
 
 The owner can also reply to their own matching season ZIP with `/msone zip 509` in private. This verifies the source release and year, then posts the supplied subtitles to CB Files without forwarding videos or changing the range checkpoint. The owner selects the correct archive. Use `/msone srt 509` for automatic retrieval.
 
