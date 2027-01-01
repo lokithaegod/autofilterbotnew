@@ -27,7 +27,7 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         spec = importlib.util.spec_from_file_location("ms", "plugins/msone_import.py")
         self.p = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {k: MagicMock() for k in
-                ("pymongo.errors", "pyrogram", "pyrogram.errors", "helpers.database", "helpers.telegram_flood", "config")}):
+                ("pymongo.errors", "pyrogram", "pyrogram.errors", "helpers.database", "helpers.telegram_flood", "helpers.direct_mux", "config")}):
             sys.modules["pyrogram"].Client.on_message.return_value = lambda handler: handler
             sys.modules["pymongo.errors"].PyMongoError = type("PyMongoError", (Exception,), {})
             for name in ("FloodWait", "Forbidden", "Unauthorized"):
@@ -695,3 +695,48 @@ class Msone(unittest.IsolatedAsyncioTestCase):
         self.rows[2].document.file_name = "Saw.2004.mkv"
         self.rows[2].document.height = 480
         self.assertEqual(m.parse(self.rows,491)[1],{})
+
+    async def test_direct_series_srt_and_index(self):
+        page = PAGE.replace("english/saw-2004","hindi/sacred-games-season-1-2018")
+        docs = [msg(i,size=len(SRT)+1) for i in [2,1,3]]
+        for d in docs:
+            d.document.file_name = f"S01E{d.id:02d}.srt"
+        docs[-1].has_protected_content = True
+        _, files = m.parse([msg(10,"Release 788\n"+page),*docs],788)
+        self.reader.download_media.side_effect = lambda d, **kw: io.BytesIO(SRT+str(d.id).encode())
+        p = self.p
+        p.batch_media_key.return_value = "sacred games:s1e1"
+        p.deliver = AsyncMock(return_value=True)
+        with patch.object(m,"download",AsyncMock()) as web:
+            result = await p.send_subtitle(None,self.reader,-100,788,True,page,"/788",files)
+            web.assert_not_awaited()
+        self.assertIn("Missing SRT E03",result)
+        self.assertEqual([c.args[-1].name for c in p.deliver.await_args_list],
+            ["sacred-games.S01E01.Malayalam.srt","sacred-games.S01E02.Malayalam.srt"])
+        self.assertEqual(p.ledger.update_one.call_count,2)
+
+    async def test_movie_zip_and_direct(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data,"w") as archive:
+            archive.writestr("Subs/movie.srt",SRT)
+        for ext, body in [("zip",data.getvalue()),("srt",SRT)]:
+            doc = msg(3,size=len(body))
+            doc.document.file_name = f"movie.{ext}"
+            _, files = m.parse([self.header,doc],491)
+            self.reader.download_media.return_value = io.BytesIO(body)
+            self.p.deliver = AsyncMock(return_value=True)
+            with patch.object(m,"download",AsyncMock()) as web:
+                await self.p.send_subtitle(None,self.reader,-100,491,True,PAGE,"/491",files)
+                web.assert_not_awaited()
+            self.assertEqual(self.p.deliver.await_args.args[-1].getvalue(),SRT)
+
+    async def test_repair_list_skips_gaps_preserves_job(self):
+        p = self.p
+        self.reader.get_chat.return_value = NS(id=-100,type=p.enums.ChatType.CHANNEL)
+        self.reader.get_users.return_value = NS(id=7,is_bot=True)
+        p.process_release = AsyncMock(return_value="ok")
+        with patch.object(m.asyncio,"sleep",AsyncMock()):
+            await p.run(NS(history_reader=self.reader),AsyncMock(),["repair","728","788","728"])
+        self.assertEqual([c.args[-3:] for c in p.process_release.await_args_list],
+                         [(728,True,True),(788,True,True)])
+        p.JOBS.update_one.assert_not_called()

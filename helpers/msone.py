@@ -85,6 +85,7 @@ class ReleaseFiles(dict):
         super().__init__()
         self.imdb_ids = set()
         self.archives = {}
+        self.srts = {}
         self.episodes = set()
         self.qualities = {}
         self.issue = None
@@ -120,6 +121,10 @@ def parse(messages, number, verified_page=None):
                 and (media.file_name or "").lower().endswith(".zip")
                 and 0 < (media.file_size or 0) <= msone_pack.PACK_LIMIT):
             files.archives[media.file_unique_id] = m
+        if (media and not m.has_protected_content and media.file_unique_id
+                and (media.file_name or "").lower().endswith(".srt")
+                and 0 < (media.file_size or 0) <= LIMIT):
+            files.srts[media.file_unique_id] = m
         if (not media or m.has_protected_content or not media.file_unique_id
                 or not VIDEO.fullmatch(media.file_name or "")):
             continue
@@ -195,6 +200,7 @@ async def collect(reader, peer, number, *, subtitles_only=False, supplied_zip=Fa
                         if ep not in choices or candidate < choices[ep]:
                             choices[ep] = candidate
             files.archives.update(batch.archives)
+            files.srts.update(batch.srts)
             if season is None:
                 files.update(batch)
             files.imdb_ids.update(batch.imdb_ids)
@@ -243,10 +249,10 @@ async def read_page(reader, peer, number, sent, verified_page, *, subtitles_only
         ids = [m.id for m in replies]
         has_media = any((m.document or m.video) and VIDEO.fullmatch((m.document or m.video).file_name or "") for m in replies)
         if result and previous == ids and delay >= 3:
-            if has_media or result[1].archives or (subtitles_only and msone_pack.season_info(result[0])[1] is None):
+            if has_media or result[1].srts or result[1].archives or (subtitles_only and msone_pack.season_info(result[0])[1] is None):
                 return result, replies
         previous = ids
-    if result and (not verified_page or has_media or result[1].archives):
+    if result and (not verified_page or has_media or result[1].srts or result[1].archives):
         return result, replies
     if verified_page:
         raise Problem("Missing media on next page. Check the source chat.")

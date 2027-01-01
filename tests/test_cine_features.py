@@ -605,3 +605,39 @@ class Safety(unittest.IsolatedAsyncioTestCase):
             finally:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
+
+class SubtitleRepairs(unittest.IsolatedAsyncioTestCase):
+    def test_movie_aliases(self):
+        for video, sub in [("310.to.Yuma.2007","310.to.Yuma.2007"),("Flu.2013","the-flu-2013"),
+                           ("Guardians_Of_The_Galaxy_Vol2_2017","guardians-of-the-galaxy-vol-2-2017"),
+                           ("The.Billionaire.AKA.Top.Secret.2011","the-billionaire-2011"),
+                           ("Revolten.2014","white-god-2014")]:
+            self.assertEqual(channel.batch_media_key(video+".720p.mkv"),
+                             channel.batch_media_key(sub+".Malayalam.srt",True))
+
+    async def test_repair_both_encodes_check_digest(self):
+        import io, hashlib
+        media = NS(file_name="sacred-games.S01E08.Malayalam.srt",file_size=3,file_unique_id="s")
+        msg = NS(id=900,chat=NS(id=-100,username=channel.SOURCE),video=None,document=media,
+                 empty=False,has_protected_content=False)
+        client = AsyncMock()
+        client.get_messages.return_value=[msg]
+        row = {"_id":"-100:srt:788:"+hashlib.sha256(b"abc").hexdigest(),
+               "mid":900,"subtitle_key":"sacred games:s1e8"}
+        videos = {}
+        for i,n in enumerate(["Sacred.Games.2018.S01E08.720p.mkv","Sacred.Games.S01E08.1080p.mkv"]):
+            videos[i] = dict(message_id=i,name=n,subtitle=False,state="pending",key=channel.batch_media_key(n))
+        with patch.object(channel,"SUBTITLE_EXTENSIONS",{"srt"}), patch.object(channel,"Database") as db, patch.object(
+                channel,"load_title_aliases",return_value={}), patch.object(channel,"existing_video",return_value=None):
+            ledger = db.mergebot.msone_imports
+            ledger.find.return_value = [row]
+            for data, count in [(b"bad",0),(b"abc",2)]:
+                client.download_media.return_value = io.BytesIO(data)
+                posts = dict(videos)
+                await channel.include_repairs(client,-100,posts,{})
+                pairs,_ = channel.match_range(posts.values())
+                self.assertEqual(len(pairs),count)
+            ledger.find.return_value = [row,dict(row,mid=901)]
+            posts = dict(videos)
+            await channel.include_repairs(client,-100,posts,{})
+            self.assertEqual(len(posts),2)

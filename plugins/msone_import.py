@@ -13,6 +13,7 @@ from config import Config
 from helpers import msone, msone_pack
 from helpers.database import Database
 from helpers.cine_speed import Timer, report
+from helpers.direct_mux import batch_media_key
 from helpers.telegram_flood import paced_send
 
 SOURCE = "msone_app"
@@ -20,7 +21,7 @@ DEST = "trymoviesgsllery"
 ledger = Database.mergebot.msone_imports
 lock = asyncio.Lock()
 stop = asyncio.Event()
-USAGE = "Reply to one ZIP with /msone zip 509. Use /msone srt 491 493 for subtitles only, /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Retry one release with /msone retry 733. Controls · /msone status, /msone stop, /msone resume"
+USAGE = "Reply to a ZIP or SRT with /msone file 509. Repair subtitles with /msone repair 728 788. Use /msone srt 491 493 for subtitles only, /msone 491 through latest, /msone 491 491 for one. Append manual for private SRT. Retry one release with /msone retry 733. Controls · /msone status, /msone stop, /msone resume"
 
 
 async def deliver(dest, identity, operation, *args):
@@ -58,7 +59,7 @@ async def one(client, reader, peer, dest, number, auto):
     timing.mark("Source lookup")
     # Overlap only HTTP work. Telegram ZIP reads and sends stay sequential.
     prepared = None
-    if not getattr(files, "archives", None):
+    if not getattr(files, "archives", None) and not getattr(files, "srts", None):
         prepared = asyncio.create_task(fetch_subtitles(page, number, files))
     try:
         count = 0
@@ -96,16 +97,74 @@ async def read_zip(account, message, page):
     return await asyncio.to_thread(msone.subtitle, body, page)
 
 
+async def read_srt(account, message, page):
+    doc = message.document
+    if (not doc or message.has_protected_content or not (doc.file_name or "").lower().endswith(".srt")
+            or not 0 < (doc.file_size or 0) <= msone.LIMIT):
+        raise msone.Problem("Expected an unprotected SRT up to 3 MB")
+    stream = await account.download_media(message, in_memory=True)
+    if not stream:
+        raise msone.Problem("Could not download SRT")
+    with stream:
+        stream.seek(0)
+        body = msone.validate_srt(stream.read(msone.LIMIT + 1))
+    title, season = msone_pack.season_info(page)
+    sid, ep = msone_pack.episode_key(doc.file_name, season)
+    if season is None and ep is None:
+        return body
+    if season is None or sid != season or not ep:
+        raise msone.Problem("SRT episode or season mismatch")
+    return msone_pack.Pack([(f"{title}.S{season:02d}E{ep:02d}.Malayalam.srt", body)], 0)
+
+
+async def source_subtitles(reader, page, files):
+    archives = getattr(files, "archives", {})
+    if len(archives) == 1:
+        return await read_zip(reader, next(iter(archives.values())), page)
+    docs = list(getattr(files, "srts", {}).values())
+    if not docs or any(not d.document for d in docs) or len(docs) > msone_pack.MAX_SRT or sum(
+            d.document.file_size for d in docs) > msone_pack.MAX_EXPANDED:
+        raise msone.Problem("Check subtitle attachments")
+    if len(docs) == 1:
+        return await read_srt(reader, docs[0], page)
+    if msone_pack.season_info(page)[1] is None:
+        raise msone.Problem("Multiple movie subtitles")
+    episodes, seen, rejected = {}, set(), 0
+    for doc in docs:
+        try:
+            pack = await read_srt(reader, doc, page)
+        except msone.Problem:
+            rejected += 1
+            continue
+        name, body = pack.files[0]
+        if name in episodes and episodes[name] != body:
+            raise msone.Problem("Conflicting episode subtitles")
+        if body not in seen:
+            episodes[name] = body
+            seen.add(body)
+    if not episodes:
+        raise msone.Problem("No valid episode attachments")
+    return msone_pack.Pack(sorted(episodes.items()), rejected)
+
+
+def index_subtitle(dest, key, name):
+    match = batch_media_key(name, True)
+    if match and not match.endswith(":?"):
+        ledger.update_one({"_id": f"{dest}:{key}", "state": "sent"},
+                          {"$set": {"subtitle_key": match, "channel_id": dest}})
+
+
 async def send_subtitle(client, reader, dest, number, auto, page, summary, files, supplied=None, *, prepared=None):
     try:
         archives = getattr(files, "archives", {})
         if prepared is not None:
             data = await prepared
         elif supplied is not None:
-            data = await read_zip(client, supplied, page)
-        elif len(archives) == 1 and msone_pack.season_info(page)[1] is not None:
+            read = read_srt if (supplied.document.file_name or "").lower().endswith(".srt") else read_zip
+            data = await read(client, supplied, page)
+        elif archives or getattr(files, "srts", None):
             try:
-                data = await read_zip(reader, next(iter(archives.values())), page)
+                data = await source_subtitles(reader, page, files)
             except FloodWait:
                 raise
             except Exception:
@@ -119,7 +178,10 @@ async def send_subtitle(client, reader, dest, number, auto, page, summary, files
         logging.warning("Msone %s manual subtitle (%s)", number, reason)
         return f"{summary} · {reason}\nUpload the subtitle manually to CB Files\n{page}"
     pack = isinstance(data, msone_pack.Pack)
-    items = data.files if pack else [(page.rstrip("/").split("/")[-1][:120] + ".Malayalam.srt", data)]
+    slug = page.rstrip("/").split("/")[-1][:120]
+    if number == 728 and slug == "310-to-yuma2007":
+        slug = "310.to.Yuma.2007"
+    items = data.files if pack else [(slug + ".Malayalam.srt", data)]
     sent = 0
     for name, body in items:
         file = io.BytesIO(body)
@@ -127,6 +189,7 @@ async def send_subtitle(client, reader, dest, number, auto, page, summary, files
         if auto:
             key = f"srt:{number}:{hashlib.sha256(body).hexdigest()}"
             sent += await deliver(dest, key, reader.send_document, file)
+            await asyncio.to_thread(index_subtitle, dest, key, name)
         else:
             owner = int(Config.OWNER)
             await paced_send(owner, client.send_document, owner, file, media=True)
@@ -204,11 +267,18 @@ async def run(client, message, args):
         if len(args) != 2 or not re.fullmatch("[1-9][0-9]{0,5}", args[1]):
             return await message.reply_text("Use /msone retry RELEASE_NUMBER")
         args = [args[1], args[1]]
+    repairs = []
+    if args[:1] == ["repair"]:
+        if not 2 <= len(args) <= 11 or not all(re.fullmatch("[1-9][0-9]{0,5}", a) for a in args[1:]):
+            return await message.reply_text("Use /msone repair 728 788 for up to ten subtitle releases")
+        repairs = list(dict.fromkeys(map(int, args[1:])))
+        args = ["srt", str(repairs[0])]
     supplied = None
-    if args[:1] == ["zip"]:
+    if args[:1] in (["zip"], ["file"]):
         supplied = getattr(message, "reply_to_message", None)
-        if len(args) != 2 or not supplied or not supplied.document:
-            return await message.reply_text("Reply to a ZIP with /msone zip RELEASE_NUMBER")
+        if (len(args) != 2 or not supplied or not supplied.document
+                or not re.fullmatch("[1-9][0-9]{0,5}", args[1])):
+            return await message.reply_text("Reply to a ZIP or SRT with /msone file RELEASE_NUMBER")
         args = ["srt", args[1]]
     retry = args[:1] == ["srt"]
     if retry:
@@ -249,7 +319,7 @@ async def run(client, message, args):
             except msone.YearSkipped as exc:
                 return await message.reply_text(f"/{start} · Skipped by year filter ({exc})")
             result = await send_subtitle(client, reader, channel.id, start, True, page,
-                                         f"/{start} · ZIP", files, supplied)
+                                         f"/{start} · attachment", files, supplied)
             return await message.reply_text(result, disable_web_page_preview=True)
         if end is None:
             await message.reply_text("Checking latest releases via /new…")
@@ -263,13 +333,14 @@ async def run(client, message, args):
         if save_progress:
             await asyncio.to_thread(JOBS.update_one, {"_id": owner},
                                     {"$set": {"next": start, "end": end, "auto": auto}}, upsert=True)
-        total = end - start + 1
+        numbers = repairs or range(start, end+1)
+        total = len(numbers)
         label = "Msone SRT" if retry else "Msone"
-        progress = await message.reply_text(f"{label} · /{start} through /{end}") if total > 1 else None
+        progress = await message.reply_text(f"{label} · /{start} through /{end}") if total > 1 and not repairs else None
         pending = []
         failures = skipped = 0
         try:
-            for number in range(start, end+1):
+            for number in numbers:
                 if stop.is_set():
                     break
                 failed = False
@@ -281,7 +352,7 @@ async def run(client, message, args):
                     skipped += 1
                     result = f"/{number} · Skipped by year filter ({exc})"
                 except msone.AccessRequired as exc:
-                    command = resume_command(number, end, retry, replay)
+                    command = f"/msone repair {number}" if repairs else resume_command(number, end, retry, replay)
                     raise msone.Problem(f"/{number} · {exc} · {command}") from exc
                 except (Forbidden, Unauthorized, PyMongoError):
                     raise
@@ -291,7 +362,7 @@ async def run(client, message, args):
                     logging.warning("Msone /%s needs review (%s)", number, reason)
                     result = f"/{number} · {reason}"
                     failed = True
-                if total == 1:
+                if total == 1 or repairs:
                     await message.reply_text(result, disable_web_page_preview=True)
                 elif failed or "https://" in result:
                     failures += 1
@@ -310,7 +381,7 @@ async def run(client, message, args):
         finally:
             if pending:
                 await report_issues(message, pending)
-        command = resume_command(number, end, retry, replay)
+        command = f"/msone repair {number}" if repairs else resume_command(number, end, retry, replay)
         await message.reply_text(f"Paused at /{number} · {command}")
 
 

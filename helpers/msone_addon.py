@@ -14,6 +14,8 @@ PACK_LIMIT = 12_000_000
 IMDB = re.compile(r"tt[0-9]{7,10}")
 # Independently confirmed release mapping. Never match by number alone.
 VERIFIED = {
+    (728, "/genre/drama/310-to-yuma2007"): "tt0381849",
+    (728, "/languages/english/310-to-yuma2007"): "tt0381849",
     (491, "/languages/english/saw-2004"): "tt0387564",
     (492, "/languages/english/death-by-hanging-1968"): "tt0063198",
     (493, "/languages/english/memories-of-underdevelopment-1968"): "tt0063291",
@@ -179,6 +181,7 @@ def checked_link(item, ident, season=None, episode=1):
 # Release number, exact path -> series ID, premiere year, regular episode count.
 SERIES = {
     (733, "/languages/english/game-of-thrones-season-6-2016"): ("tt0944947", 2011, 10),
+    (788, "/languages/hindi/sacred-games-season-1-2018"): ("tt6077448", 2018, 8),
     (789, "/languages/english/westworld-season-1-2016"): ("tt0475784", 2016, 10),
     (802, "/languages/english/sherlock-season-3-2014"): ("tt1475582", 2010, 3),
 }
