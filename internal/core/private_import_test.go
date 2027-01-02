@@ -19,17 +19,17 @@ func TestPrivateTitleGate(t *testing.T) {
 		t.Fatal(row)
 	}
 	key := row[0].CallbackData
-	if _, ok := takePrivateCheck(key, 124, time.Now()); ok {
+	if _, ok := takeReview(key, 124, 124, time.Now()); ok {
 		t.Fatal("different user")
 	}
-	if _, ok := takePrivateCheck(key, 123, time.Now().Add(time.Hour)); ok {
+	if _, ok := takeReview(key, 123, 123, time.Now().Add(time.Hour)); ok {
 		t.Fatal("expired")
 	}
-	q, ok := takePrivateCheck(key, 123, time.Now())
+	q, ok := takeReview(key, 123, 123, time.Now())
 	if !ok || q.Title != "example film" || q.Year != "2022" || q.Audio == "" {
 		t.Fatal(q)
 	}
-	if _, ok := takePrivateCheck(key, 123, time.Now()); ok {
+	if _, ok := takeReview(key, 123, 123, time.Now()); ok {
 		t.Fatal("replay")
 	}
 	for _, raw := range []string{"sub", "/start", "my UPI payment", "@contact", "hi", "secret 123456", "987 654 3210", "my password is alpha", "OTP 2345", "contact me", "hello\nfilm"} {
@@ -60,5 +60,27 @@ func TestLinkedAnonymousComment(t *testing.T) {
 	m.SenderChat.Id = -456
 	if g.accepts(m, now) {
 		t.Fatal("unrelated send-as")
+	}
+}
+func TestGroupReview(t *testing.T) {
+	q, ok := requestQuery("Viswanathan and sons", movieSearch{title: "viswanathan and sons"}, nil)
+	if !ok {
+		t.Fatal("invalid title")
+	}
+	row := reviewButton(42, -100123, q)
+	if len(row) != 1 || !strings.Contains(row[0].Text, "Request Admin to Add Files") {
+		t.Fatal(row)
+	}
+	token := row[0].CallbackData
+	for _, ids := range [][2]int64{{41, -100123}, {42, -100124}, {42, 42}} {
+		if _, ok := takeReview(token, ids[0], ids[1], time.Now()); ok {
+			t.Fatal(ids)
+		}
+	}
+	if got, ok := takeReview(token, 42, -100123, time.Now()); !ok || got.Title != q.Title {
+		t.Fatal(got)
+	}
+	if _, ok := takeReview(token, 42, -100123, time.Now()); ok {
+		t.Fatal("replay")
 	}
 }

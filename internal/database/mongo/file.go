@@ -266,7 +266,7 @@ func (c *Client) SearchFiles(query string) (database.Cursor, error) {
 // SearchMovieCandidates keeps the title pattern and release year independent
 // so sequel subtitles may appear between them.
 func (c *Client) SearchMovieCandidates(ctx context.Context, query, year string, filterAudio bool) (database.Cursor, error) {
-	filter := movieSearchFilter(query, year)
+	filter := candidateMovieFilter(query, year)
 	if constraint := episodeTitleConstraint(query); constraint != nil {
 		filter = bson.D{{Key: "$and", Value: bson.A{filter, constraint}}}
 	}
@@ -306,6 +306,23 @@ func episodeTitleConstraint(query string) bson.D {
 	}}}
 }
 
+func candidateMovieFilter(query, year string) bson.D {
+	dated := movieSearchFilter(query, year)
+	if year == "" || strings.TrimSpace(query) == "" {
+		return dated
+	}
+	// Only allow an undated release at an exact title boundary. Exclude
+	// explicit dates elsewhere in the release suffix, including remakes.
+	const prefix = `(?i)^[^a-z0-9@\[]*(?:(?:\[[^\]]+\]|@[a-z0-9_]+)[ ._-]+)*`
+	const sep = `[^a-z0-9]+`
+	parts := strings.Fields(query)
+	for i := range parts {
+		parts[i] = regexp.QuoteMeta(parts[i])
+	}
+	const suffix = `(?:$|\.(?:mkv|mp4|avi|mov|webm|m4v|ts|wmv)$|[^a-z0-9]+(?:\d{3,4}p|4k|hdtvrip|hdtv|web|webdl|webrip|bluray|brrip|hdrip|dvdrip|remastered|unrated|extended|nf|amzn|multi|dual|malayalam|hindi|tamil|telugu|kannada|korean|english|japanese|mal|eng|hin|tam|kor|tel|kan|jpn|x26[45]|hevc)(?:[^a-z0-9]|$))`
+	undated := originalTitleFilter(prefix + strings.Join(parts, sep) + `(?!.*[^a-z0-9](?:19|20)\d\d(?:[^a-z0-9]|$))` + suffix)
+	return bson.D{{Key: "$or", Value: bson.A{dated, undated}}}
+}
 func movieSearchFilter(query, year string) bson.D {
 	// Keep "Say Hello for Me (2007)" from satisfying "Hello 2007".
 	if functions.YearQualifiedGreeting(query, year) {

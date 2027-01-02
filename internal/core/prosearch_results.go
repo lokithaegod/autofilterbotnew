@@ -18,7 +18,7 @@ import (
 const tvProvider = "ProSearchY11Bot"
 
 var sizeLabel = regexp.MustCompile(`(?i)^\[([0-9]+(?:\.[0-9]+)?) (MB|GB)\]\s*(.+)$`)
-var nextLabel = regexp.MustCompile(`^NEXT \[([0-9]+)/([0-9]+)\] ?➡️?$`)
+var nextLabel = regexp.MustCompile(`(?i)^\s*(?:next(?:\s*(?:\[|\()?\s*([0-9]+)\s*/\s*([0-9]+)\s*(?:\]|\))?)?\s*(?:➡️?|»|>>|→|⏩)?|➡️?|»|>>|→|⏩)\s*$`)
 var episodeLabel = regexp.MustCompile(`(?i)^\[?S(\d{1,2})E(\d{1,3})\]?\s*(.+)$`)
 var standaloneEpisode = regexp.MustCompile(`(?i)^(.+?)[ ._|-]+(?:ep|episode)[ ._-]*(\d{1,3})\b`)
 var releaseTail = regexp.MustCompile(`\s+((?:19|20)\d\d)$`)
@@ -122,7 +122,7 @@ func movieSizeKey(size int64) string {
 	return fmt.Sprintf("%.2fMB", float64(size)/(1<<20))
 }
 
-var movieVariant = regexp.MustCompile(`^(?:unrated|extended|remastered|directors|bluray|web|webrip|brrip|hdrip|amzn|nf|4k|hdr10|dvd|xvid)$`)
+var movieVariant = regexp.MustCompile(`^(?:unrated|extended|remastered|directors|bluray|web|webrip|brrip|hdrip|hdtvrip|hdtv|dvdrip|webdl|amzn|nf|4k|hdr10|dvd|xvid)$`)
 
 func (p *importPlan) movieSizeIdentity(name string, size int64) string {
 	t := words(autofilter.ButtonTitle(name))
@@ -190,7 +190,7 @@ func (p *importPlan) buttons(kb *telegram.ReplyInlineMarkup, tv bool, page int) 
 			}
 			if x := nextLabel.FindStringSubmatch(b.Text); x != nil {
 				total, _ := strconv.Atoi(x[2])
-				if x[1] == strconv.Itoa(page) && page < total {
+				if (!tv && (x[1] == "" || page < total)) || (tv && x[1] == strconv.Itoa(page) && page < total) {
 					next = b.Data
 				}
 				continue
@@ -259,10 +259,10 @@ func (p *importPlan) fileKey(name string, size int64, tv bool) string {
 
 // Only use file and NEXT callbacks in a direct reply from the resolved bot.
 // Never follow URLs, redirects, password prompts or join requests.
-func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *telegram.InputPeerChannel, provider string) error {
+func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *telegram.InputPeerChannel, provider, query string) error {
 	tv := provider == tvProvider
 	setImportSource(provider)
-	source, err := laneCall(ctx, &telegramLane, func() (any, error) { return c.ResolveUsername(provider) })
+	source, err := scanCall(ctx, func() (any, error) { return c.ResolveUsername(provider) })
 	if err != nil {
 		return err
 	}
@@ -271,11 +271,11 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		return noProviderMatch
 	}
 	peer := &telegram.InputPeerUser{UserID: bot.ID, AccessHash: bot.AccessHash}
-	query := importQuery(p.title, p.year, p.audio)
+
 	if query == "" || ctx.Err() != nil {
 		return noProviderMatch
 	}
-	sent, err := laneCall(ctx, &telegramLane, func() (*telegram.NewMessage, error) {
+	sent, err := scanCall(ctx, func() (*telegram.NewMessage, error) {
 		return c.SendMessage(peer, query, &telegram.SendOptions{Silent: true})
 	})
 	if err != nil {
@@ -284,13 +284,14 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 	if sent == nil || sent.ID <= 0 {
 		return noProviderMatch
 	}
+	var pages moviePages
 	var menu int32
 	high := sent.ID
 	tap := func(data []byte) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, e := laneCall(ctx, &telegramLane, func() (*telegram.MessagesBotCallbackAnswer, error) {
+		_, e := scanCall(ctx, func() (*telegram.MessagesBotCallbackAnswer, error) {
 			return c.MessagesGetBotCallbackAnswer(&telegram.MessagesGetBotCallbackAnswerParams{Peer: peer, MsgID: menu, Data: data})
 		})
 		return e
@@ -301,12 +302,13 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 	var waiting string
 	waitUntil := -1
 	pollLimit, attemptLimit := 30, 10
-	if !tv {
-		pollLimit, attemptLimit = 60, 30
-	}
+
 	var movies []*telegram.NewMessage
 	collected := map[int64]bool{}
 	finish := func() error {
+		if !tv {
+			_app.Log.Info(fmt.Sprintf("movie scan pages=%d candidates=%d", pages.count, len(movies)))
+		}
 		sort.SliceStable(movies, func(i, j int) bool {
 			a, b := movies[i].File, movies[j].File
 			return betterMovie(a.Name, a.Size, b.Name, b.Size)
@@ -321,15 +323,25 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		}
 		return nil
 	}
-	for poll := 0; poll < pollLimit; poll++ {
+	for poll := 0; !tv || poll < pollLimit; poll++ {
 		if err = pauseImport(ctx, 3*time.Second); err != nil {
 			return err
 		}
-		messages, e := laneCall(ctx, &telegramLane, func() ([]telegram.NewMessage, error) {
+		messages, e := scanCall(ctx, func() ([]telegram.NewMessage, error) {
 			return c.GetHistory(peer, &telegram.HistoryOption{Limit: 25, MinID: sent.ID})
 		})
 		if e != nil {
 			return e
+		}
+		// An edited menu can fall outside the recent history window.
+		if pages.pending && len(messages) >= 25 {
+			old, fetchErr := scanCall(ctx, func() ([]telegram.NewMessage, error) {
+				return c.GetMessages(peer, &telegram.SearchOption{IDs: []int32{menu}})
+			})
+			if fetchErr != nil {
+				return fetchErr
+			}
+			messages = append(messages, old...)
 		}
 		var picks []choice
 		var next []byte
@@ -351,15 +363,21 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			}
 			// Protected notices may still require owner action. Never copy their contents.
 			if m.File == nil && joinRequired(m.Message.Message) {
+				_app.Log.Warn("provider requires channel membership")
 				notifyImportJoin(ctx, provider)
 				return finish()
 			}
 			if m.Message.Noforwards {
 				continue
 			}
-			if kb, ok := m.Message.ReplyMarkup.(*telegram.ReplyInlineMarkup); ok && m.IsReply() && m.ReplyToMsgID() == sent.ID && (menu == 0 || menu == m.ID) {
-				menu = m.ID
-				picks, next = p.buttons(kb, tv, page)
+			if kb, ok := m.Message.ReplyMarkup.(*telegram.ReplyInlineMarkup); ok && m.IsReply() && m.ReplyToMsgID() == sent.ID && kb != nil {
+				if tv && (menu == 0 || menu == m.ID) {
+					menu = m.ID
+					picks, next = p.buttons(kb, true, page)
+				} else if !tv && m.ID >= menu && pages.accept(p, kb) {
+					menu = m.ID
+					waitUntil = -1
+				}
 			}
 			if m.ID <= high || m.File == nil || m.Document() == nil || m.Document().ID == 0 || m.Document().Size != m.File.Size {
 				continue
@@ -369,7 +387,9 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 				continue
 			}
 			waiting = ""
-			waitUntil = -1
+			if !pages.pending {
+				waitUntil = -1
+			}
 			p.matched = true
 			if !tv {
 				if !collected[m.Document().ID] {
@@ -391,13 +411,31 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			}
 		}
 		if menu == 0 {
-			if poll >= 3 || p.matched {
+			if poll >= 3 || tv && p.matched {
 				return finish()
 			}
 			continue
 		}
 		// Give the last callback time to deliver before selecting another file.
 		if poll < waitUntil {
+			continue
+		}
+		if !tv {
+			if pages.pending {
+				_app.Log.Warn("movie scan stalled on repeated or missing menu")
+				if e := finish(); e != nil {
+					return e
+				}
+				return noProviderMatch
+			}
+			data := pages.action()
+			if data == nil {
+				return finish()
+			}
+			waitUntil = poll + 4
+			if e = tap(data); e != nil {
+				return e
+			}
 			continue
 		}
 		if attempts >= attemptLimit {
@@ -450,7 +488,7 @@ func (p *importPlan) postCandidate(ctx context.Context, c *telegram.Client, targ
 		return nil
 	}
 	reserved, attempted := false, false
-	result, e := laneCall(ctx, &telegramLane, func() (*telegram.NewMessage, error) {
+	result, e := scanCall(ctx, func() (*telegram.NewMessage, error) {
 		var reserveErr error
 		reserved, reserveErr = _app.DB.ReserveImport(ctx, m.Document().ID)
 		if reserveErr != nil || !reserved {
@@ -485,6 +523,9 @@ func (p *importPlan) postCandidate(ctx context.Context, c *telegram.Client, targ
 	}
 	p.posted++
 	recordPostedFile(m.File.Name, m.File.Size, result.ID, tv)
+	if !tv && p.title == "hello" && p.year == "2007" {
+		_app.Log.Info(fmt.Sprintf("Hello 2007 posted id=%d resolution=%d size=%s", result.ID, movieResolution(m.File.Name), movieSizeKey(m.File.Size)))
+	}
 	_app.Log.Info("group import forwarded to movie store")
 	if e = _app.DB.ConfirmImport(ctx, m.Document().ID); e != nil {
 		return e

@@ -83,20 +83,22 @@ func trackAdvancedMiss(m *gotgbot.Message, f mongo.CatalogFilter) {
 	trackMissingRequest(&copyMessage, movieSearch{title: q.Title, year: q.Year, audio: q.Audio})
 }
 
-func trackMissingRequest(m *gotgbot.Message, s movieSearch) {
+func trackMissingRequest(m *gotgbot.Message, s movieSearch) (mongo.RequestTitle, bool) {
 	if m == nil || m.From == nil || m.From.IsBot || m.SenderChat != nil || m.ForwardOrigin != nil {
-		return
+		return mongo.RequestTitle{}, false
 	}
 	ctx, cancel := context.WithTimeout(_app.Ctx, 2*time.Second)
 	defer cancel()
 	q, ok := requestQuery(m.Text, s, lookupTitleAlias(ctx))
 	if !ok {
-		return
+		return mongo.RequestTitle{}, false
 	}
 	now := time.Now()
 	if err := _app.DB.RecordMiss(ctx, q, m.From.Id, requestDay(now), now); err != nil {
 		_app.Log.Warn("request count unavailable", zap.Error(err))
+		return mongo.RequestTitle{}, false
 	}
+	return q, true
 }
 
 func requestLabel(q mongo.RequestTitle) string {

@@ -18,9 +18,9 @@ var importNoise = regexp.MustCompile(`(?i)^(?:sub|subs|subtitle[s]?|malayalam su
 var privateNonTitle = regexp.MustCompile(`(?i)[\r\n@/:=₹]|\b(?:otp|password|passcode|utr|upi|receipt|payment|transaction|razorpay|redeem|account|phone|mobile|secret|email|pin|cvv|bank|address|refund|subscription|contact|login|credit card|debit card|my number|call me|dm me|how are you|please help|good morning|good night|bot down|not working)\b|[0-9]{5,}`)
 
 type privateCheck struct {
-	owner int64
-	query mongo.RequestTitle
-	until time.Time
+	owner, chat int64
+	query       mongo.RequestTitle
+	until       time.Time
 }
 
 var pendingChecks = struct {
@@ -65,6 +65,12 @@ func queuePrivateMiss(parent context.Context, m *gotgbot.Message, q mongo.Reques
 }
 
 func adminRequestButton(owner int64, q mongo.RequestTitle) []gotgbot.InlineKeyboardButton {
+	return reviewButton(owner, owner, q)
+}
+func reviewButton(owner, chat int64, q mongo.RequestTitle) []gotgbot.InlineKeyboardButton {
+	if owner <= 0 || chat == 0 {
+		return nil
+	}
 	now := time.Now()
 	pendingChecks.Lock()
 	defer pendingChecks.Unlock()
@@ -77,7 +83,7 @@ func adminRequestButton(owner int64, q mongo.RequestTitle) []gotgbot.InlineKeybo
 		return nil
 	}
 	token := "askadmin|" + functions.RandString(20)
-	pendingChecks.items[token] = privateCheck{owner, q, now.Add(10 * time.Minute)}
+	pendingChecks.items[token] = privateCheck{owner, chat, q, now.Add(10 * time.Minute)}
 	return []gotgbot.InlineKeyboardButton{{Text: "📩 Request Admin to Add Files", Style: "primary", CallbackData: token}}
 }
 func addImportPrompt(rows [][]gotgbot.InlineKeyboardButton, row []gotgbot.InlineKeyboardButton) [][]gotgbot.InlineKeyboardButton {
@@ -86,11 +92,11 @@ func addImportPrompt(rows [][]gotgbot.InlineKeyboardButton, row []gotgbot.Inline
 	}
 	return append([][]gotgbot.InlineKeyboardButton{row}, rows...)
 }
-func takePrivateCheck(key string, id int64, now time.Time) (mongo.RequestTitle, bool) {
+func takeReview(key string, id, chat int64, now time.Time) (mongo.RequestTitle, bool) {
 	pendingChecks.Lock()
 	defer pendingChecks.Unlock()
 	v, ok := pendingChecks.items[key]
-	if !ok || v.owner != id || !now.Before(v.until) {
+	if !ok || v.owner != id || v.chat != chat || !now.Before(v.until) {
 		return mongo.RequestTitle{}, false
 	}
 	delete(pendingChecks.items, key)
@@ -105,15 +111,15 @@ func requestAdminReview(bot *gotgbot.Bot, u *ext.Context) error {
 		_, e := cb.Answer(bot, &gotgbot.AnswerCallbackQueryOpts{Text: s, ShowAlert: true})
 		return e
 	}
-	if cb.Message == nil || cb.Message.GetChat().Type != "private" || cb.Message.GetChat().Id != cb.From.Id || cb.From.IsBot {
-		return answer("Use your own private search.")
+	if cb.Message == nil || cb.From.IsBot {
+		return answer("Use your own search.")
 	}
 	if blocked, e := _app.DB.IsUserBlocked(cb.From.Id); e != nil || blocked {
 		return answer("Search unavailable.")
 	}
-	q, ok := takePrivateCheck(cb.Data, cb.From.Id, time.Now())
+	q, ok := takeReview(cb.Data, cb.From.Id, cb.Message.GetChat().Id, time.Now())
 	if !ok {
-		return answer("Already used or expired. Search again to request a new check.")
+		return answer("Only the requester can use this once. Search again if expired.")
 	}
 	ctx, cancel := context.WithTimeout(_app.Ctx, 3*time.Second)
 	defer cancel()

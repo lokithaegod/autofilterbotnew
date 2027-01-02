@@ -61,7 +61,7 @@ func requestedMedia(a mongo.AvailabilityAlert, f *model.File) bool {
 		return false
 	}
 	key := p.movieSizeIdentity(name, f.FileSize)
-	return key != "" && (a.Year == "" || strings.HasPrefix(key, a.Year+"|"))
+	return key != "" // movieSizeIdentity already rejects conflicting years.
 }
 
 func wakeReady() {

@@ -233,7 +233,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	}
 	if len(files) == 0 && len(premiumPages) == 0 {
 		if premiumErr == nil && searchContext.Err() == nil && ctx.Message != nil {
-			trackMissingRequest(ctx.Message, search)
+			if q, ok := trackMissingRequest(ctx.Message, search); ok && ctx.Message.Chat.Id < 0 && (ctx.Message.Chat.Type == "supergroup" || ctx.Message.Chat.Type == "group") {
+				adminRow = reviewButton(requestOwner(ctx.Message), ctx.Message.Chat.Id, q)
+			}
 		}
 		if search.audio == "" && search.year == "" {
 			suggestions, suggestErr := SuggestTitles(search.title)

@@ -6,7 +6,6 @@ import (
 	"os"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
@@ -20,23 +19,14 @@ var providerName = regexp.MustCompile("^[a-z0-9]+(?: [a-z0-9]+)*$")
 var movieYearToken = regexp.MustCompile("^(19|20)[0-9]{2}$")
 var noProviderMatch = errors.New("no confirmed provider match")
 
-// Require an exact movie title before the release year. A short substring
+// Require an exact movie title and reject conflicting release years. A short substring
 // or the first result in a list is not sufficient evidence of a match.
 func matchesImport(name, title, year, audio string) bool {
 	if !captiontags.IsVideoUpload(name, false) || autofilter.IsEpisode(name) {
 		return false
 	}
-	words := strings.Fields(strings.ToLower(autofilter.ButtonTitle(name)))
-	for i := 1; i < len(words); i++ {
-		if !movieYearToken.MatchString(words[i]) || strings.Join(words[:i], " ") != title {
-			continue
-		}
-		if year != "" && words[i] != year {
-			return false
-		}
-		return audio == "" || detectedAudio(model.File{FileName: name}, false)[audio]
-	}
-	return false
+	p := importPlan{title: title, year: year}
+	return !standaloneEpisode.MatchString(name) && p.movieSizeIdentity(name, 1) != "" && (audio == "" || detectedAudio(model.File{FileName: name}, false)[audio])
 }
 
 func importQuery(title, year, audio string) string {
@@ -142,8 +132,16 @@ func fetchImports(ctx context.Context, client *telegram.Client, ownerID, store i
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if e = plan.search(ctx, client, target, provider); e != nil {
-			return e
+		queries := []string{importQuery(plan.title, plan.year, plan.audio)}
+		// A year in the provider search can hide undated files. Validate the
+		// original request first, then re-check each returned document locally.
+		if provider == proSearchBot && plan.year != "" && queries[0] != "" {
+			queries = append(queries, plan.title)
+		}
+		for _, query := range queries {
+			if e = plan.search(ctx, client, target, provider, query); e != nil {
+				return e
+			}
 		}
 		if plan.posted > 0 || plan.matched {
 			break

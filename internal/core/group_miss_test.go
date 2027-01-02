@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/amarnathcjd/gogram/telegram"
 	"strings"
@@ -45,7 +46,7 @@ func TestImportMovieIdentity(t *testing.T) {
 		{"The.Chaser.2009.Korean.mkv", false},
 		{"The.Chaser.2008.Tamil.mp4", false},
 		{"The.Chaser.2.2008.Korean.mkv", false},
-		{"The.Chaser.Korean.mp4", false},
+		{"The.Chaser.Korean.mp4", true},
 	} {
 		if matchesImport(tc.name, "the chaser", "2008", "kor") != tc.ok {
 			t.Error(tc)
@@ -169,5 +170,53 @@ func TestStoreSameMB(t *testing.T) {
 	tv.index("The.Mentalist.S01E01.mkv", size)
 	if tv.seen[tv.fileKey("The.Mentalist.S01E02.mkv", size, true)] {
 		t.Fatal("different episode")
+	}
+}
+
+func TestMoviePages(t *testing.T) {
+	p := newImportPlan("hello", "2007", "")
+	var pages moviePages
+	for i := 1; i <= 7; i++ {
+		labels := []string{}
+		for j := 0; j < 6; j++ {
+			labels = append(labels, fmt.Sprintf("[%d MB] Hello Malayalam 720p", i*1000+100*j))
+		}
+		if i != 7 {
+			labels = append(labels, "Next »")
+		}
+		kb := resultList(labels...)
+		if !pages.accept(p, kb) {
+			t.Fatal(i)
+		}
+		for j := 0; j < 6; j++ {
+			if d := pages.action(); len(d) != 1 || d[0] != byte(j) {
+				t.Fatal(i, j, d)
+			}
+		}
+		if d := pages.action(); (d != nil) != (i != 7) {
+			t.Fatal(i, d)
+		}
+		if pages.accept(p, kb) {
+			t.Fatal("stale page")
+		}
+	}
+	if pages.count != 7 {
+		t.Fatal(pages.count)
+	}
+	for _, name := range []string{"Hello.mkv", "Hello.Malayalam.HDTVRip.720p.mkv", "Hello 2007 1080p.mkv"} {
+		if p.fileKey(name, 1<<30, false) == "" {
+			t.Fatal(name)
+		}
+	}
+	for _, name := range []string{"Say Hello For Me 2007.mkv", "Hello Brother 720p.mkv", "Hello 2008.mkv", "Hello Malayalam 2011.mkv", "Hello S01E03.mkv", "Hello 2.mkv", "Hello.srt"} {
+		if p.fileKey(name, 1<<30, false) != "" {
+			t.Fatal(name)
+		}
+	}
+	p.index("Hello.2007.1080p.mkv", 1000<<20)
+	for _, mb := range []int64{900, 901, 1099, 1100} {
+		if p.closeMovie("|test", mb<<20) != (mb > 900 && mb < 1100) {
+			t.Fatal(mb)
+		}
 	}
 }
