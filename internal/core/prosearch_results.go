@@ -32,6 +32,7 @@ type importPlan struct {
 	title, year, audio      string
 	season, episode         int
 	movies, series, matched bool
+	sizes                   movieSizes
 	seen                    map[string]bool
 	posted                  int
 }
@@ -158,6 +159,7 @@ func (p *importPlan) index(name string, size int64) {
 		return
 	}
 	if key := p.movieSizeIdentity(name, size); key != "" && size > 0 {
+		p.rememberMovie(key, size)
 		p.seen[key] = true
 		if matchesImport(name, p.title, p.year, "") {
 			p.movies = true
@@ -219,7 +221,7 @@ func (p *importPlan) buttons(kb *telegram.ReplyInlineMarkup, tv bool, page int) 
 					picks = append(picks, choice{b.Data, r, key})
 				}
 			} else if matchesImport(label+".mkv", p.title, p.year, "") {
-				picks = append(picks, choice{data: b.Data})
+				picks = append(picks, choice{data: b.Data, rank: movieResolution(label)})
 			}
 		}
 	}
@@ -298,7 +300,28 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 	page := 1
 	var waiting string
 	waitUntil := -1
-	for poll := 0; poll < 30 && p.posted < 3; poll++ {
+	pollLimit, attemptLimit := 30, 10
+	if !tv {
+		pollLimit, attemptLimit = 60, 30
+	}
+	var movies []*telegram.NewMessage
+	collected := map[int64]bool{}
+	finish := func() error {
+		sort.SliceStable(movies, func(i, j int) bool {
+			a, b := movies[i].File, movies[j].File
+			return betterMovie(a.Name, a.Size, b.Name, b.Size)
+		})
+		for _, m := range movies {
+			k := p.fileKey(m.File.Name, m.File.Size, false)
+			if k != "" {
+				if e := p.postCandidate(ctx, c, target, m, k, false); e != nil {
+					return e
+				}
+			}
+		}
+		return nil
+	}
+	for poll := 0; poll < pollLimit; poll++ {
 		if err = pauseImport(ctx, 3*time.Second); err != nil {
 			return err
 		}
@@ -329,7 +352,7 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			// Protected notices may still require owner action. Never copy their contents.
 			if m.File == nil && joinRequired(m.Message.Message) {
 				notifyImportJoin(ctx, provider)
-				return nil
+				return finish()
 			}
 			if m.Message.Noforwards {
 				continue
@@ -348,62 +371,18 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 			waiting = ""
 			waitUntil = -1
 			p.matched = true
-			if p.seen[k] {
-				importDuplicate(k)
+			if !tv {
+				if !collected[m.Document().ID] {
+					collected[m.Document().ID] = true
+					movies = append(movies, m)
+				}
 				continue
 			}
-			if p.posted > 0 {
-				if e = pauseImport(ctx, 10*time.Second); e != nil {
-					return e
-				}
-			}
-			// The catalog can change while waiting for the provider.
-			if e = p.inventory(ctx); e != nil {
-				return e
-			}
-			if p.seen[k] || (!tv && p.seen["|"+movieSizeKey(m.File.Size)]) {
-				importDuplicate(k)
-				continue
-			}
-			reserved, attempted := false, false
-			result, e := laneCall(ctx, &telegramLane, func() (*telegram.NewMessage, error) {
-				var reserveErr error
-				reserved, reserveErr = _app.DB.ReserveImport(ctx, m.Document().ID)
-				if reserveErr != nil || !reserved {
-					return nil, reserveErr
-				}
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				attempted = true
-				return c.SendMedia(target, m.Document(), storeMediaOptions(m.File.Name, m.Message.Message))
-			})
-			if e != nil {
-				if _, refused := accountFloodDelay(e); reserved && (!attempted || refused) {
-					save, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-					if _app.DB.ReleaseRefusedImport(save, m.Document().ID) != nil {
-						_app.Log.Warn("unable to release refused import hold")
-					}
-					done()
-				}
-				return e
-			}
-			p.seen[k] = true
-			if !reserved {
-				importDuplicate(k)
-				continue
-			}
-			if result == nil || result.ID <= 0 {
-				return noProviderMatch
-			}
-			p.posted++
-			recordPostedFile(m.File.Name, m.File.Size, result.ID, tv)
-			_app.Log.Info("group import forwarded to movie store")
-			if e = _app.DB.ConfirmImport(ctx, m.Document().ID); e != nil {
+			if e = p.postCandidate(ctx, c, target, m, k, true); e != nil {
 				return e
 			}
 			if p.posted == 3 {
-				return nil
+				return finish()
 			}
 		}
 		for _, m := range messages {
@@ -413,7 +392,7 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		}
 		if menu == 0 {
 			if poll >= 3 || p.matched {
-				return nil
+				return finish()
 			}
 			continue
 		}
@@ -421,8 +400,8 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		if poll < waitUntil {
 			continue
 		}
-		if attempts >= 10 {
-			return nil
+		if attempts >= attemptLimit {
+			return finish()
 		}
 		var selected []byte
 		for _, pick := range picks {
@@ -435,7 +414,7 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		}
 		if selected == nil {
 			if page >= 3 || next == nil || used[string(next)] {
-				return nil
+				return finish()
 			}
 			selected = next
 			page++
@@ -447,6 +426,68 @@ func (p *importPlan) search(ctx context.Context, c *telegram.Client, target *tel
 		if e = tap(selected); e != nil {
 			return e
 		}
+	}
+	return finish()
+}
+
+func (p *importPlan) postCandidate(ctx context.Context, c *telegram.Client, target *telegram.InputPeerChannel, m *telegram.NewMessage, k string, tv bool) error {
+	var e error
+	if p.seen[k] || (!tv && p.closeMovie(k, m.File.Size)) {
+		importDuplicate(k)
+		return nil
+	}
+	if p.posted > 0 {
+		if e = pauseImport(ctx, 10*time.Second); e != nil {
+			return e
+		}
+	}
+	// The catalog can change while waiting for the provider.
+	if e = p.inventory(ctx); e != nil {
+		return e
+	}
+	if p.seen[k] || (!tv && p.closeMovie(k, m.File.Size)) {
+		importDuplicate(k)
+		return nil
+	}
+	reserved, attempted := false, false
+	result, e := laneCall(ctx, &telegramLane, func() (*telegram.NewMessage, error) {
+		var reserveErr error
+		reserved, reserveErr = _app.DB.ReserveImport(ctx, m.Document().ID)
+		if reserveErr != nil || !reserved {
+			return nil, reserveErr
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		attempted = true
+		return c.SendMedia(target, m.Document(), storeMediaOptions(m.File.Name, m.Message.Message))
+	})
+	if e != nil {
+		if _, refused := accountFloodDelay(e); reserved && (!attempted || refused) {
+			save, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			if _app.DB.ReleaseRefusedImport(save, m.Document().ID) != nil {
+				_app.Log.Warn("unable to release refused import hold")
+			}
+			done()
+		}
+		return e
+	}
+	p.seen[k] = true
+	if !reserved {
+		importDuplicate(k)
+		return nil
+	}
+	if result == nil || result.ID <= 0 {
+		return noProviderMatch
+	}
+	if !tv {
+		p.rememberMovie(k, m.File.Size)
+	}
+	p.posted++
+	recordPostedFile(m.File.Name, m.File.Size, result.ID, tv)
+	_app.Log.Info("group import forwarded to movie store")
+	if e = _app.DB.ConfirmImport(ctx, m.Document().ID); e != nil {
+		return e
 	}
 	return nil
 }

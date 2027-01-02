@@ -197,6 +197,23 @@ func TestReadyChannel(t *testing.T) {
 	if len(calls) != 0 {
 		t.Fatal("unexpected sends")
 	}
+	// The lower-resolution post won the initial alert claim. The DM should
+	// still select the highest matching indexed version.
+	high := *post
+	doc := *post.Document
+	doc.FileUniqueId = "better"
+	doc.FileId = "telegram2"
+	doc.FileName = "The.Chaser.2008.Korean.1080p.mkv"
+	doc.FileSize = 1500 << 20
+	high.Document = &doc
+	high.MessageId++
+	if e := dispatcher.ProcessUpdate(bot, &gotgbot.Update{ChannelPost: &high}, nil); e != nil {
+		t.Fatal(e)
+	}
+	first, e := db.GetFile("actual")
+	if e != nil || bestMovie(ctx, manual, first).UniqueId != "better" {
+		t.Fatal("wrong indexed quality", e)
+	}
 	if !availabilityHours(time.Now()) {
 		return
 	}
