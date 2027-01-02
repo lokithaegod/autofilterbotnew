@@ -210,7 +210,15 @@ func deliverAvailabilityAlert(ctx context.Context, bot *gotgbot.Bot, a mongo.Ava
 		if !requestedMedia(a, file) || file.UniqueId != a.ReadyFile {
 			return nil
 		}
-		text, buttons = readyMessage(a, file, bot.Username, _app.Config.GetShortener().ApiKey != "")
+		plan := newImportPlan(a.Title, a.Year, a.Audio)
+		if k, _ := plan.tvKey(file.OriginalFileName); k != "" || plan.series {
+			text, buttons = readyMessage(a, file, bot.Username, _app.Config.GetShortener().ApiKey != "")
+		} else {
+			if a.Year == "" {
+				a.Year, _, _ = strings.Cut(plan.movieSizeIdentity(file.OriginalFileName, file.FileSize), "|")
+			}
+			text, buttons = movieReadyMessage(a, bestMovie(ctx, a, file), bot.Username, _app.Config.GetShortener().ApiKey != "")
+		}
 	} else {
 		if !a.AutoUntil.IsZero() {
 			return nil
