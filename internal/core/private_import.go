@@ -15,7 +15,7 @@ import (
 )
 
 var importNoise = regexp.MustCompile(`(?i)^(?:sub|subs|subtitle[s]?|malayalam sub[s]?|dubbed|dub|ok|thank you|thanks|hi|hello|pls|please)$`)
-var privateNonTitle = regexp.MustCompile(`(?i)[\r\n@/:=₹]|\b(?:otp|password|passcode|utr|upi|receipt|payment|transaction|razorpay|redeem|account number|phone number)\b|[0-9]{5,}`)
+var privateNonTitle = regexp.MustCompile(`(?i)[\r\n@/:=₹]|\b(?:otp|password|passcode|utr|upi|receipt|payment|transaction|razorpay|redeem|account|phone|mobile|secret|email|pin|cvv|bank|address|refund|subscription|contact|login|credit card|debit card|my number|call me|dm me|how are you|please help|good morning|good night|bot down|not working)\b|[0-9]{5,}`)
 
 type privateCheck struct {
 	owner int64
@@ -31,19 +31,40 @@ var pendingChecks = struct {
 func eligibleDM(m *gotgbot.Message) bool {
 	return m != nil && m.From != nil && !m.From.IsBot && m.From.Id > 0 && m.Chat.Type == "private" && m.Chat.Id == m.From.Id && m.SenderChat == nil && m.ForwardOrigin == nil && m.ReplyToMessage == nil && m.ViaBot == nil && !autofilter.IsBadQuery(m.Text, m.Entities) && !privateNonTitle.MatchString(m.Text)
 }
-func privateImport(m *gotgbot.Message, s movieSearch, found bool) []gotgbot.InlineKeyboardButton {
-	if !eligibleDM(m) || (importNoise.MatchString(s.title) && !functions.YearQualifiedGreeting(s.title, s.year)) {
-		return nil
+
+// Only direct searches can enter this path. Never forward the raw message.
+var conversationText = regexp.MustCompile(`(?i)^(?:hello |hey |hi |can you |could you |please |i need |my name |i am |where is |how do |why |send me |thank |sorry |admin |bro )`)
+var privateDigits = regexp.MustCompile(`(?:[0-9][ .()+_-]*){7,}`)
+
+func privateTitle(m *gotgbot.Message, s movieSearch) (mongo.RequestTitle, bool) {
+	if !eligibleDM(m) || privateDigits.MatchString(m.Text) || (importNoise.MatchString(s.title) && !functions.YearQualifiedGreeting(s.title, s.year)) {
+		return mongo.RequestTitle{}, false
 	}
-	// The search has already resolved title aliases. Keep raw messages out of the queue.
 	q, ok := requestQuery(m.Text, s, nil)
-	if !ok || importQuery(q.Title, q.Year, q.Audio) == "" {
-		return nil
+	if !ok || importQuery(q.Title, q.Year, q.Audio) == "" || privateNonTitle.MatchString(q.Title) {
+		return mongo.RequestTitle{}, false
 	}
-	if found {
-		queueDiscussion(m, s)
-		return nil
+	return q, true
+}
+
+func queuePrivateMiss(parent context.Context, m *gotgbot.Message, q mongo.RequestTitle) string {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	if !importReady.Load() {
+		return "Automatic search is temporarily unavailable."
 	}
+	now := time.Now()
+	a := mongo.AvailabilityAlert{UserID: m.From.Id, Title: q.Title, Year: q.Year, Audio: q.Audio}
+	if err := _app.DB.WatchImport(ctx, a, newImportPlan(q.Title, q.Year, q.Audio).title, now); err != nil {
+		return "Could not queue the search. Please try again."
+	}
+	if err := _app.DB.QueueImport(ctx, q, now); err != nil {
+		return "Could not queue the search. Please try again."
+	}
+	return "🔎 Queued for ProSearch. I’ll message you if a matching file is added within 24 hours."
+}
+
+func adminRequestButton(owner int64, q mongo.RequestTitle) []gotgbot.InlineKeyboardButton {
 	now := time.Now()
 	pendingChecks.Lock()
 	defer pendingChecks.Unlock()
@@ -55,9 +76,9 @@ func privateImport(m *gotgbot.Message, s movieSearch, found bool) []gotgbot.Inli
 	if len(pendingChecks.items) >= 2048 {
 		return nil
 	}
-	token := "dmcheck|" + functions.RandString(20)
-	pendingChecks.items[token] = privateCheck{m.From.Id, q, now.Add(10 * time.Minute)}
-	return []gotgbot.InlineKeyboardButton{{Text: "🔎 Send title to ProSearch", CallbackData: token}}
+	token := "askadmin|" + functions.RandString(20)
+	pendingChecks.items[token] = privateCheck{owner, q, now.Add(10 * time.Minute)}
+	return []gotgbot.InlineKeyboardButton{{Text: "📩 Request Admin to Add Files", Style: "primary", CallbackData: token}}
 }
 func addImportPrompt(rows [][]gotgbot.InlineKeyboardButton, row []gotgbot.InlineKeyboardButton) [][]gotgbot.InlineKeyboardButton {
 	if len(row) == 0 {
@@ -75,9 +96,9 @@ func takePrivateCheck(key string, id int64, now time.Time) (mongo.RequestTitle, 
 	delete(pendingChecks.items, key)
 	return v.query, true
 }
-func confirmPrivateImport(bot *gotgbot.Bot, u *ext.Context) error {
+func requestAdminReview(bot *gotgbot.Bot, u *ext.Context) error {
 	cb := u.CallbackQuery
-	if cb == nil || !strings.HasPrefix(cb.Data, "dmcheck|") {
+	if cb == nil || !strings.HasPrefix(cb.Data, "askadmin|") {
 		return nil
 	}
 	answer := func(s string) error {
@@ -86,9 +107,6 @@ func confirmPrivateImport(bot *gotgbot.Bot, u *ext.Context) error {
 	}
 	if cb.Message == nil || cb.Message.GetChat().Type != "private" || cb.Message.GetChat().Id != cb.From.Id || cb.From.IsBot {
 		return answer("Use your own private search.")
-	}
-	if !importReady.Load() {
-		return answer("ProSearch is unavailable. Try again later.")
 	}
 	if blocked, e := _app.DB.IsUserBlocked(cb.From.Id); e != nil || blocked {
 		return answer("Search unavailable.")
@@ -99,9 +117,12 @@ func confirmPrivateImport(bot *gotgbot.Bot, u *ext.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(_app.Ctx, 3*time.Second)
 	defer cancel()
-	watchImport(ctx, cb.From.Id, q)
-	if _app.DB.QueueImport(ctx, q, time.Now()) != nil {
-		return answer("Could not queue the title. Please search again.")
+	ok, err := _app.DB.FlagAdminRequest(ctx, q, time.Now())
+	if err != nil {
+		return answer("Could not flag the request. Please search again.")
 	}
-	return answer("Title queued for ProSearch. I’ll DM you if a matching file is added within 24 hours.")
+	if !ok {
+		return answer("This request is no longer pending.")
+	}
+	return answer("✅ Your request is flagged for admin review.")
 }

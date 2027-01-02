@@ -23,6 +23,7 @@ type RequestTitle struct {
 	ID                         string `bson:"_id"`
 	Title, Year, Audio, Status string
 	Last, Changed              time.Time
+	AdminReview                bool `bson:"admin_review,omitempty"`
 	Alerted                    int
 	DailyUsers                 int `bson:"dailyUsers"`
 }
@@ -95,8 +96,14 @@ func (c *Client) RequestByID(ctx context.Context, id string) (q RequestTitle, er
 	return
 }
 
+// One admin flag per pending title, regardless of the number of taps.
+func (c *Client) FlagAdminRequest(ctx context.Context, q RequestTitle, now time.Time) (bool, error) {
+	r, err := c.db.Collection(requestTitles).UpdateOne(ctx, bson.M{"_id": importID(q), "status": Pending}, bson.M{"$set": bson.M{"admin_review": true, "next": now}})
+	return err == nil && r.MatchedCount == 1, err
+}
+
 func (c *Client) SetRequestStatus(ctx context.Context, id, from, to string, now time.Time) (bool, error) {
-	update := bson.M{"status": to, "changed": now, "next": now}
+	update := bson.M{"admin_review": false, "status": to, "changed": now, "next": now}
 	r, err := c.db.Collection(requestTitles).UpdateOne(ctx, bson.M{"_id": id, "status": from}, bson.M{"$set": update})
 	return err == nil && r.ModifiedCount == 1, err
 }
