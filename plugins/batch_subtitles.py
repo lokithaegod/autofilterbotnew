@@ -451,7 +451,8 @@ async def mux_batch(client, status, pairs, user, *, direct=False, track_preset=N
             skipped.append(f"Existing post {duplicate} · {display_filename(video[1])[:180]}")
         except Exception as exc:
             await ops.count(failed=1)
-            await ops.alert(client, f"Batch download or mux failed · {type(exc).__name__}")
+            detail = str(exc)[:200] if isinstance(exc, MuxIntegrityError) else type(exc).__name__
+            await ops.alert(client, f"Batch download or mux failed · {detail}")
             logger.exception("Batch episode failed (%s)", episode)
             reason = f" · {exc}" if isinstance(exc, MuxIntegrityError) else ""
             if track_preset and isinstance(exc, ValueError) and not reason:

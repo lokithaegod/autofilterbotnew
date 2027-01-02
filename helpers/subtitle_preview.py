@@ -179,11 +179,13 @@ async def _execute(*args, timeout=150, progress=None, duration=None):
                 logger.warning("%s exited with status %s: %s", args[0], process.returncode, detail or "(no stderr)")
                 if "Stream ends prematurely" in detail:
                     raise PreviewStreamError("The video stream ended early.")
+                if "non-monotonic dts" in detail.lower() or "non monotonically increasing dts" in detail.lower():
+                    raise MissingPacketTimestamp("Non-monotonic DTS in output stream.")
                 if "Can't write packet with unknown timestamp" in detail:
                     raise MissingPacketTimestamp("The muxer could not write a packet without a timestamp.")
                 if args[0] == "ffprobe":
                     raise ValueError("FFprobe could not read video metadata.")
-                raise ValueError("FFmpeg could not create the sample from these files.")
+                raise ValueError(f"FFmpeg failed with status {process.returncode}. Check input tracks.")
             if progress is not None and duration:
                 await progress(duration, duration)
             return stdout

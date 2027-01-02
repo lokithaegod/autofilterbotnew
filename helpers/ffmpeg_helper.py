@@ -12,7 +12,7 @@ from pyrogram.types import Message
 from __init__ import LOGGER
 from helpers.utils import get_path_size
 from helpers.display_progress import stage_progress
-from helpers.subtitle_preview import media_command, media_duration
+from helpers.subtitle_preview import media_command, media_duration, MissingPacketTimestamp
 from helpers.mux_integrity import MuxIntegrityError, probe_media, probe_mux_input, validate_mux
 from helpers.track_manager import TrackPlan
 
@@ -129,29 +129,36 @@ async def MergeSubNew(filePath: str, subPath: str, user_id, file_list, remove_tr
         duration = None
     if not duration or not math.isfinite(duration) or duration < 0:
         duration = await media_duration(filePath)
+    repair = False
     for attempt in range(2):
         verified = False
         try:
             source_args = inputs if not attempt else [
                 arg for path in file_list for arg in ("-fflags", "+genpts", "-i", path)
             ]
-            label = "Retrying mux" if attempt else "Muxing subtitle tracks"
+            extra = []
+            if repair:
+                # Supply missing PTS from DTS and correct regressing video DTS only.
+                # Preserve presentation order for B-frames. Require packet verification.
+                extra = ["-bsf:v:0", "setts=pts='if(eq(PTS,NOPTS),DTS,PTS)':dts='if(eq(N,0),DTS,max(DTS,PREV_OUTDTS+1))'"]
+            label = "Repairing timestamps" if repair else "Retrying mux" if attempt else "Muxing subtitle tracks"
             progress = stage_progress(status, label + "…") if status else None
             if live:
                 progress = live.stage(label, video_time=True)
             await media_command(
-                *command, *source_args, *muxcmd, timeout=900, duration=duration,
+                *command, *source_args, *muxcmd[:-1], *extra, output, timeout=900, duration=duration,
                 progress=progress,
             )
             if live:
                 live.stage("Checking video, audio and subtitles")
             finished = await validate_mux(filePath, output, original, expected_subtitles=expected_subtitles,
-                                          expected_audio=expected_audio)
+                                          expected_audio=expected_audio, repaired=repair)
             if plan:
                 plan.verify(finished)
             verified = True
             return output
         except (ValueError, OSError, TimeoutError) as exc:
+            repair = isinstance(exc, MissingPacketTimestamp)
             LOGGER.warning("Mux attempt %s failed validation or processing: %s", attempt + 1, exc)
             if attempt:
                 raise MuxIntegrityError(f"Mux validation failed: {exc}") from exc
