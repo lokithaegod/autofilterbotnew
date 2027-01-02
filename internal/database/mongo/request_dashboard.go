@@ -209,10 +209,22 @@ func (c *Client) QueueImport(ctx context.Context, q RequestTitle, now time.Time)
 	_, err := c.db.Collection(importQueue).UpdateOne(ctx, bson.M{"_id": importID(q)}, bson.M{"$max": bson.M{"last": now, "expires": now.Add(24 * time.Hour)}, "$setOnInsert": bson.M{"title": q.Title, "year": q.Year, "audio": q.Audio}}, options.Update().SetUpsert(true))
 	return err
 }
+
+// Release backfill for the requested title only. The deployment window is
+// shorter than the queue TTL. Never steal an active worker's lease.
+func (c *Client) RetryHelloOnce(ctx context.Context, now time.Time) (bool, error) {
+	q := RequestTitle{Title: "hello", Year: "2007"}
+	filter := bson.M{"_id": importID(q), "pages_v2": bson.M{"$ne": true}, "stage": bson.M{"$ne": "checking"}}
+	r, e := c.db.Collection(importQueue).UpdateOne(ctx, filter, bson.M{"$set": bson.M{"title": q.Title, "year": q.Year, "audio": "", "pages_v2": true, "priority": 1, "last": now, "expires": now.Add(24 * time.Hour), "stage": "waiting", "failed": false}, "$unset": bson.M{"retry": ""}}, options.Update().SetUpsert(true))
+	if mongo.IsDuplicateKeyError(e) {
+		return false, nil
+	}
+	return e == nil && (r.ModifiedCount+r.UpsertedCount) > 0, e
+}
 func (c *Client) ClaimImport(ctx context.Context, since, now time.Time, retry time.Duration) (RequestTitle, error) {
 	var q RequestTitle
 	filter := dueImports(since, now)
-	err := c.db.Collection(importQueue).FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{"retry": now.Add(retry), "failed": false, "stage": "checking"}}, options.FindOneAndUpdate().SetSort(bson.D{{Key: "retry", Value: 1}, {Key: "last", Value: 1}, {Key: "_id", Value: 1}})).Decode(&q)
+	err := c.db.Collection(importQueue).FindOneAndUpdate(ctx, filter, bson.M{"$unset": bson.M{"priority": ""}, "$set": bson.M{"retry": now.Add(retry), "failed": false, "stage": "checking"}}, options.FindOneAndUpdate().SetSort(bson.D{{Key: "priority", Value: -1}, {Key: "retry", Value: 1}, {Key: "last", Value: 1}, {Key: "_id", Value: 1}})).Decode(&q)
 	if err != nil {
 		return q, err
 	}

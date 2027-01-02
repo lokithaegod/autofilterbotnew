@@ -27,21 +27,21 @@ func TestGreetingSearch(t *testing.T) {
 	col := db.Collection("files")
 	check := func(want int64) {
 		t.Helper()
-		n, e := col.CountDocuments(ctx, movieSearchFilter("hello", "2007"))
+		n, e := col.CountDocuments(ctx, candidateMovieFilter("hello", "2007"))
 		if e != nil || n != want {
 			t.Fatal(n, e)
 		}
 	}
-	for _, name := range []string{"Say Hello For Me (2007) 720p WEBRip.mkv", "Hello 2008.mkv", "Hello Brother 2007.mkv", "Hello 20070.mkv"} {
+	for _, name := range []string{"Say Hello For Me (2007) 720p WEBRip.mkv", "Hello 2008.mkv", "Hello Brother 2007.mkv", "Hello 20070.mkv", "Hello Malayalam 2009.mkv", "Hello Brother.mkv"} {
 		if _, e := col.InsertOne(ctx, bson.M{"file_name": name, "original_file_name": name}); e != nil {
 			t.Fatal(e)
 		}
 	}
 	check(0)
-	for _, name := range []string{"Hello 2007 Malayalam", "[CC].Hello.(2007).mkv", "@cine_budd_y.Hello.2007.1080p.mkv"} {
+	for _, name := range []string{"Hello Malayalam 720p.mkv", "Hello.mkv", "Hello 2007 Malayalam", "[CC].Hello.(2007).mkv", "@cine_budd_y.Hello.2007.1080p.mkv"} {
 		if _, e := col.InsertOne(ctx, bson.M{"file_name": name}); e != nil {
 			t.Fatal(e)
 		}
 	}
-	check(3)
+	check(5)
 }

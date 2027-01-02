@@ -75,3 +75,48 @@ func TestAutoPrivateRequest(t *testing.T) {
 		t.Fatal("stale request", e)
 	}
 }
+
+func TestHelloRetry(t *testing.T) {
+	if os.Getenv("REQUEST_TEST_MONGO") != "1" {
+		t.Skip("isolated MongoDB required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	db, err := mongo.NewClient(ctx, "mongodb://127.0.0.1:27189", zap.NewNop(), mongo.NewClientOpts{DatabaseName: "test_retry_" + primitive.NewObjectID().Hex()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Shutdown()
+	now := time.Now()
+	q := mongo.RequestTitle{Title: "hello", Year: "2007"}
+	if err = db.QueueImport(ctx, q, now); err != nil {
+		t.Fatal(err)
+	}
+	claim := func() mongo.RequestTitle {
+		v, e := db.ClaimImport(ctx, now.Add(-24*time.Hour), now, time.Hour)
+		if e != nil || v.Title != "hello" || v.Year != "2007" {
+			t.Fatal(v, e)
+		}
+		return v
+	}
+	v := claim()
+	if ok, e := db.RetryHelloOnce(ctx, now); ok || e != nil {
+		t.Fatal("active lease", e)
+	}
+	if err = db.ImportFinished(ctx, v.ID, "added", now); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueueImport(ctx, mongo.RequestTitle{Title: "other"}, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, e := db.RetryHelloOnce(ctx, now); !ok || e != nil {
+		t.Fatal("schedule", e)
+	}
+	claim()
+	if err = db.ImportFinished(ctx, v.ID, "added", now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, e := db.RetryHelloOnce(ctx, now); ok || e != nil {
+		t.Fatal("replay", e)
+	}
+}

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -84,6 +85,7 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 	go runImportReports(ctx, bot)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	retryRelease := os.Getenv("RENDER_SERVICE_ID") == "srv-dc0r1767bikc73bktnf0" && strings.EqualFold(bot.Username, "AutofilterMGbot") && time.Now().Before(time.Date(2027, 1, 3, 0, 0, 0, 0, time.UTC))
 	var refresh time.Time
 	var store int64
 	for ctx.Err() == nil {
@@ -97,12 +99,24 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 			}
 		}
 		if store != 0 {
-			cycle, stop := context.WithTimeout(ctx, 9*time.Minute)
+			cycle, stop := context.WithTimeout(ctx, 45*time.Minute)
 			settings, err := _app.DB.ImportSettings(cycle)
 			if err == nil && !settings.Paused && !time.Now().Before(telegramLane.deadline(cycle)) {
-				q, claimErr := _app.DB.ClaimImport(cycle, now.Add(-24*time.Hour), now, 11*time.Minute)
+				if retryRelease {
+					scheduled, e := _app.DB.RetryHelloOnce(cycle, now)
+					if e == nil {
+						retryRelease = false
+					}
+					if scheduled {
+						_app.Log.Info("Hello 2007 retry queued")
+					}
+				}
+				q, claimErr := _app.DB.ClaimImport(cycle, now.Add(-24*time.Hour), now, 47*time.Minute)
 				err = claimErr
 				if err == nil {
+					if q.Title == "hello" && q.Year == "2007" && q.Audio == "" {
+						_app.Log.Info("Hello 2007 check started")
+					}
 					startImportRun(requestLabel(q))
 					err = provider(cycle, store, q.Title, q.Year, q.Audio)
 					finishImportRun(ctx, q.ID, err)
