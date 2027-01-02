@@ -63,6 +63,9 @@ func requestRows(rows []mongo.RequestRow, filter string) []mongo.RequestRow {
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		if filter != "recent" && a.Item.AdminReview != b.Item.AdminReview {
+			return a.Item.AdminReview
+		}
 		if filter != "recent" && a.Users != b.Users {
 			return a.Users > b.Users
 		}
@@ -91,6 +94,9 @@ func (v requestView) list(r mongo.RequestReport, now time.Time) (string, request
 	for i := v.page * requestPageSize; i < min((v.page+1)*requestPageSize, len(rows)); i++ {
 		row := rows[i]
 		title := requestLabel(row.Item)
+		if row.Item.AdminReview {
+			title = "📩 " + title
+		}
 		if len([]rune(title)) > 37 {
 			title = string([]rune(title)[:36]) + "…"
 		}
@@ -178,6 +184,9 @@ func (v requestView) detail(ctx context.Context, now time.Time) (string, request
 		demand = "Rising"
 	}
 	text := fmt.Sprintf("🎬 %s\n%s · %s demand%s\n\nLast 30 days · IST\n%d unique users · %d missed searches\nFirst request · %s\nLatest · %s", requestLabel(q), strings.ToUpper(q.Status), demand, note, row.Users, row.Searches, requestTime(row.First), requestTime(row.Last))
+	if q.AdminReview {
+		text += "\n📩 User requested admin review."
+	}
 	if v.action == "stats" {
 		text += "\n\nPeriod · Users / Searches"
 		for _, p := range []string{"1", "y", "7"} {

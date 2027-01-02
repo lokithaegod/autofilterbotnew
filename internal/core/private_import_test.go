@@ -10,8 +10,12 @@ import (
 func TestPrivateTitleGate(t *testing.T) {
 	m := &gotgbot.Message{Chat: gotgbot.Chat{Id: 123, Type: "private"}, From: &gotgbot.User{Id: 123}, Text: "Example Film 2022 Hindi"}
 	s := parseMovieSearch(strings.ToLower(m.Text))
-	row := privateImport(m, s, false)
-	if len(row) != 1 || len(row[0].CallbackData) > 64 || strings.Contains(row[0].CallbackData, "example") {
+	title, valid := privateTitle(m, s)
+	if !valid {
+		t.Fatal("title blocked")
+	}
+	row := adminRequestButton(m.From.Id, title)
+	if len(row) != 1 || !strings.Contains(row[0].Text, "Request Admin to Add Files") || !strings.HasPrefix(row[0].CallbackData, "askadmin|") || len(row[0].CallbackData) > 64 || strings.Contains(row[0].CallbackData, "example") {
 		t.Fatal(row)
 	}
 	key := row[0].CallbackData
@@ -28,9 +32,9 @@ func TestPrivateTitleGate(t *testing.T) {
 	if _, ok := takePrivateCheck(key, 123, time.Now()); ok {
 		t.Fatal("replay")
 	}
-	for _, raw := range []string{"sub", "/start", "my UPI payment", "@contact", "hi", "secret 123456", "hello\nfilm"} {
+	for _, raw := range []string{"sub", "/start", "my UPI payment", "@contact", "hi", "secret 123456", "987 654 3210", "my password is alpha", "OTP 2345", "contact me", "hello\nfilm"} {
 		m.Text = raw
-		if privateImport(m, parseMovieSearch(raw), false) != nil {
+		if _, ok := privateTitle(m, parseMovieSearch(raw)); ok {
 			t.Fatal(raw)
 		}
 	}

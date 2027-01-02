@@ -213,12 +213,22 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 	if premiumErr != nil {
 		_app.Log.Warn("premium search unavailable", zap.Error(premiumErr))
 	}
-	var confirm []gotgbot.InlineKeyboardButton
+	var adminRow []gotgbot.InlineKeyboardButton
+	var notice string
 	if premiumErr == nil && searchContext.Err() == nil {
 		if discussionSources.accepts(ctx.Message, time.Now()) {
 			queueDiscussion(ctx.Message, search)
-		} else if ctx.Data["directImportSearch"] == true && importReady.Load() {
-			confirm = privateImport(ctx.Message, search, len(files) > 0 || len(premiumPages) > 0)
+		} else if ctx.Data["directImportSearch"] == true {
+			if q, ok := privateTitle(ctx.Message, search); ok {
+				if len(files) > 0 || len(premiumPages) > 0 {
+					if importReady.Load() {
+						queueDiscussion(ctx.Message, search)
+					}
+				} else if !conversationText.MatchString(q.Title) || q.Year != "" || newImportPlan(q.Title, q.Year, q.Audio).series {
+					notice = queuePrivateMiss(searchContext, ctx.Message, q) + "\n\n"
+					adminRow = adminRequestButton(ctx.Message.From.Id, q)
+				}
+			}
 		}
 	}
 	if len(files) == 0 && len(premiumPages) == 0 {
@@ -229,10 +239,10 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 			suggestions, suggestErr := SuggestTitles(search.title)
 			if suggestErr == nil && len(suggestions) > 0 {
 				token := saveSuggestionSession(fromUser.Id, inputMessage.GetChat().Id, suggestions)
-				text := "🔎 No exact match for “" + query + "”.\nDid you mean one of these? Tap to search:"
+				text := notice + "🔎 No exact match for “" + query + "”.\nDid you mean one of these? Tap to search:"
 				return bot.SendMessage(inputMessage.GetChat().Id, text, &gotgbot.SendMessageOpts{
 					ReplyParameters: &gotgbot.ReplyParameters{MessageId: inputMessage.GetMessageId()},
-					ReplyMarkup:     gotgbot.InlineKeyboardMarkup{InlineKeyboard: addImportPrompt(suggestionButtons(token, suggestions), confirm)},
+					ReplyMarkup:     gotgbot.InlineKeyboardMarkup{InlineKeyboard: addImportPrompt(suggestionButtons(token, suggestions), adminRow)},
 				})
 			}
 		}
@@ -243,9 +253,9 @@ func _autofilter(bot *gotgbot.Bot, ctx *ext.Context) (*gotgbot.Message, error) {
 		if inputMessage.GetChat().Type == "private" && len("notify|"+query) <= 64 {
 			rows = append([][]gotgbot.InlineKeyboardButton{{{Text: "Notify me when available", CallbackData: "notify|" + query}}}, rows...)
 		}
-		rows = addImportPrompt(rows, confirm)
+		rows = addImportPrompt(rows, adminRow)
 		vals := _app.BasicMessageValues(ctx, map[string]any{"query": query})
-		return bot.SendMessage(inputMessage.GetChat().Id, format.KeyValueFormat(_app.Config.GetNoResultText(), vals), &gotgbot.SendMessageOpts{
+		return bot.SendMessage(inputMessage.GetChat().Id, notice+format.KeyValueFormat(_app.Config.GetNoResultText(), vals), &gotgbot.SendMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{
 				MessageId: inputMessage.GetMessageId(),
 			},
