@@ -11,6 +11,7 @@ import (
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/Jisin0/autofilterbot/internal/captiontags"
+	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/Jisin0/autofilterbot/internal/model"
 	"github.com/amarnathcjd/gogram/telegram"
 )
@@ -39,7 +40,7 @@ func matchesImport(name, title, year, audio string) bool {
 }
 
 func importQuery(title, year, audio string) string {
-	if !providerName.MatchString(title) || len(title) > 100 || unwantedRequest.MatchString(title) {
+	if !providerName.MatchString(title) || len(title) > 100 || (unwantedRequest.MatchString(title) && !functions.YearQualifiedGreeting(title, year)) {
 		return ""
 	}
 	if year != "" {

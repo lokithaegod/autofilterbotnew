@@ -211,6 +211,10 @@ func goatFileSearchFilter(year string) bson.D {
 	if year != "" {
 		pattern = title + `[ ._()\[\]-]+` + regexp.QuoteMeta(year) + `(?:[^a-z0-9]|$)`
 	}
+	return originalTitleFilter(pattern)
+}
+
+func originalTitleFilter(pattern string) bson.D {
 	match := bson.D{{Key: "$regex", Value: pattern}}
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "original_file_name", Value: match}},
@@ -303,6 +307,11 @@ func episodeTitleConstraint(query string) bson.D {
 }
 
 func movieSearchFilter(query, year string) bson.D {
+	// Keep "Say Hello for Me (2007)" from satisfying "Hello 2007".
+	if functions.YearQualifiedGreeting(query, year) {
+		const prefix = `(?i)^[^a-z0-9@\[]*(?:(?:\[[^\]]+\]|@[a-z0-9_]+)[ ._-]+)*`
+		return originalTitleFilter(prefix + regexp.QuoteMeta(query) + `[^a-z0-9]+` + regexp.QuoteMeta(year) + `(?:[^a-z0-9]|$)`)
+	}
 	if strings.EqualFold(strings.TrimSpace(query), "goat") {
 		return goatFileSearchFilter(year)
 	}
