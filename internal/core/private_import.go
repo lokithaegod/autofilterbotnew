@@ -32,7 +32,7 @@ func eligibleDM(m *gotgbot.Message) bool {
 	return m != nil && m.From != nil && !m.From.IsBot && m.From.Id > 0 && m.Chat.Type == "private" && m.Chat.Id == m.From.Id && m.SenderChat == nil && m.ForwardOrigin == nil && m.ReplyToMessage == nil && m.ViaBot == nil && !autofilter.IsBadQuery(m.Text, m.Entities) && !privateNonTitle.MatchString(m.Text)
 }
 func privateImport(m *gotgbot.Message, s movieSearch, found bool) []gotgbot.InlineKeyboardButton {
-	if !eligibleDM(m) || importNoise.MatchString(s.title) {
+	if !eligibleDM(m) || (importNoise.MatchString(s.title) && !functions.YearQualifiedGreeting(s.title, s.year)) {
 		return nil
 	}
 	// The search has already resolved title aliases. Keep raw messages out of the queue.

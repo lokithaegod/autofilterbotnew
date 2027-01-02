@@ -11,16 +11,17 @@ import (
 
 	"github.com/Jisin0/autofilterbot/internal/autofilter"
 	"github.com/Jisin0/autofilterbot/internal/database/mongo"
+	"github.com/Jisin0/autofilterbot/internal/functions"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	driver "go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 )
 
-var unwantedRequest = regexp.MustCompile(`(?i)^(asdf[a-z]*|qwert[a-z]*|zxcv[a-z]*|abcd[a-z]*|hi+|hey+|hello+|help|start|stop|test|ok+|thanks?|thank you|please|movie[s]?|series|link|file[s]?|send|download|good (morning|evening|night)|[._ ]+)$|https?[:/]|www\.|t\.me/|[@/]|\b[a-z0-9.-]+\.(com|net|org|in)\b|[0-9]{8,}`)
+var unwantedRequest = regexp.MustCompile(`(?i)^(asdf[a-z]*|qwert[a-z]*|zxcv[a-z]*|abcd[a-z]*|hi+|hey+|hello+|(?:hi|hey|hello) [0-9]+|help|start|stop|test|ok+|thanks?|thank you|please|movie[s]?|series|link|file[s]?|send|download|good (morning|evening|night)|[._ ]+)$|https?[:/]|www\.|t\.me/|[@/]|\b[a-z0-9.-]+\.(com|net|org|in)\b|[0-9]{8,}`)
 
 func requestQuery(raw string, s movieSearch, alias aliasLookup) (mongo.RequestTitle, bool) {
 	title := normalizeTitleAlias(s.title)
-	if len(title) < 2 || len(title) > 100 || len(strings.Fields(title)) > 15 || unwantedRequest.MatchString(raw) || unwantedRequest.MatchString(title) {
+	if len(title) < 2 || len(title) > 100 || len(strings.Fields(title)) > 15 || (unwantedRequest.MatchString(raw) && !(functions.YearQualifiedGreeting(title, s.year) && strings.EqualFold(raw, title+" "+s.year))) || (unwantedRequest.MatchString(title) && !functions.YearQualifiedGreeting(title, s.year)) {
 		return mongo.RequestTitle{}, false
 	}
 	repeated, letters := 0, 0

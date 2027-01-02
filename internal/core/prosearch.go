@@ -124,7 +124,7 @@ func runGroupImports(ctx context.Context, bot *gotgbot.Bot, provider movieProvid
 var importSlots = make(chan struct{}, 8)
 
 func queueDiscussion(m *gotgbot.Message, s movieSearch) {
-	if autofilter.IsBadQuery(m.Text, m.Entities) || importNoise.MatchString(s.title) {
+	if autofilter.IsBadQuery(m.Text, m.Entities) || (importNoise.MatchString(s.title) && !functions.YearQualifiedGreeting(s.title, s.year)) {
 		return
 	}
 	select {
