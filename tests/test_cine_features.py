@@ -20,6 +20,8 @@ with patch.dict(sys.modules, {k:MagicMock() for k in (
     from helpers.destination import matches
     from helpers.output_name import suggested_name
     from helpers.mux_integrity import probe_mux_input
+    import helpers.mux_integrity as integrity
+    import helpers.ffmpeg_helper as muxer
     from helpers.track_manager import TrackPlan
     import helpers.subtitle_preview as preview_module
     from helpers import job_sync as jobs
@@ -800,3 +802,58 @@ class SubtitleCatalogTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(subs.answer("global","Milk").listing()[0],[-12])
             self.assertEqual(subs.move(("filter_best",0,0,0)).listing()[0],[-12])
             self.assertEqual(subs.selected,{})
+
+
+class DurationRecovery(unittest.IsolatedAsyncioTestCase):
+    def test_retry_range_only(self):
+        settings, posts = MagicMock(), MagicMock()
+        settings.find_one.return_value = dict(start=4400, end=4500, chat_id=-4)
+        posts.update_many.return_value.modified_count = 5
+        with patch.object(channel, "Config", NS(OWNER=7)), patch.object(channel, "posts", posts), \
+             patch.object(channel, "settings", settings):
+            self.assertIn("Only", channel.retry_failed_range(9))
+            posts.update_many.assert_not_called()
+            self.assertIn("Requeued 5", channel.retry_failed_range(7))
+            filt, update = posts.update_many.call_args.args
+            self.assertEqual((filt["state"], filt["approved_by"], filt["chat_id"]), ("failed",7,-4))
+            self.assertEqual(filt["range_video_message_id"], {"$gte":4400,"$lte":4500})
+            self.assertEqual(update["$set"], {"state":"pending","attempts":0})
+            settings.find_one.return_value = None
+            self.assertIn("No selected", channel.retry_failed_range(7))
+            posts.update_many.assert_called_once()
+
+    async def test_real_packet_recovery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            src, dst, sub = [Path(folder)/x for x in ("a.mkv","b.mkv","test.srt")]
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=96x64:rate=25",
+                            "-f","lavfi","-i","sine=frequency=350","-t","4","-c:v","libx264",
+                            "-threads","1","-c:a","aac",str(src)],check=True)
+            sub.write_text("1\n00:00:01,000 --> 00:00:09,000\nTest\n")
+            original = await integrity.probe_media(src)
+            args = list(map(str,[src,sub]))
+            with patch.dict(sys.modules, {"helpers.subtitle_preview":preview_module}):
+                await muxer.MergeSubNew(*args,7,args,output_path=dst)
+                metadata = await integrity.probe_media(dst)
+                self.assertGreater(integrity.subtitle_overrun(metadata, 4),4)
+                original["streams"][0]["duration"] = "100.0"
+                await integrity.validate_mux(src,dst,original,expected_subtitles=["subrip"])
+                calls = []
+                async def fail_once(*cmd, **options):
+                    calls.append(cmd)
+                    if len(calls)==1:
+                        raise preview_module.MissingPacketTimestamp("Non-monotonic DTS")
+                    return await preview_module.media_command(*cmd, **options)
+                with patch.object(muxer,"media_command",fail_once):
+                    await muxer.MergeSubNew(*args,7,args,output_path=dst)
+                self.assertIn("-bsf:v:0", calls[-1])
+            subprocess.run(["ffmpeg","-v","error","-y","-i",str(src),"-t","1","-c","copy",str(dst)],check=True)
+            with self.assertRaisesRegex(integrity.MuxIntegrityError, "delta"):
+                await integrity.validate_mux(src,dst,original,minimum_ratio=0)
+
+    async def test_changed_pts_or_hash_rejected(self):
+        with patch.object(integrity, "packet_times", AsyncMock(side_effect=[([0,1,2],3),([0,1.2,2],3)])):
+            with self.assertRaisesRegex(integrity.MuxIntegrityError, "timestamps"):
+                await integrity.verify_timeline("a","b","delta")
+        with patch.object(integrity, "media_command", AsyncMock(side_effect=[b"one",b"two"])):
+            with self.assertRaisesRegex(integrity.MuxIntegrityError, "packets changed"):
+                await integrity.check_payloads("a","b",None,True)

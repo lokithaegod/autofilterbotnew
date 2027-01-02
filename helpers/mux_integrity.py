@@ -111,21 +111,84 @@ def video_duration(metadata, video):
     return duration
 
 
-async def validate_mux(source, output, original, *, preserve_audio=True, minimum_ratio=0.75, expected_subtitles=None, expected_audio=None):
-    if expected_audio is not None and len(expected_audio) < sum(
+async def packet_times(path):
+    raw = await media_command(
+        "ffprobe", "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0", "-show_packets",
+        "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", str(path), timeout=600)
+    def parse():
+        from array import array
+        stamps = array("d")
+        end = -math.inf
+        for line in raw.splitlines():
+            if not line:
+                continue
+            pts, length, *_ = line.split(b",")
+            start = float(pts)
+            span = 0 if length == b"N/A" else float(length)
+            if not math.isfinite(start) or not math.isfinite(span) or span < 0:
+                raise ValueError("Invalid packet time")
+            stamps.append(start)
+            end = max(end, start + span)
+        if len(stamps) < 2 or end <= min(stamps):
+            raise ValueError("Missing video timeline")
+        return stamps, end - min(stamps)
+    return await asyncio.to_thread(parse)
+
+
+async def check_payloads(source, output, expected_audio, preserve_audio):
+    inputs = ["-map", "0:v:0"]
+    outputs = inputs.copy()
+    if preserve_audio:
+        outputs += ["-map", "0:a?"]
+        if expected_audio is None:
+            inputs += ["-map", "0:a?"]
+        else:
+            for stream in expected_audio:
+                inputs += ["-map", f"0:{stream['index']}"]
+
+    async def payload(path, mapping):
+        digest = await media_command("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path),
+                                     *mapping, "-c", "copy", "-f", "streamhash", "-", timeout=900)
+        if not digest.strip():
+            raise MuxIntegrityError("Missing stream hashes.")
+        return digest
+    if await payload(source, inputs) != await payload(output, outputs):
+        raise MuxIntegrityError("Retained media packets changed.")
+
+
+async def verify_timeline(source, output, summary):
+    try:
+        before, src = await packet_times(source)
+        after, dst = await packet_times(output)
+    except (ValueError, TimeoutError, OSError) as exc:
+        raise MuxIntegrityError(f"{summary} · Cannot verify packet times.") from exc
+    if len(before) != len(after) or abs(src - dst) > .1:
+        raise MuxIntegrityError(f"{summary} · Video packets {len(before)}/{len(after)}, {src:.3f}/{dst:.3f}s")
+    shift = after[0] - before[0]
+    if abs(shift) > .1 or any(abs(b - a - shift) > .05 for a, b in zip(before, after)):
+        raise MuxIntegrityError(f"{summary} · Video timestamps changed.")
+    return dst
+
+
+def subtitle_overrun(metadata, duration):
+    last = 0
+    for stream in metadata["streams"]:
+        if stream.get("codec_type") == "subtitle":
+            try:
+                last = max(last, video_duration({}, stream))
+            except MuxIntegrityError:
+                continue
+    return max(0, last - duration)
+
+
+async def validate_mux(source, output, original, *, preserve_audio=True, minimum_ratio=0.75, expected_subtitles=None, expected_audio=None, repaired=False):
+    removed = expected_audio is not None and len(expected_audio) < sum(
         s["codec_type"] == "audio" for s in original["streams"]
-    ):
+    )
+    if removed:
         # A large intentionally removed soundtrack can exceed the normal size allowance.
         # Check the retained packet payloads below instead of assuming a size ratio.
         minimum_ratio = 0
-        inputs = ["-map", "0:v:0"]
-        for stream in expected_audio:
-            inputs += ["-map", f"0:{stream['index']}"]
-        async def payload(path, mapping):
-            return await media_command("ffmpeg", "-v", "error", "-i", str(path), *mapping,
-                                       "-c", "copy", "-f", "streamhash", "-", timeout=600)
-        if await payload(source, inputs) != await payload(output, ["-map", "0:v:0", "-map", "0:a?"]):
-            raise MuxIntegrityError("Retained media packets changed.")
     if Path(output).stat().st_size < Path(source).stat().st_size * minimum_ratio:
         raise MuxIntegrityError("Muxed output is unexpectedly smaller than the source.")
     finished = await probe_media(output)
@@ -155,8 +218,20 @@ async def validate_mux(source, output, original, *, preserve_audio=True, minimum
             raise MuxIntegrityError("Audio tracks changed unexpectedly.")
     duration = video_duration(original, source_video)
     output_duration = video_duration(finished, output_video)
-    if abs(duration - output_duration) > max(2.0, duration * 0.005):
-        raise MuxIntegrityError("Muxed video duration differs from the source.")
+    delta = output_duration - duration
+    mismatch = abs(delta) > max(2.0, duration * 0.005)
+    summary = f"Duration source {duration:.3f}s, output {output_duration:.3f}s, delta {delta:+.3f}s"
+    if mismatch or repaired:
+        logger.warning("%s · verifying video packet times", summary)
+        output_duration = await verify_timeline(source, output, summary)
+    if removed or mismatch or repaired:
+        try:
+            await check_payloads(source, output, expected_audio, preserve_audio)
+        except (ValueError, TimeoutError, OSError) as exc:
+            raise MuxIntegrityError(f"{summary} · Retained media packets changed or unverifiable.") from exc
+    overrun = subtitle_overrun(finished, output_duration)
+    if overrun > .5:
+        logger.warning("Subtitle track extends %.3fs beyond video · %s", overrun, summary)
     for fraction in (0.15, 0.95):
         progress = await media_command(
             "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-ss", str(output_duration * fraction),

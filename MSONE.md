@@ -96,3 +96,17 @@ history reader limits results to local and previously indexed subtitles.
   two minutes. Check the file and confirm manually. Keep the source message
   available until processing finishes. Changed or deleted posts may appear
   in the index, but files are checked again before use.
+
+### Channel mux recovery
+
+Check the range shown by /channelmux before using /channelmux retryall.
+Only the owner can retry their own failed jobs in the last selected range.
+This preserves pause settings and excludes unconfirmed uploads, oversized
+files, other accounts and completed jobs. Use /channelmux retry POST_ID
+for individual failures. Do not retry an uncertain upload before checking delivery.
+
+Duration discrepancies and DTS repairs require matching video packet counts,
+presentation timestamps and retained stream hashes in addition to the usual
+checks. These cases take extra time. Subtitle tracks ending after the video are
+logged without clipping the original translation. Ambiguous or damaged media
+can still fail verification.

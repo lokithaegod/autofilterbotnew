@@ -549,6 +549,23 @@ async def save_title_alias(message, user_id, value):
     await paced_send(chat_id, message.reply_text, f"Saved {len(entries)} alias(es). Submit the range again to review matches.")
 
 
+def retry_failed_range(uid):
+    if int(Config.OWNER) != uid:
+        return "Only the owner can retry failed jobs."
+    view = settings.find_one({"_id": f"{SOURCE}:range-view:{uid}"})
+    if not view:
+        return "No selected range. Use /channelmux retry POST_ID."
+    start, end = view["start"], view["end"]
+    result = posts.update_many(
+        {"source": SOURCE, "chat_id": view["chat_id"], "subtitle": False,
+         "approved_by": uid, "state": "failed", "range_subtitle": {"$exists": True},
+         "range_video_message_id": {"$gte": start, "$lte": end}},
+        {"$set": {"state": "pending", "attempts": 0},
+         "$unset": {"retry_at": "", "last_error": ""}})
+    return (f"Posts {start}–{end} · Requeued {result.modified_count} failed jobs. "
+            "Unconfirmed uploads excluded. If paused, use /channelmux on.")
+
+
 @Client.on_message(filters.private & filters.command("channelmux"))
 async def channel_mux_command(client, message):
     user = message.from_user
@@ -576,6 +593,11 @@ async def channel_mux_command(client, message):
             "Your channel jobs are paused. Resume with /channelmux on. "
             "Check interrupted uploads before asking the owner to retry.",
         )
+        return
+    if args == ["retryall"]:
+        reply = await asyncio.to_thread(retry_failed_range, user.id)
+        channel_wakeup(client).set()
+        await paced_send(chat_id, message.reply_text, reply)
         return
     if user.id != int(Config.OWNER) and args[:1] == ["retry"]:
         await paced_send(message.chat.id, message.reply_text, "Only the owner can retry failed jobs.")
@@ -941,8 +963,9 @@ async def process_job(client, video, subtitle):
             await asyncio.to_thread(shutil.rmtree, folder)
     except Exception as exc:
         await ops.count(failed=1)
+        detail = str(exc)[:200] if isinstance(exc, MuxIntegrityError) else type(exc).__name__
         await ops.alert(client, "Channel upload unconfirmed. Check destination first." if sending else
-                        f"Channel job #{video['message_id']} · {live.label} failed · {type(exc).__name__}")
+                        f"Channel job #{video['message_id']} · {live.label} failed · {detail}")
         logger.exception("Channel mux failed for source message %s", video["message_id"])
         if sending:
             await asyncio.to_thread(
@@ -953,7 +976,7 @@ async def process_job(client, video, subtitle):
             attempts = video["attempts"] + 1
             await asyncio.to_thread(
                 posts.update_one, {**key, "state": "processing"}, {"$set": {
-                    "last_error": f"{live.label} · {type(exc).__name__}",
+                    "last_error": f"{live.label} · {detail}",
                     "state": "pending" if attempts < 3 else "failed",
                     "attempts": attempts, "retry_at": datetime.now(UTC) + timedelta(minutes=2),
                 }},
